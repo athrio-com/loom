@@ -478,6 +478,33 @@ export const declaredKindsOf = (
   return tropesOf(modules).reduce(withTrope, fromInstalled)
 }
 
+## What a build is handed
+
+The registry speaks of each kind with everything its trope said of it. A build needs less: the row of small passes of the chapter "Building one module" takes a `Declared`, which names each kind with the keys its parameters take. The function `declaredIn` reads from a registry what a build is handed: each kind of section, of anchor, and of box as a name with its parameters, with the rule a kind of section or of anchor follows, each kind of loom with what its trope says of its looms, and the keys any heading may carry as one table. The function `keyedKind` writes a kind as its name and its parameters alone.
+
+The compiler hands every build of a corpus what `declaredIn` reads from the corpus's registry. A page that reads a loom by itself hands its build the same, from the tropes it carries, as the chapter "Reading a loom in a page" describes.
+
+=>
+
+const keyedKind = (declared: {
+  readonly kind: string
+  readonly parameters: Keys
+}): KeyedKind => ({ kind: declared.kind, parameters: declared.parameters })
+
+export const declaredIn = (kinds: DeclaredKinds): Declared => ({
+  section: kinds.section.map((each) => ({ ...keyedKind(each), codeless: each.codeless })),
+  anchor: kinds.anchor.map((each) => ({ ...keyedKind(each), standsIn: each.standsIn })),
+  box: kinds.box.map(keyedKind),
+  loom: kinds.loom.map((each) => ({
+    kind: each.kind,
+    numbered: each.numbered,
+    zone: each.zone,
+    codeless: each.codeless,
+    holds: each.holds,
+  })),
+  headings: Object.fromEntries(kinds.headings.map((each) => [each.key, each.type] as const)),
+})
+
 ## Judging a loom against the registry
 
 `kindFaults` gives a loom the faults the registry finds in it. A root that Loom refused carries a `TropeRefused` fault with the reason, where the refusal stands.
@@ -879,6 +906,7 @@ import {
   openedBoxesOf,
 } from '@athrio/loom-ast/LoomCorpusAst'
 import { isManifest, sectionNameOf } from './ProductBuilder'
+import type { Declared, KeyedKind } from './LoomDocumentBuilder'
 import type { Code } from '@athrio/loom-ast/ProductAst'
 import { fromCode, unfoundIn } from './LoomVirtualCodeBuilder'
 import {
@@ -922,6 +950,8 @@ import {
 
 ::[Gathering the registry]
 
+::[What a build is handed]
+
 ::[Judging a loom against the registry]
 
 ::[A body that fits its schema]
@@ -942,7 +972,7 @@ import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
 

@@ -2,12 +2,9 @@ import { Array, Context, Effect, Layer, Match, Option, Order, pipe } from 'effec
 import { byType } from '@athrio/loom-ast/LoomNode'
 import { fromProduct, rootNamesAt } from '#ast/LoomVirtualCodeBuilder'
 import { sectionNameOf } from '#ast/ProductBuilder'
-import { LoomCorpusAstBuilder, ReadError, type Source } from '#ast/LoomCorpusAstBuilder'
-import { outputPath } from './WorkspaceSource'
+import { LoomCorpusAstBuilder, type Source } from '#ast/LoomCorpusAstBuilder'
 import { type BuildSettings, WorkspaceSettings } from './WorkspaceSettings'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { loomsIn, projectIn, type Path } from './LoomProject'
-import { statSync } from 'node:fs'
+import { type PlaceOf, WorkspaceSource } from './WorkspaceSource'
 import type { LoomDocument, LoomSection } from '@athrio/loom-ast/LoomAst'
 import type { ArrowWeft, CodeWeft, SectionBodyWeft } from '@athrio/loom-ast/Weft'
 import type { Location, LoomModule } from '@athrio/loom-ast/LoomCorpusAst'
@@ -555,12 +552,12 @@ const membersOf = (
         new Set([...seen, name]) as ReadonlySet<string>,
       )
 
-const fileOf = (module: LoomModule, packageRoot: Option.Option<string>, name: string): string =>
+const fileOf = (module: LoomModule, placeOf: PlaceOf, name: string): string =>
   pipe(
     Array.findFirst(module.product?.files ?? [], (file) =>
       membersOf(module, file.code.origin.name).has(name),
     ),
-    Option.map((file) => outputPath(packageRoot, module.path, file.path)),
+    Option.map((file) => placeOf(module.path, file.path)),
     Option.getOrElse(() => module.path),
   )
 
@@ -601,7 +598,7 @@ const verbatimSpans = (text: string, composed: LoomVirtualCode): ReadonlyArray<S
 const placedIn = (
   module: LoomModule,
   settings: BuildSettings,
-  packageRoot: Option.Option<string>,
+  placeOf: PlaceOf,
   languages: ReadonlyArray<LanguageService>,
   name: string,
 ): Effect.Effect<ReadonlyArray<Edit>> => {
@@ -632,7 +629,7 @@ const placedIn = (
         const place = placed(spans, composed.code)
         return format({
           code: composed.code,
-          path: fileOf(module, packageRoot, code.origin.name),
+          path: fileOf(module, placeOf, code.origin.name),
           width: settings.width,
         }).pipe(
           Effect.map((formatted) => {
@@ -678,7 +675,7 @@ const composesWhole = (module: LoomModule, root: string): boolean =>
 const brokenRoots = (
   module: LoomModule,
   settings: BuildSettings,
-  packageRoot: Option.Option<string>,
+  placeOf: PlaceOf,
   languages: ReadonlyArray<LanguageService>,
 ): Effect.Effect<ReadonlyArray<string>> =>
   Effect.map(
@@ -691,7 +688,7 @@ const brokenRoots = (
           onSome: (format) =>
             format({
               code: fromProduct(new Map([[module.path, module]]), root.origin).code,
-              path: fileOf(module, packageRoot, root.origin.name),
+              path: fileOf(module, placeOf, root.origin.name),
               width: settings.width,
             }).pipe(
               Effect.as(Option.none<string>()),
@@ -785,7 +782,7 @@ interface SectionEdits {
 export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatter', {
   make: Effect.gen(function* () {
     const config = yield* WorkspaceSettings
-    const loomConfig = yield* LoomConfig
+    const source = yield* WorkspaceSource
     const corpus = yield* LoomCorpusAstBuilder
     return {
       format: (
@@ -795,7 +792,7 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
       ): Effect.Effect<string> =>
         Effect.gen(function* () {
           const settings = yield* config.resolve(path)
-          const packageRoot = Option.fromNullishOr((yield* loomConfig.resolve(path)).packageRoot)
+          const placeOf = yield* source.placesOf([path])
           const build = (source: string) =>
             corpus.build(
               textSource(path, source),
@@ -813,7 +810,7 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
               aloneEdits(
                 heldOf(section.section, text),
                 section.format,
-                fileOf(module, packageRoot, section.name),
+                fileOf(module, placeOf, section.name),
                 settings.width,
               ),
               (edits) => ({ name: section.name, edits }),
@@ -827,7 +824,7 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
           const holding = (kept: ReadonlyArray<SectionEdits>) =>
             Effect.gen(function* () {
               const next = yield* build(textWith(kept))
-              const broken = yield* brokenRoots(next, settings, packageRoot, languages)
+              const broken = yield* brokenRoots(next, settings, placeOf, languages)
               const lost = new Set(
                 broken.flatMap((root) => Array.fromIterable(membersOf(next, root))),
               )
@@ -842,27 +839,14 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
             ({ name, edits }) => Option.isNone(edits) && usesOf(settledModule, name) === 1,
           )
           const placedEdits = yield* Effect.forEach(fallback, ({ name }) =>
-            placedIn(settledModule, settings, packageRoot, languages, name),
+            placedIn(settledModule, settings, placeOf, languages, name),
           )
           const withFallback = applyEdits(settledText, settle(placedEdits.flat()))
           const broken = yield* Effect.flatMap(build(withFallback), (next) =>
-            brokenRoots(next, settings, packageRoot, languages),
+            brokenRoots(next, settings, placeOf, languages),
           )
           return broken.length === 0 ? withFallback : settledText
         }),
-      looms: (path: Path): Effect.Effect<ReadonlyArray<Path>, ReadError> =>
-        Effect.try({
-          try: () => statSync(path),
-          catch: (cause) => new ReadError({ path, cause }),
-        }).pipe(
-          Effect.flatMap((stats) =>
-            stats.isDirectory()
-              ? Effect.map(loomConfig.resolve(path), (resolved) =>
-                  loomsIn(path, projectIn(resolved)),
-                )
-              : Effect.succeed<ReadonlyArray<Path>>([path]),
-          ),
-        ),
     }
   }),
 }) {

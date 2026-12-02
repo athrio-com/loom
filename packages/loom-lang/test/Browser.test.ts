@@ -2,10 +2,10 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Data, Effect, Option, Schema } from 'effect'
 import { readFileSync } from 'node:fs'
-import { isBuiltin } from 'node:module'
-import { join, relative, resolve } from 'node:path'
-import vm from 'node:vm'
+import { join, resolve } from 'node:path'
 import { moduleOfText } from './browser/page'
+import { moduleWithTropes } from './browser/page-with-tropes'
+import { type Reached, loadedInPage, reachedIn } from './browser/bundle'
 
 const it = effectify(it_)
 
@@ -14,6 +14,8 @@ const root = resolve(import.meta.dir, '../../..')
 const page = join(import.meta.dir, 'browser', 'page.ts')
 
 const leaning = join(import.meta.dir, 'browser', 'leans-on-node.ts')
+
+const tropesPage = join(import.meta.dir, 'browser', 'page-with-tropes.ts')
 
 const modelPackage = join(root, 'packages', 'loom-ast')
 
@@ -25,25 +27,11 @@ const modelEntries: ReadonlyArray<string> = Object.values(
   ).exports,
 ).map((file) => join(modelPackage, file))
 
-type Reached = { readonly module: string; readonly from: string }
-
 type Bundle = { readonly code: string; readonly reached: ReadonlyArray<Reached> }
 
 class BundleFailed extends Data.TaggedError('BundleFailed')<{
   readonly said: ReadonlyArray<string>
 }> {}
-
-const builtIn = (name: string): boolean =>
-  name.startsWith('node:') || name.startsWith('bun:') || isBuiltin(name)
-
-const reachedIn = (account: Bun.BuildMetafile): ReadonlyArray<Reached> =>
-  Object.entries(account.inputs)
-    .filter(([file]) => !builtIn(file))
-    .flatMap(([file, input]) =>
-      input.imports
-        .filter((found) => builtIn(found.path))
-        .map((found): Reached => ({ module: found.path, from: relative(root, resolve(file)) })),
-    )
 
 const saidBy = (cause: unknown): ReadonlyArray<string> =>
   cause instanceof AggregateError ? cause.errors.map(String) : [String(cause)]
@@ -69,25 +57,12 @@ const bundled = (
           code: code.join('\n'),
           reached: Option.match(Option.fromNullishOr(built.metafile), {
             onNone: () => [],
-            onSome: reachedIn,
+            onSome: (account) => reachedIn(account, root),
           }),
         })),
       ),
     ),
   )
-
-const noImport = (name: string): Promise<never> =>
-  Promise.reject(new Error(`the bundle asks to import ${name}, and a bundle holds all it needs`))
-
-const loadedInPage = (code: string): Effect.Effect<object> =>
-  Effect.gen(function* () {
-    const module = new vm.SourceTextModule(code, {
-      context: vm.createContext({ TextEncoder, TextDecoder }),
-    })
-    yield* Effect.promise(() => module.link(noImport))
-    yield* Effect.promise(() => module.evaluate())
-    return module.namespace
-  })
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
 
@@ -123,7 +98,7 @@ describe('a page that reads a loom', () => {
 
   it.effect('imports no module built into Node or into Bun', () =>
     Effect.gen(function* () {
-      const { reached } = yield* bundled([page, ...modelEntries], false)
+      const { reached } = yield* bundled([page, tropesPage, ...modelEntries], false)
       expect(reached).toEqual([])
     }),
   )
@@ -158,6 +133,58 @@ describe('a page that reads a loom', () => {
         Effect.try({ try: () => loaded.workingFolder(), catch: (cause) => String(cause) }),
       )
       expect(failure).toContain('process is not defined')
+    }),
+  )
+
+  it.effect('builds, with what its tropes declare, the module the builder builds', () =>
+    Effect.gen(function* () {
+      const manifest = JSON.stringify({
+        contract: '1',
+        contributes: {
+          kinds: {
+            section: [
+              { kind: 'Option', parameters: { status: { choice: ['chosen', 'rejected'] } } },
+            ],
+          },
+        },
+      })
+      const tropes = {
+        'trope:decisions/01-decisions.loom': lines(
+          '---',
+          'Part XIV: Decisions',
+          'Trope Chapter 1: Decisions',
+          '---',
+          '',
+          '# Decisions',
+          '',
+          '## What the trope declares {Manifest}',
+          '',
+          '=>',
+          manifest,
+        ),
+      }
+      const record = lines(
+        '---',
+        'Part I, Chapter 1: A record',
+        '---',
+        '',
+        '# A record',
+        '',
+        '## Postgres {kind=Option status=chosen}',
+        '',
+        'Prose.',
+      )
+      const { code } = yield* bundled([tropesPage], false)
+      const loaded = (yield* loadedInPage(code)) as {
+        readonly moduleWithTropes: typeof moduleWithTropes
+      }
+      const inPage = yield* Effect.promise(() =>
+        loaded.moduleWithTropes('/record.loom', record, tropes),
+      )
+      const outside = yield* Effect.promise(() => moduleWithTropes('/record.loom', record, tropes))
+      const undeclared = yield* Effect.promise(() => moduleOfText('/record.loom', record))
+      expect(JSON.stringify(inPage)).toBe(JSON.stringify(outside))
+      expect(JSON.stringify(inPage)).not.toBe(JSON.stringify(undeclared))
     }),
   )
 

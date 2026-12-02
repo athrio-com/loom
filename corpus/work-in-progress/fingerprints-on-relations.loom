@@ -199,8 +199,7 @@ const settled = (text: string): string =>
 const said = (section: LoomSection): string =>
   [...section.preamble, ...section.code].map((weft) => weft.source).join('')
 
-export const fingerprintOf = (section: LoomSection): string =>
-  createHash('sha256').update(settled(said(section))).digest('hex')
+export const fingerprintOf = (section: LoomSection): string => sha256Hex(settled(said(section)))
 
 ## The relations of a loom
 
@@ -452,11 +451,11 @@ export const approvalsAt = (
 
 ## What relations draw on
 
-The corpus model gives the catalogue, a loom's module, the links of a section, the references its braces hold, and the three functions that resolve a name, an anchor, and such a reference to a section. The product pass gives a section's name, and the fault catalog gives `faulty` and the `DriftedReference` fault. Node's `createHash` computes the hash. Effect supplies `Schema` for the relation, and `Array`, `Option`, `Order`, `Record`, and `pipe` for the rest. `byType`, from the node foundation, tells the parts of a section's code apart.
+The corpus model gives the catalogue, a loom's module, the links of a section, the references its braces hold, and the three functions that resolve a name, an anchor, and such a reference to a section. The product pass gives a section's name, and the fault catalog gives `faulty` and the `DriftedReference` fault. The function `sha256Hex` computes the hash, on a machine and in a page alike, as the chapter "Loom's language server in a page" describes. Effect supplies `Schema` for the relation, and `Array`, `Option`, `Order`, `Record`, and `pipe` for the rest. The function `byType`, from the node foundation, tells the parts of a section's code apart.
 
 =>
 
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '#platform/digest'
 import { Array, Option, Order, pipe, Record, Schema } from 'effect'
 import { byType } from '@athrio/loom-ast/LoomNode'
 import type { Diagnostic, Position } from '@athrio/loom-ast/LoomNode'
@@ -525,7 +524,7 @@ import {
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomDiskCache } from '../src/LoomDiskCache'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
 

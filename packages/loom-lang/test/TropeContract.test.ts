@@ -5,7 +5,7 @@ import type { LoomDocument } from '@athrio/loom-ast/LoomAst'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import {
   anchorKindsOf,
   boxKindsOf,

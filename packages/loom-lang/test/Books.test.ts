@@ -7,7 +7,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { refusedBy } from '#ast/LoomFailure'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { parseDocument, ParseLayer } from './parse'
 
 const it = effectify(it_)

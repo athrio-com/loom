@@ -2,7 +2,8 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Array, Effect, Layer, Option } from 'effect'
 import { LoomFormatter } from '../src/LoomFormatter'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   defineLanguageService,
@@ -64,7 +65,11 @@ const formatted = (text: string, languages: ReadonlyArray<LanguageService> = [])
   LoomFormatter.pipe(
     Effect.flatMap((formatter) => formatter.format(path, text, languages)),
     Effect.provide(
-      LoomFormatter.layer.pipe(Layer.provide(FileSystemSettings), Layer.provide(LoomConfig.layer)),
+      LoomFormatter.layer.pipe(
+        Layer.provide(FileSystemSettings),
+        Layer.provide(FileSystemSource),
+        Layer.provide(LoomConfig.layer),
+      ),
     ),
   )
 

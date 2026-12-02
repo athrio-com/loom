@@ -76,7 +76,7 @@ import { okHealth, type Diagnostic } from '@athrio/loom-ast/LoomNode'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { parseDocument, ParseLayer } from './parse'
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`

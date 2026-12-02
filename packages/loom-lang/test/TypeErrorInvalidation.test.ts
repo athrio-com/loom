@@ -5,10 +5,10 @@ import { Effect, Layer, Option } from 'effect'
 import type { VirtualCode } from '@volar/language-core'
 import type { Source } from '#ast/LoomCorpusAstBuilder'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { DiskCache } from '../src/DiskCache'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
 
 // A type error never gates the de re. `funtype` carries a section with a type error
 // (`const bad: number = "oops"`) beside a healthy one. The run composes every
@@ -42,7 +42,7 @@ const source: Source = {
 
 const layer = Layer.provide(
   LoomCompiler.layer,
-  Layer.mergeAll(DocumentSource.layer.pipe(Layer.provideMerge(FileSystemSource)), FileSystemSettings, LoomConfig.layer, LoomDiskCache.layer.pipe(Layer.provide(LoomConfig.layer))),
+  Layer.mergeAll(DocumentSource.layer.pipe(Layer.provideMerge(FileSystemSource)), FileSystemSettings, LoomConfig.layer, DiskCache.pipe(Layer.provide(LoomConfig.layer))),
 )
 
 // the de re product for a section is its embedded code, keyed by the section name

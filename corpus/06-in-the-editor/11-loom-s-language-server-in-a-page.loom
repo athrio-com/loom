@@ -1,0 +1,771 @@
+---
+Part VI, Chapter 11: Loom's language server in a page
+Package: packages/loom-lang/
+Language: TypeScript
+---
+
+# Loom's language server in a page
+
+An editor that runs in a browser page can ask Loom about the loom it shows, with no program on a machine behind it. The page runs Loom's language server itself, in a Web Worker: a thread of the page's own, which shares no memory with the page and talks to it only by messages. So building a corpus never freezes the editor, however long the corpus takes.
+
+The worker runs the server the editor starts with `loom lsp`, the one the chapter "The language server" describes. The same compiler builds the same modules, and the same requests answer them. Only the server's edges differ. It hears the editor over a message port rather than standard input. It reads its workspaces through the storage contract of the chapter "Where a workspace is kept", carried over a second port rather than a network. It holds no key, loads no language package, and reads only the tropes it carries.
+
+## One module for each platform
+
+A few of the things Loom does differ between a program on a machine and a page. A program on a machine hashes text with Node's own functions, and a browser has none of them. It starts the language server on standard input, and a page starts the server on a port.
+
+Loom writes the code for each such thing as a module twice, with the same exports: once under `src/platform/node`, and once under `src/platform/browser`. The code that uses the module imports it by one name, such as `#platform/digest`. The package's manifest maps the name, as the chapter "Packaging the Loom language" describes. A bundle for a browser takes the browser's copy. Bun, Node, Vite and the editor's type checks take the machine's copy. So the code that imports the module stays the same on both platforms, and neither copy carries the other's code.
+
+## A hash on either platform
+
+The fingerprint of a relation hashes what a section says with SHA-256, as the chapter "Fingerprints on relations" describes. The function `sha256Hex` gives that hash for a text, written as hexadecimal digits.
+
+A machine hashes with Node's `crypto`, which runs in native code. A browser lacks that module. Its own Web Crypto hashes only asynchronously, and the compiler takes a fingerprint inside a synchronous call. So the browser's copy hashes with `@noble/hashes`, a SHA-256 written in plain JavaScript. It first turns the text into the bytes of its UTF-8 encoding, as Node's function does. Both copies give the same digits for the same text, so a relation an author approved on a machine stays approved in a page.
+
+## The machine's hash [src/platform/node/digest.ts]
+
+=>
+
+import { createHash } from 'node:crypto'
+
+export const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex')
+
+## The page's hash [src/platform/browser/digest.ts]
+
+=>
+
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
+
+export const sha256Hex = (text: string): string => bytesToHex(sha256(utf8ToBytes(text)))
+
+## How a page starts the server
+
+A page starts the server as a worker over the bundle `@athrio/loom` ships, and sends it one message to begin. The message is a `WorkerStart`. It carries two ends of message channels the page made, `language` and `storage`, and two values. The `address` names the storage the page keeps its workspaces beneath, in the shape the storage contract gives it. The `tropes` are the trope looms the page carries, each trope's looms keyed by name, under the trope's id.
+
+The page keeps the other end of each channel. Over `language` it speaks the Language Server Protocol with the server, as an editor speaks it over standard input. Over `storage` it answers the server's requests for a workspace and for a loom, as the section "The storage contract over a port" of the chapter "Where a workspace is kept" describes. The server holds no key, since it fetches nothing from a network. The page knows which workspaces it keeps, and answers only for those.
+
+=>
+
+export const WorkerStart = Schema.Struct({
+  language: Schema.instanceOf(MessagePort),
+  storage: Schema.instanceOf(MessagePort),
+  address: Schema.String,
+  tropes: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String)),
+})
+export type WorkerStart = typeof WorkerStart.Type
+
+~
+
+The page's edge learns the start only when the first message arrives, after the server's module has loaded and taken its edge. So the edge holds the start in `started`, a deferred value the worker's entry fills once. The server builds its runtime, and opens its connection, only after that, as the function `start` reads it.
+
+=>
+
+export const started: Deferred.Deferred<WorkerStart> = Effect.runSync(Deferred.make<WorkerStart>())
+
+const start = (): WorkerStart => Effect.runSync(Deferred.await(started))
+
+## The tropes a page carries
+
+A workspace names the tropes it installs, and on a machine the store holds their looms. A page has no store. It carries the looms of the tropes it knows, and hands them to the server in its start. So the server reads only what the page carries, and never a package a workspace names.
+
+The function `carriedShelf` makes the `TropeShelf` the server reads them from, as the chapter "Tropes a workspace installs" describes. It gives the looms of the tropes a workspace names that the page carries, each at the location `trope:<id>/<name>`. A trope the page does not carry adds no kinds, so a box of its kind is judged as a box of an unknown kind, as it would be in a workspace that installs nothing. The carried looms never change while the server runs, so the shelf's key is the list of the tropes it holds.
+
+=>
+
+const carriedShelf =
+  (carried: WorkerStart['tropes']): TropeShelf =>
+  (_workspace, tropes) => {
+    const held = Object.entries(carried).filter(([id]) => tropes.includes(id))
+    return {
+      key: JSON.stringify(held.map(([id]) => id)),
+      looms: Effect.succeed(
+        new Map(
+          held.flatMap(([id, looms]) =>
+            Object.entries(looms).map(([name, text]) => [`trope:${id}/${name}`, text] as const),
+          ),
+        ),
+      ),
+    }
+  }
+
+## The page's edge
+
+The page's edge is the server's edge of the chapter "The language server", written for a page.
+
+Its platform waits for the start, then builds the remote environment of the chapter "Where a workspace is kept", reading through the storage port, with no key. It gives the `LanguagePackages` service's own layer, which loads nothing, and the `TropePackages` service over the tropes the page carries.
+
+Its connection reads and writes the language port, through the readers and writers the protocol's library gives a browser. Volar builds its server over that connection with no file system at all, so the server never reads a file and never fetches an address. A file system would fetch an `http` address the moment a document named one. Volar's server asks only for a way to run a callback after the current one, which a timer gives.
+
+The page runs no language package, so `servicesOf` gives the two services Loom carries in itself, `LoomLanguage` and `ProseLanguage`. A workspace that activates another language, such as TypeScript, has its sections warned as unserved, as a workspace is when it activates a language its store does not hold. The TypeScript service never runs, so the capability `noTypeScript` refuses both compilers, with the catalog's words for the failure `TypeScriptNotInPage`. A page holds no file on a disk, so it finds no workspace for a file and no time a file was saved. It falls back to the storage's address.
+
+=>
+
+export class TypeScriptNotInPage extends Data.TaggedError('TypeScriptNotInPage')<{}> {}
+
+const noTypeScript: TypescriptSdkApi = {
+  classic: () => Result.fail(inWords(new TypeScriptNotInPage())),
+  fetched: {
+    version: '',
+    executable: '',
+    fetch: () => Promise.reject(inWords(new TypeScriptNotInPage())),
+  },
+}
+
+const pagePlatform = Layer.unwrap(
+  Effect.map(Deferred.await(started), ({ storage, address, tropes }) =>
+    Layer.mergeAll(
+      LanguagePackages.layer,
+      Layer.effect(TropePackages, tropesWith(carriedShelf(tropes))).pipe(
+        Layer.provide(LoomCorpusAstBuilder.layer),
+      ),
+    ).pipe(
+      Layer.provideMerge(RemoteEnvironment(address)),
+      Layer.provide(storageOverPort(storage)),
+    ),
+  ),
+)
+
+export const edge: ServerEdge = {
+  platform: pagePlatform,
+  connection: () => {
+    const { language } = start()
+    return createConnection(new BrowserMessageReader(language), new BrowserMessageWriter(language))
+  },
+  serverOver: (connection) =>
+    createServerBase(connection, {
+      timer: { setImmediate: (callback, ...args) => void setTimeout(callback, 0, ...args) },
+    }),
+  typescriptFor: () => Effect.succeed(noTypeScript),
+  servicesOf: () => Effect.succeed([LoomLanguage, ProseLanguage]),
+  workspaceOfFile: () => Option.none(),
+  modifiedAt: () => Option.none(),
+  fallbackFolder: () => start().address,
+}
+
+## What the page's edge draws on
+
+Effect gives the deferred start, the layers, `Data` for the failure, `Option` and `Result`, and the schema of the start. The protocol's library for a browser gives the connection over a port, with its reader and writer, and Volar gives `createServerBase`, the server without a file system. The services Loom carries come from `@athrio/loom-lang-services`, with the type of the TypeScript capability. The builder of one module builds the carried trope looms, and the failure catalog gives the words of a refusal. The rest comes from this package: the language packages, the trope packages and their shelf, the remote environment and the reader over a port, and the shape of an edge.
+
+=>
+
+import { Data, Deferred, Effect, Layer, Option, Result, Schema } from 'effect'
+import {
+  BrowserMessageReader,
+  BrowserMessageWriter,
+  createConnection,
+} from 'vscode-languageserver/browser'
+import { createServerBase } from '@volar/language-server/lib/server'
+import { LoomLanguage } from '@athrio/loom-lang-services/LoomLanguage'
+import { ProseLanguage } from '@athrio/loom-lang-services/ProseLanguage'
+import type { TypescriptSdkApi } from '@athrio/loom-lang-services/LanguageService'
+import { LoomCorpusAstBuilder } from '#ast/LoomCorpusAstBuilder'
+import { inWords } from '#ast/LoomFailure'
+import { LanguagePackages } from '../../LanguagePackages'
+import { TropePackages, type TropeShelf, tropesWith } from '../../TropePackages'
+import { RemoteEnvironment, storageOverPort } from '../../WorkspaceSource'
+import type { ServerEdge } from '../../ServerEdge'
+
+## The page's edge module [src/platform/browser/server.ts]
+
+=>
+
+::[What the page's edge draws on]
+
+::[How a page starts the server]
+
+::[The tropes a page carries]
+
+::[The page's edge]
+
+## The worker's entry
+
+The worker's script is where the server starts in a page, so it is the edge an Effect runs from. The effect `startHeard` waits on the worker's global scope for the first message that decodes as a `WorkerStart`, through the decoder `startOf`. It passes over any message that does not, so a stray message never stops the worker.
+
+One listener hears every message until the start arrives, and only then leaves. A new listener for each message in turn would leave a moment with none at all, between one listener and the next. A start that arrived in that moment would be lost. The script sets the listener while it runs. A worker hears no message until its script has run, so no message comes before the listener.
+
+The script then fills the edge's `started` and starts the server, which speaks over the ports the start carried from then on. The global scope hears nothing more after the start, since every message after it travels over a port.
+
+=>
+
+type Heard = (event: { readonly data: unknown }) => void
+
+const scope = globalThis as unknown as {
+  readonly addEventListener: (type: 'message', listener: Heard) => void
+  readonly removeEventListener: (type: 'message', listener: Heard) => void
+}
+
+const startOf = Schema.decodeUnknownOption(WorkerStart)
+
+const startHeard: Effect.Effect<WorkerStart> = Effect.callback((resume) => {
+  const heard: Heard = (event) =>
+    Option.match(startOf(event.data), {
+      onNone: () => undefined,
+      onSome: (begun) => {
+        scope.removeEventListener('message', heard)
+        resume(Effect.succeed(begun))
+      },
+    })
+  scope.addEventListener('message', heard)
+  return Effect.sync(() => scope.removeEventListener('message', heard))
+})
+
+Effect.runFork(
+  startHeard.pipe(
+    Effect.flatMap((begun) => Deferred.succeed(started, begun)),
+    Effect.andThen(Effect.sync(startLanguageServer)),
+  ),
+)
+
+## What the entry draws on
+
+Effect gives the effect, the deferred start, `Option`, and the schema. The server's module gives `startLanguageServer`, and the page's edge gives the start's shape and the value it fills.
+
+=>
+
+import { Deferred, Effect, Option, Schema } from 'effect'
+import { startLanguageServer } from './LoomServer'
+import { started, WorkerStart } from './platform/browser/server'
+
+## The entry [src/worker.ts]
+
+=>
+
+::[What the entry draws on]
+
+::[The worker's entry]
+
+## Bundling the worker
+
+A browser loads the worker as one file of JavaScript, so Bun's bundler builds it from the entry, for a browser, as ES modules. The bundler then takes the page's copy of each module written for both platforms, as the section "One module for each platform" describes.
+
+Two packages the server runs ask for Node's `path` module by name: the Markdown service that the prose language runs, and a matcher of file patterns that service uses. Loom's own compiler names it too, to join and trim the paths of a workspace on a disk. A browser has no such module, but the module is only arithmetic on strings. So the plugin `posixPath` hands every request for `path`, or `node:path`, the package `pathe`, a copy of Node's functions for paths written for any platform. The bundle then holds no module of Node at all, which the tests of this chapter check.
+
+The matcher of file patterns the Markdown service carries, picomatch, also reads two facts from Node's `process` as it loads, with no check that `process` exists. It reads `process.platform`, to learn whether paths use backslashes, and `process.version`, to learn whether regular expressions can look behind. A browser has no `process`, so the bundle writes both facts in as plain values, through `pageFacts`. The platform is `browser`, which uses forward slashes. The version is a Node release whose expressions look behind, as the expressions of every browser Loom runs in do. No other module of the bundle reads `process` without first checking that it exists.
+
+The Markdown service also reads the default export of `vscode-uri`, the package that parses a document's address. Only that package's CommonJS build has a default export, and a bundle for a browser takes its ES build. So the plugin `oneUri` hands every request for `vscode-uri` the CommonJS build, which `require` finds. Every module of the bundle then shares one copy of the class `URI`.
+
+The function `bundledForPage` bundles a list of entries for a page with both plugins, minified or not, and gives the bundler's output with its account of every file that went in. A bundle that fails gives what the bundler said as the failure `WorkerNotBuilt`, which the chapter "The failure catalog" words. The function `workerBuilt` bundles the worker's entry through it. The release builds the file `@athrio/loom` ships through it, and the tests of this chapter build theirs through it too, so they test the bundle a page loads.
+
+=>
+
+export const workerEntry = Bun.fileURLToPath(new URL('./worker.ts', import.meta.url))
+
+export const posixPath: Bun.BunPlugin = {
+  name: 'posix-path',
+  setup: (build) => {
+    build.onResolve({ filter: /^(node:)?path$/ }, () => ({
+      path: Bun.resolveSync('pathe', import.meta.dir),
+    }))
+  },
+}
+
+export const oneUri: Bun.BunPlugin = {
+  name: 'one-uri',
+  setup: (build) => {
+    build.onResolve({ filter: /^vscode-uri$/ }, () => ({
+      path: createRequire(import.meta.url).resolve('vscode-uri'),
+    }))
+  },
+}
+
+export const pageFacts: Readonly<Record<string, string>> = {
+  'process.platform': JSON.stringify('browser'),
+  'process.version': JSON.stringify('v22.0.0'),
+}
+
+export class WorkerNotBuilt extends Data.TaggedError('WorkerNotBuilt')<{
+  readonly said: ReadonlyArray<string>
+}> {}
+
+const saidBy = (cause: unknown): ReadonlyArray<string> =>
+  cause instanceof AggregateError ? cause.errors.map(String) : [String(cause)]
+
+export const bundledForPage = (
+  entries: ReadonlyArray<string>,
+  minify: boolean,
+): Effect.Effect<Bun.BuildOutput, WorkerNotBuilt> =>
+  Effect.tryPromise({
+    try: () =>
+      Bun.build({
+        entrypoints: [...entries],
+        target: 'browser',
+        format: 'esm',
+        minify,
+        metafile: true,
+        plugins: [posixPath, oneUri],
+        define: { ...pageFacts },
+      }),
+    catch: (cause) => new WorkerNotBuilt({ said: saidBy(cause) }),
+  })
+
+export const workerBuilt = (minify: boolean): Effect.Effect<Bun.BuildOutput, WorkerNotBuilt> =>
+  bundledForPage([workerEntry], minify)
+
+## What the bundling draws on
+
+Effect gives the effect and `Data` for the failure. Bun gives the bundler, its plugin, and the resolution of a package, and Node's `createRequire` resolves a package as `require` does.
+
+=>
+
+import { Data, Effect } from 'effect'
+import { createRequire } from 'node:module'
+
+## The bundling's module [src/WorkerBuild.ts]
+
+=>
+
+::[What the bundling draws on]
+
+::[Bundling the worker]
+
+## A worker that leans on nothing of Node
+
+The first cases read the bundler's account of the worker, as the tests of the chapter "Reading a loom in a page" read the account of a page, through the same `reachedIn`. The worker's bundle names no built-in module. The page that leans on Node, bundled with the worker's plugins, still names Node's file system, so the plugins hand over Node's paths and nothing else.
+
+The cases build the worker once, unminified, as `built`. The function `codeOf` gives the text of a bundle.
+
+=>
+
+import { describe, expect, it } from 'bun:test'
+import { Effect, Option } from 'effect'
+import { readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  createMessageConnection,
+  type MessageConnection,
+  StreamMessageReader,
+  StreamMessageWriter,
+} from 'vscode-jsonrpc/node'
+import { BrowserMessageReader, BrowserMessageWriter } from 'vscode-jsonrpc/browser'
+import { loadedInPage, reachedIn } from './browser/bundle'
+import { type StorageStub, storageStub } from './storageStub'
+import { bundledForPage, workerBuilt } from '../src/WorkerBuild'
+import type { PortReply, PortRequest } from '../src/WorkspaceSource'
+
+const root = resolve(import.meta.dir, '../../..')
+
+const codeOf = (built: Bun.BuildOutput): Promise<string> =>
+  Promise.all(built.outputs.map((output) => output.text())).then((texts) => texts.join('\n'))
+
+const built = await Effect.runPromise(workerBuilt(false))
+
+describe('a worker that leans on nothing of Node', () => {
+  it('imports no module built into Node or into Bun', () => {
+    const reached = Option.match(Option.fromNullishOr(built.metafile), {
+      onNone: () => ['no account'],
+      onSome: (account) => reachedIn(account, root),
+    })
+    expect(reached).toEqual([])
+  })
+
+  it('still names a module of Node that a page imports', async () => {
+    const leaning = await Effect.runPromise(
+      bundledForPage([join(import.meta.dir, 'browser', 'leans-on-node.ts')], false),
+    )
+    const reached = Option.match(Option.fromNullishOr(leaning.metafile), {
+      onNone: () => [],
+      onSome: (account) => reachedIn(account, root),
+    })
+    expect(reached).toEqual([
+      { module: 'fs', from: 'packages/loom-lang/test/browser/leans-on-node.ts' },
+    ])
+  })
+})
+
+## A worker where nothing of Node exists
+
+The next cases run the worker as a page runs it, but where nothing of Node exists. They load the bundle through `loadedInPage`, with the globals a worker in a browser has and nothing more: its timers, a way to hear its messages, message ports, the web's `Response`, `URL`, `crypto`, `console`, and the signals that end a request. A read of `process`, `Buffer` or `Bun` anywhere in the server's work fails there, as it would in a browser.
+
+The function `inPage` starts such a worker. The worker's global scope is an `EventTarget`, as a browser's is, so the worker hears each message the case posts as it would in a browser, and the case can post one only to the listeners the worker has set. The function makes the two channels, and answers each storage request the worker sends through `answerOf`. An address beneath the stub's storage is fetched from the stub with the stub's key. Any other address is refused with the status 404, since a page answers only for the workspaces it keeps. The function posts the messages it is handed in `before`, then the start, with the address of the stub's storage and the tropes it is handed. It gives the page's end of the language channel as a connection, as an editor in a page holds it.
+
+=>
+
+const key = 'a-key-the-page-holds'
+
+const browserGlobals = {
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  queueMicrotask,
+  MessagePort,
+  Response,
+  Headers,
+  URL,
+  crypto,
+  console,
+  AbortController,
+  AbortSignal,
+  performance,
+}
+
+type Started = { readonly connection: MessageConnection; readonly close: () => void }
+
+const answerOf = async (stub: StorageStub, address: string): Promise<Omit<PortReply, 'id'>> => {
+  if (!address.startsWith(`${stub.storage}/`)) return { status: 404, text: '' }
+  const answer = await fetch(address, { headers: { authorization: `Bearer ${key}` } })
+  return { status: answer.status, text: await answer.text() }
+}
+
+const inPage = async (
+  stub: StorageStub,
+  tropes: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  before: ReadonlyArray<unknown> = [],
+): Promise<Started> => {
+  const scope = new EventTarget()
+  await Effect.runPromise(
+    loadedInPage(await codeOf(built), {
+      ...browserGlobals,
+      addEventListener: scope.addEventListener.bind(scope),
+      removeEventListener: scope.removeEventListener.bind(scope),
+    }),
+  )
+  const post = (data: unknown): boolean =>
+    scope.dispatchEvent(new MessageEvent('message', { data }))
+  const language = new MessageChannel()
+  const storage = new MessageChannel()
+  storage.port1.onmessage = async (event) => {
+    const { id, address } = event.data as PortRequest
+    storage.port1.postMessage({ id, ...(await answerOf(stub, address)) } satisfies PortReply)
+  }
+  before.forEach(post)
+  post({ language: language.port2, storage: storage.port2, address: stub.storage, tropes })
+  const connection = createMessageConnection(
+    new BrowserMessageReader(language.port1),
+    new BrowserMessageWriter(language.port1),
+  )
+  return {
+    connection,
+    close: () => {
+      connection.dispose()
+      language.port1.close()
+      storage.port1.close()
+    },
+  }
+}
+
+~
+
+The function `onMachine` starts the server as an editor on a machine does, over standard input and output, with the stub's storage named by its variables. So the two servers read the same workspaces, through the same contract, one over a port and one over HTTP.
+
+=>
+
+const serverEntry = fileURLToPath(new URL('../src/index.ts', import.meta.url))
+
+const onMachine = (stub: StorageStub): Started => {
+  const child = spawn(process.execPath, [serverEntry, '--stdio'], {
+    env: { ...process.env, LOOM_STORAGE_URL: stub.storage, LOOM_STORAGE_KEY: key },
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  const connection = createMessageConnection(
+    new StreamMessageReader(child.stdout),
+    new StreamMessageWriter(child.stdin),
+  )
+  return {
+    connection,
+    close: () => {
+      connection.dispose()
+      child.kill()
+    },
+  }
+}
+
+~
+
+The function `greeted` greets a server with the workspaces it is handed, the way an editor does, and answers every request the server sends back with nothing.
+
+=>
+
+const greeted = async (
+  { connection }: Started,
+  stub: StorageStub,
+  workspaces: ReadonlyArray<string>,
+): Promise<void> => {
+  connection.onRequest(() => null)
+  connection.listen()
+  await connection.sendRequest('initialize', {
+    processId: null,
+    rootUri: null,
+    workspaceFolders: workspaces.map((name) => ({ uri: stub.addressOf(name), name })),
+    capabilities: { workspace: { workspaceFolders: true } },
+  })
+  await connection.sendNotification('initialized', {})
+}
+
+## The same answers in a page and on a machine
+
+The workspace holds two chapters. The first composes a section the second writes, and links to it from its prose, naming it through the chapter that holds it, as `Names, The name`. The cases ask both servers the same questions about the first chapter, and expect the same answers: its problems, the place a name in its code is defined, what may follow `::[` there, the explanation of the key a heading carries in braces, its outline, the books of the workspace, and the edit that retitles it. Every answer must hold something, since two servers that both answer nothing agree as well as two that answer rightly.
+
+The first chapter's prose also links to a page on the web, as Markdown writes a link, and the Markdown service the prose language runs finds such links. A page whose Markdown service failed to load would find none, and say nothing of it. So the next case asks the page alone for the chapter's links, and expects the page on the web among them. It asks the page alone because the server above runs from Loom's source under Bun, which cannot hand the Markdown service the module it asks for, while the server Loom ships, and the page, both run the service. Neither workspace activates a language, so each server warns that nothing checks the chapter's TypeScript, the page's as it would on a machine.
+
+=>
+
+const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
+
+const anchor = (name: string): string => `::${'['}${name}]`
+
+const greeting = lines(
+  '---',
+  'Chapter 1: Greeting',
+  'Package: greeting.ts',
+  'Language: TypeScript',
+  '---',
+  '',
+  '# Greeting',
+  '',
+  `The greeting says hello to ${anchor('Names, The name')}.`,
+  '',
+  'Read more at [the Loom site](https://loomframework.com).',
+  '',
+  '## The greeting {Tangle}',
+  '',
+  '=>',
+  '',
+  anchor('Names, The name'),
+  '',
+  'console.log(`hello ${name}`)',
+  '',
+  '## A farewell {lang=TypeScript}',
+  '',
+  '=>',
+  '',
+  "console.log('bye')",
+)
+
+const names = lines(
+  '---',
+  'Chapter 2: Names',
+  'Language: TypeScript',
+  '---',
+  '',
+  '# Names',
+  '',
+  '## The name',
+  '',
+  '=>',
+  '',
+  "const name = 'world'",
+)
+
+const answersOf = async ({ connection }: Started, stub: StorageStub) => {
+  const uri = stub.locationOf('book', 'corpus/greeting.loom')
+  const at = { textDocument: { uri }, position: { line: 16, character: 5 } }
+  await connection.sendNotification('textDocument/didOpen', {
+    textDocument: { uri, languageId: 'loom', version: 1, text: greeting },
+  })
+  return {
+    problems: await connection.sendRequest('textDocument/diagnostic', { textDocument: { uri } }),
+    definition: await connection.sendRequest('textDocument/definition', at),
+    hover: await connection.sendRequest('textDocument/hover', {
+      textDocument: { uri },
+      position: { line: 20, character: 16 },
+    }),
+    completion: await connection.sendRequest('textDocument/completion', {
+      textDocument: { uri },
+      position: { line: 16, character: 3 },
+    }),
+    outline: await connection.sendRequest('loom/outline', { uri }),
+    books: await connection.sendRequest('loom/contents'),
+    retitled: await connection.sendRequest('loom/edit', {
+      edit: { _tag: 'RetitleLoom', uri, title: 'Hello' },
+    }),
+  }
+}
+
+describe('a worker where nothing of Node exists', () => {
+  it('answers what the server on a machine answers', async () => {
+    const stub = storageStub(key, [
+      {
+        name: 'book',
+        manifest: { corpus: 'corpus' },
+        looms: [
+          ['corpus/greeting.loom', greeting],
+          ['corpus/names.loom', names],
+        ],
+      },
+    ])
+    const page = await inPage(stub, {})
+    const machine = onMachine(stub)
+    try {
+      await greeted(page, stub, ['book'])
+      await greeted(machine, stub, ['book'])
+      const inThePage = await answersOf(page, stub)
+      const onTheMachine = await answersOf(machine, stub)
+      expect(JSON.stringify(inThePage.problems)).toContain('serves `typescript`')
+      expect(
+        Object.entries(inThePage)
+          .filter(([, answer]) => answer === null || (Array.isArray(answer) && answer.length === 0))
+          .map(([question]) => question),
+      ).toEqual([])
+      expect(inThePage).toEqual(onTheMachine)
+    } finally {
+      page.close()
+      machine.close()
+      stub.stop()
+    }
+  }, 30_000)
+
+  it("runs the prose language's Markdown service", async () => {
+    const stub = storageStub(key, [
+      { name: 'book', manifest: { corpus: 'corpus' }, looms: [['corpus/greeting.loom', greeting]] },
+    ])
+    const page = await inPage(stub, {})
+    try {
+      await greeted(page, stub, ['book'])
+      const uri = stub.locationOf('book', 'corpus/greeting.loom')
+      await page.connection.sendNotification('textDocument/didOpen', {
+        textDocument: { uri, languageId: 'loom', version: 1, text: greeting },
+      })
+      const links = await page.connection.sendRequest<ReadonlyArray<{ readonly target?: string }>>(
+        'textDocument/documentLink',
+        { textDocument: { uri } },
+      )
+      expect(links.map(({ target }) => target)).toContain('https://loomframework.com/')
+    } finally {
+      page.close()
+      stub.stop()
+    }
+  }, 30_000)
+})
+
+## A start that comes hard on another message
+
+A page may post the worker another message just before the start, and the start may then arrive before the worker has had a turn to run. The case posts a message that is no start, and the start straight after it in the same turn. It expects the server to start and to give the workspace's books.
+
+=>
+
+describe('a start that comes hard on another message', () => {
+  it('starts the server all the same', async () => {
+    const stub = storageStub(key, [
+      { name: 'book', manifest: { corpus: 'corpus' }, looms: [['corpus/names.loom', names]] },
+    ])
+    const page = await inPage(stub, {}, ['a message that is no start'])
+    try {
+      await greeted(page, stub, ['book'])
+      expect(await page.connection.sendRequest('loom/contents')).not.toEqual([])
+    } finally {
+      page.close()
+      stub.stop()
+    }
+  }, 10_000)
+})
+
+## The tropes a page carries, read
+
+A workspace that installs the Mermaid trope may write a box of the `Mermaid` kind. The last cases start the worker over such a workspace twice: once carrying the trope's looms, read from the chapter that writes the trope, and once carrying none. Carried, the box is no fault. Not carried, the box is judged as a box of an unknown kind.
+
+=>
+
+const mermaid = readFileSync(join(root, 'corpus', '14-mermaid-diagrams', '01-mermaid.loom'), 'utf8')
+
+const cells = lines(
+  '---',
+  'Part I, Chapter 1: Cells',
+  '---',
+  '',
+  '# Cells',
+  '',
+  '::: The passes {Mermaid}',
+  'flowchart LR',
+  ':::',
+)
+
+const boxFaultsIn = async (tropes: Readonly<Record<string, Readonly<Record<string, string>>>>) => {
+  const stub = storageStub(key, [
+    {
+      name: 'diagrams',
+      manifest: { corpus: 'corpus', tropes: { mermaid: {} } },
+      looms: [['corpus/cells.loom', cells]],
+    },
+  ])
+  const page = await inPage(stub, tropes)
+  try {
+    await greeted(page, stub, ['diagrams'])
+    const uri = stub.locationOf('diagrams', 'corpus/cells.loom')
+    await page.connection.sendNotification('textDocument/didOpen', {
+      textDocument: { uri, languageId: 'loom', version: 1, text: cells },
+    })
+    const { items } = await page.connection.sendRequest<{
+      readonly items: ReadonlyArray<{ readonly message: string }>
+    }>('textDocument/diagnostic', { textDocument: { uri } })
+    return items
+      .map(({ message }) => message)
+      .filter((message) => message.startsWith('A box takes no'))
+  } finally {
+    page.close()
+    stub.stop()
+  }
+}
+
+describe('the tropes a page carries', () => {
+  it('lets a box of a carried kind stand', async () => {
+    expect(await boxFaultsIn({ mermaid: { '01-mermaid.loom': mermaid } })).toEqual([])
+  }, 30_000)
+
+  it('judges a box of a trope the page does not carry', async () => {
+    expect(await boxFaultsIn({})).toHaveLength(1)
+  }, 30_000)
+})
+
+## What the worker weighs
+
+A page loads the worker before Loom answers anything, so the last case weighs it: minified and compressed, as a server sends it. It weighs about 450 kilobytes. Effect is the most of it, and the Markdown service the prose language runs, with the parsers it carries, is the next most. The budget is 500, so the case fails when the bundle grows by a tenth, and it prints the weight on every run.
+
+=>
+
+describe('the worker a page loads', () => {
+  it('weighs what a page can wait for', async () => {
+    const minified = await Effect.runPromise(workerBuilt(true))
+    const weight = Bun.gzipSync(Buffer.from(await codeOf(minified))).length
+    console.log(`size: the worker a page runs loads ${(weight / 1000).toFixed(1)} kB, compressed`)
+    expect(weight).toBeLessThan(500_000)
+  }, 30_000)
+})
+
+## The worker's test file [test/LoomWorker.test.ts]
+
+=>
+
+::[A worker that leans on nothing of Node]
+
+::[A worker where nothing of Node exists]
+
+::[The same answers in a page and on a machine]
+
+::[A start that comes hard on another message]
+
+::[The tropes a page carries, read]
+
+::[What the worker weighs]
+
+## Two hashes that agree
+
+The case hashes a few texts with both copies and expects the same digits from each. The texts hold an empty string, plain ASCII, a long dash, a letter outside the basic plane, and a text long enough to fill more than one block of the hash.
+
+=>
+
+import { describe, expect, it } from 'bun:test'
+import { sha256Hex as onMachine } from '../src/platform/node/digest'
+import { sha256Hex as inPage } from '../src/platform/browser/digest'
+
+describe('the hash on either platform', () => {
+  it('gives the same digits for the same text', () => {
+    const texts = [
+      '',
+      'An overdraft is a balance below zero.',
+      'a long dash — here',
+      'a letter 𝔏 beyond the plane',
+      'x'.repeat(1000),
+    ]
+    expect(texts.map(inPage)).toEqual(texts.map(onMachine))
+  })
+})
+
+## The test file [test/PlatformDigest.test.ts]
+
+=>
+
+::[Two hashes that agree]

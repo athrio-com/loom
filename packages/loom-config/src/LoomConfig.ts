@@ -1,39 +1,17 @@
-import { Context, Data, Effect, Layer, Option, pipe, Ref, Result, Schema } from 'effect'
-import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from 'yaml'
+import { Context, Effect, Layer, Option, pipe, Ref, Result, Schema } from 'effect'
+import { parse as parseYaml } from 'yaml'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, resolve as resolvePath } from 'node:path'
-
-const AnchorSchema = Schema.Struct({
-  open: Schema.optional(Schema.String),
-  close: Schema.optional(Schema.String),
-})
-
-const LanguageSchema = Schema.Struct({
-  service: Schema.optional(Schema.String),
-})
-
-const TropeSchema = Schema.Struct({})
-
-const SettingsSchema = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown))
-
-const VariablesSchema = Schema.Record(
-  Schema.String,
-  Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
-)
-
-export const WorkspaceManifestSchema = Schema.Struct({
-  languages: Schema.optional(Schema.Record(Schema.String, LanguageSchema)),
-  tropes: Schema.optional(Schema.Record(Schema.String, TropeSchema)),
-  corpus: Schema.optional(Schema.String),
-  primary: Schema.optional(Schema.String),
-  anchor: Schema.optional(AnchorSchema),
-  settings: Schema.optional(SettingsSchema),
-  variables: Schema.optional(VariablesSchema),
-  ignore: Schema.optional(Schema.Array(Schema.String)),
-  width: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
-})
-
-export type WorkspaceManifest = typeof WorkspaceManifestSchema.Type
+import { basename, dirname } from 'node:path'
+import {
+  defaultWidth,
+  editedSettings,
+  manifestFileOf,
+  manifestText,
+  SettingsNotWritten,
+  SettingsUnread,
+  type WorkspaceManifest,
+  WorkspaceManifestSchema,
+} from './WorkspaceManifest'
 
 export interface ResolvedConfig {
   readonly anchor: { readonly open?: string; readonly close?: string } | undefined
@@ -50,8 +28,6 @@ export interface ResolvedConfig {
   readonly corpusDir: string | undefined
 }
 
-export const defaultWidth = 100
-
 const empty: ResolvedConfig = {
   anchor: undefined,
   primary: undefined,
@@ -65,25 +41,13 @@ const empty: ResolvedConfig = {
   corpusDir: undefined,
 }
 
-const storeDirName = '.loom'
-const manifestName = 'config.yaml'
 export const defaultCorpus = 'corpus'
 
 export const findWorkspace = (dir: string): string | undefined => {
-  if (existsSync(resolvePath(dir, storeDirName, manifestName))) return dir
+  if (existsSync(manifestFileOf(dir))) return dir
   const parent = dirname(dir)
   return parent === dir ? undefined : findWorkspace(parent)
 }
-
-export class SettingsUnread extends Data.TaggedError('SettingsUnread')<{
-  readonly path: string
-  readonly cause: unknown
-}> {}
-
-export class SettingsNotWritten extends Data.TaggedError('SettingsNotWritten')<{
-  readonly path: string
-  readonly cause: unknown
-}> {}
 
 const decodeManifest = Schema.decodeUnknownResult(WorkspaceManifestSchema)
 
@@ -100,11 +64,6 @@ interface KeptManifest {
 }
 
 type KeptManifests = Ref.Ref<ReadonlyMap<string, KeptManifest>>
-
-export const manifestFileOf = (workspace: string): string =>
-  isAbsolute(workspace)
-    ? resolvePath(workspace, storeDirName, manifestName)
-    : `${workspace.replace(/\/+$/, '')}/${storeDirName}/${manifestName}`
 
 const stampOf = (file: string): Option.Option<string> =>
   Option.map(
@@ -201,24 +160,6 @@ const resolveFromManifest = (
 
 const isFolder = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
-
-export const manifestText = (manifest: WorkspaceManifest): string => stringifyYaml(manifest)
-
-export const editedSettings = (
-  text: string,
-  path: ReadonlyArray<string>,
-  value: unknown,
-): string => {
-  const document = parseDocument(text)
-  document.setIn(path, value)
-  return document.toString()
-}
-
-export const isVariableName = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
-
-export class NotAVariableName extends Data.TaggedError('NotAVariableName')<{
-  readonly name: string
-}> {}
 
 const writingSettings = (
   workspace: string,

@@ -15,10 +15,10 @@ import { join } from 'node:path'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import type { LoomModule } from '@athrio/loom-ast/LoomCorpusAst'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { DiskCache } from '../src/DiskCache'
 import { LoomMemo } from '../src/LoomMemo'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
 import type { Source } from '#ast/LoomCorpusAstBuilder'
 import { ReadError } from '#ast/LoomCorpusAstBuilder'
 
@@ -48,7 +48,7 @@ const freshProcess = () =>
   ManagedRuntime.make(
     Layer.merge(LoomCompiler.layer, LoomMemo.layer).pipe(
       Layer.provide(DocumentSource.layer),
-      Layer.provide(LoomDiskCache.layer),
+      Layer.provide(DiskCache),
       Layer.provide(FileSystemSource),
       Layer.provide(FileSystemSettings),
       Layer.provide(LoomConfig.layer),

@@ -1,10 +1,5 @@
 import { Context, Effect, Layer, Option, Record } from 'effect'
-import {
-  defaultWidth,
-  LoomConfig,
-  type ResolvedConfig,
-  type WorkspaceManifest,
-} from '@athrio/loom-config/LoomConfig'
+import { defaultWidth, type WorkspaceManifest } from '@athrio/loom-config/WorkspaceManifest'
 import { type AnchorDelims, defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
 import { type ReadError } from '#ast/LoomCorpusAstBuilder'
@@ -14,9 +9,11 @@ export interface BuildSettings {
   readonly primaryLanguage: string | undefined
   readonly variables: Record<string, string>
   readonly width: number
+  readonly languages?: ReadonlyArray<string>
+  readonly tropes?: ReadonlyArray<string>
 }
 
-const anchorDelimsOf = (
+export const anchorDelimsOf = (
   anchor: { readonly open?: string; readonly close?: string } | undefined,
 ): AnchorDelims => ({
   open: anchor?.open ?? defaultAnchorDelims.open,
@@ -36,25 +33,6 @@ export class WorkspaceSettings extends Context.Service<WorkspaceSettings>()('Wor
   static readonly layer = Layer.effect(this, this.make)
 }
 
-const settingsOf = (resolved: ResolvedConfig): BuildSettings => ({
-  delims: anchorDelimsOf(resolved.anchor),
-  primaryLanguage: resolved.primary,
-  variables: resolved.variables,
-  width: resolved.width,
-})
-
-export const FileSystemSettings = Layer.effect(
-  WorkspaceSettings,
-  Effect.gen(function* () {
-    const config = yield* LoomConfig
-    const settings: WorkspaceSettingsApi = {
-      resolve: (loom) => config.resolve(loom).pipe(Effect.map(settingsOf)),
-      manifest: (workspace) => config.manifest(workspace).pipe(Effect.map(Option.fromNullishOr)),
-    }
-    return settings
-  }),
-).pipe(Layer.provide(LoomConfig.layer))
-
 export const settingsOfManifest = (manifest: Option.Option<WorkspaceManifest>): BuildSettings =>
   Option.match(manifest, {
     onNone: () => ({
@@ -68,5 +46,7 @@ export const settingsOfManifest = (manifest: Option.Option<WorkspaceManifest>): 
       primaryLanguage: m.primary,
       variables: Record.map(m.variables ?? {}, (value) => String(value)),
       width: m.width ?? defaultWidth,
+      languages: Object.keys(m.languages ?? {}),
+      tropes: Option.getOrUndefined(Option.map(Option.fromNullishOr(m.tropes), Object.keys)),
     }),
   })

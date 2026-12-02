@@ -148,9 +148,8 @@ const onLine =
 const approve = (target: string) =>
   Effect.gen(function* () {
     const compiler = yield* LoomCompiler
-    const formatter = yield* LoomFormatter
     const { path, line } = chosenAt(target)
-    const looms = yield* formatter.looms(resolvePath(process.cwd(), path))
+    const looms = yield* loomsCoveredBy(resolvePath(process.cwd(), path))
     const approved = yield* Effect.forEach(looms, (loom) => compiler.approve(loom, onLine(line)))
     const count = approved.flat().length
     yield* count === 0
@@ -215,10 +214,9 @@ const reviewText = Match.fn(
 const review = (target: Option.Option<string>, json: boolean, check: boolean) =>
   Effect.gen(function* () {
     const compiler = yield* LoomCompiler
-    const formatter = yield* LoomFormatter
     const cwd = process.cwd()
     const { path, line } = chosenAt(Option.getOrElse(target, () => '.'))
-    const looms = yield* formatter.looms(resolvePath(cwd, path))
+    const looms = yield* loomsCoveredBy(resolvePath(cwd, path))
     const relations = yield* Effect.forEach(looms, (loom) => compiler.relations(loom))
     const drifts = driftsIn(relations.flat().filter(onLine(line)))
     yield* Console.log(reviewText(drifts.map(reviewedFrom(cwd)), json))
@@ -245,7 +243,7 @@ const format = (path: string, check: boolean) =>
     const fs = yield* FileSystem.FileSystem
     const target = resolvePath(process.cwd(), path)
     const languages = yield* formatLanguages(target)
-    const looms = yield* formatter.looms(target)
+    const looms = yield* loomsCoveredBy(target)
     const changed = yield* Effect.filter(looms, (loom) =>
       Effect.gen(function* () {
         const text = yield* readText(fs, loom)
@@ -2088,8 +2086,8 @@ const program: Effect.Effect<void, CliError.CliError> = Effect.zip(
   Effect.provide(LoomCompiler.layer),
   Effect.provide(LoomFormatter.layer),
   Effect.provide(DocumentSource.layer),
-  Effect.provide(LanguagePackages.layer),
-  Effect.provide(TropePackages.layer),
+  Effect.provide(LanguagePackagesFromStore),
+  Effect.provide(TropePackagesFromStore),
   Effect.provide(FileSystemEnvironment),
   Effect.provide(LoomConfig.layer),
   Effect.provide(NodeServices.layer),
@@ -2113,7 +2111,7 @@ Node's `path` resolves a workspace directory for `init`. `node:fs` writes the `.
 
 For `loom upgrade`, `Schema` decodes the release GitHub describes and the package the dev registry describes, `Array` finds a file in a release, `Order` compares two versions, and `node:crypto` computes the checksum of a download. Node's `zlib` module unpacks a release's executable from its gzip, and Bun's own `Bun.Archive`, which needs no import, unpacks a dev release's executable from its package. `Match` reads an installer's marks in a path, and `realpathSync` follows the links that lead to a file. For `loom doctor`, `delimiter` splits `PATH` into its folders, `statSync` tells whether a file in one of them is a program, and `Equal` compares two installations by what they hold. For `loom review`, `relative` writes a loom's path from the working directory, and `driftsIn` groups the drifted relations, each group a `Drift`.
 
-The language server contributes eight services: `LoomTangler`, which walks a `.loom` file, emits the tangled output, and watches it for changes; `LoomWeaver`, which projects a corpus and writes the woven data; `LoomSummaries`, which brings every box back in step with the loom it points to; `LoomCompiler`, which approves a loom's references, keeps the relations, and gives them for a review; `LoomFormatter`, which formats a loom and names the looms a folder holds; `DocumentSource`, which feeds them source text; `LanguagePackages`, which loads a workspace's language packages the first time the compiler asks them to write the path a module anchor names; `TropePackages`, which reads the kinds of the tropes a workspace installs the first time the compiler judges a loom of it; and `FileSystemEnvironment`, the file system's environment: the `WorkspaceSource` service, which reads that text and lists each corpus from disk, the `WorkspaceSettings` service, which resolves a `.loom`'s settings from `.loom/config.yaml`, and the build cache on disk. The type `TangledFile` rides along from the compiler, typing the files a pass writes. From the failure catalog come the type `LoomFailure` and the table `failureWording`, which this program widens with its own failures, the type `Wording` that shapes such a table, the type `Problem` and the function `problem` that makes one, the function `reasonOf`, which reads a cause as a sentence, the function `refusedBy`, which lists what refused a tangle, the function `failureIn`, which finds a failure in a log's message, and the function `broke`, which turns a defect into a failure. Effect's `Logger` makes the logger that words a logged warning. From the tangler come the error `NotWritten` and the function `readText`, and Effect's `FileSystem` is what `readText` reads through. From `@athrio/loom-config` comes `LoomConfig`, which resolves a file's configuration, reads the whole compiled manifest, and writes it back, `defaultWidth`, the width a loom's lines keep to when its project names none, and `isVariableName` and the error `NotAVariableName`, which judge the name `loom set` is given.
+The language server contributes eight services: `LoomTangler`, which walks a `.loom` file, emits the tangled output, and watches it for changes; `LoomWeaver`, which projects a corpus and writes the woven data; `LoomSummaries`, which brings every box back in step with the loom it points to; `LoomCompiler`, which approves a loom's references, keeps the relations, and gives them for a review; `LoomFormatter`, which formats a loom; `DocumentSource`, which feeds them source text; `LanguagePackagesFromStore`, the `LanguagePackages` service that loads a workspace's language packages from its store the first time the compiler asks them to write the path a module anchor names; `TropePackagesFromStore`, the `TropePackages` service that reads the kinds of the tropes a workspace installs from its store the first time the compiler judges a loom of it; and `FileSystemEnvironment`, the file system's environment: the `WorkspaceSource` service, which reads that text and lists each corpus from disk, the `WorkspaceSettings` service, which resolves a `.loom`'s settings from `.loom/config.yaml`, and the build cache on disk. The function `loomsCoveredBy`, beside the formatter, names the looms a folder holds. The type `TangledFile` rides along from the compiler, typing the files a pass writes. From the failure catalog come the type `LoomFailure` and the table `failureWording`, which this program widens with its own failures, the type `Wording` that shapes such a table, the type `Problem` and the function `problem` that makes one, the function `reasonOf`, which reads a cause as a sentence, the function `refusedBy`, which lists what refused a tangle, the function `failureIn`, which finds a failure in a log's message, and the function `broke`, which turns a defect into a failure. Effect's `Logger` makes the logger that words a logged warning. From the tangler come the error `NotWritten` and the function `readText`, and Effect's `FileSystem` is what `readText` reads through. From `@athrio/loom-config` comes `LoomConfig`, which resolves a file's configuration, reads the whole compiled manifest, and writes it back. Its manifest's module gives `defaultWidth`, the width a loom's lines keep to when its project names none, and `isVariableName` and the error `NotAVariableName`, which judge the name `loom set` is given.
 
 From `@athrio/loom-lang-services` come the store operations behind activation: `installService` and `removeService` install and uninstall a language's package, and `installTropes` and `removeTropes` the package of Loom's tropes, with `PackageInstall` saying what an install did, `installedVersion` and `installedTropeVersion` read the version of a package the store holds, `isLoomTrope` tells a trope's name from a language's, `tropesPackage` names the package of Loom's tropes, and `serviceVersion` is the version this Loom expects. `storeDir` locates the store, `workspaceRoot` finds the workspace it sits in, `workspaceOf` says whether any workspace holds a folder, and `servicePackage` names a language's package. `typeScriptVersion` is the TypeScript 7 Loom fetches for a project with none, which `fetchedTypeScriptDir` and `fetchedExecutable` locate, `standalone` says whether Loom runs as the standalone executable, and `embeddedFile` finds the grammar library an executable carries. The constant `devBuild` says whether this Loom is a dev build, and `devRegistry` names the registry its dev releases come from. For `format`, `loadActive` loads the project's language services from the store and `installHostRuntime` lends them the host's Effect and service contract, both imported only when `format` reaches them; `LanguageService` types what the loader returns.
 
@@ -2169,21 +2167,22 @@ import {
   refusedBy,
   type Wording,
 } from '@athrio/loom-lang/ast/LoomFailure'
-import { FileSystemEnvironment } from '@athrio/loom-lang/WorkspaceSource'
+import { FileSystemEnvironment } from '@athrio/loom-lang/FileSystemSource'
 import { type Drift, driftsIn } from '@athrio/loom-lang/ast/Relations'
-import { LanguagePackages } from '@athrio/loom-lang/LanguagePackages'
-import { TropePackages } from '@athrio/loom-lang/TropePackages'
+import { LanguagePackagesFromStore } from '@athrio/loom-lang/LanguagePackagesFromStore'
+import { TropePackagesFromStore } from '@athrio/loom-lang/TropePackagesFromStore'
 import { LoomTangler, NotWritten, readText } from '@athrio/loom-lang/LoomTangler'
 import { LoomWeaver } from '@athrio/loom-lang/weave/LoomWeaver'
 import { LoomSummaries } from '@athrio/loom-lang/LoomSummaries'
 import { LoomFormatter } from '@athrio/loom-lang/LoomFormatter'
+import { loomsCoveredBy } from '@athrio/loom-lang/LoomsCovered'
+import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   defaultWidth,
   isVariableName,
-  LoomConfig,
   NotAVariableName,
   type SettingsNotWritten,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import {
   installedTropeVersion,
   installedVersion,

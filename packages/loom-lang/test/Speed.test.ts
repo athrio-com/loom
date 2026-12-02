@@ -14,8 +14,9 @@ import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { reach } from '@athrio/loom-ast/LoomCorpusAst'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { FileSystemSource, WorkspaceSource } from '../src/WorkspaceSource'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { WorkspaceSource } from '../src/WorkspaceSource'
 
 const fromNothing = LoomCompiler.layer.pipe(
   Layer.provideMerge(DocumentSource.layer),

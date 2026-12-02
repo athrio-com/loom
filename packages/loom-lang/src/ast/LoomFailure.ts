@@ -4,7 +4,7 @@ import type {
   NotAVariableName,
   SettingsNotWritten,
   SettingsUnread,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import type {
   PackageMissing,
   PackageNotLoaded,
@@ -39,10 +39,13 @@ import type {
   UnfitText,
 } from '../EditBuilder'
 import type { NoSuchLoom } from '../OutlineBuilder'
-import type { ClassicTypeScriptMissing, RequestUnread, TypeScriptNotFetched } from '../LoomServer'
+import type { RequestUnread } from '../LoomServer'
+import type { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../TypeScriptCompilers'
 import type { NotRemoved, NotWritten } from '../LoomTangler'
 import type { TropeRefused } from '../TropePackages'
 import type { RelationsNotKept, StorageTakesNoWrite } from '../WorkspaceSource'
+import type { WorkerNotBuilt } from '../WorkerBuild'
+import type { TypeScriptNotInPage } from '../platform/browser/server'
 
 export type Problem = { readonly summary: string; readonly detail: string }
 
@@ -79,13 +82,15 @@ const readingWording: Wording<ReadingFailure> = {
     problem(`An anchor cannot open with \`${marker}\`, which Loom already uses.`, delimiterAdvice),
 }
 
-export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten
+export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten | WorkerNotBuilt
 
 const writingWording: Wording<WritingFailure> = {
   NotWritten: ({ path, cause }) => problem(`Loom could not write ${path}.`, reasonOf(cause)),
   NotRemoved: ({ path, cause }) => problem(`Loom could not remove ${path}.`, reasonOf(cause)),
   SettingsNotWritten: ({ path, cause }) =>
     problem(`Loom could not write ${path}.`, reasonOf(cause)),
+  WorkerNotBuilt: ({ said }) =>
+    problem('Loom could not bundle the worker a page runs.', said.map(reasonOf).join(' ')),
 }
 
 export type TanglingFailure = TangleError
@@ -106,7 +111,11 @@ const tanglingWording: Wording<TanglingFailure> = {
 }
 
 export type PackageFailure =
-  StoreError | TypeScriptNotFetched | ClassicTypeScriptMissing | ServiceError
+  | StoreError
+  | TypeScriptNotFetched
+  | ClassicTypeScriptMissing
+  | TypeScriptNotInPage
+  | ServiceError
 
 const packageWording: Wording<PackageFailure> = {
   StoreError: ({ packageName, cause }) =>
@@ -122,6 +131,11 @@ const packageWording: Wording<PackageFailure> = {
         ),
       onSome: (found) => problem(`The TypeScript in ${found} did not load.`, reasonOf(cause)),
     }),
+  TypeScriptNotInPage: () =>
+    problem(
+      'Loom in a page checks no TypeScript.',
+      'Open the workspace with Loom on a machine to check it.',
+    ),
   ServiceError: ({ service, reason }) =>
     problem(`The ${service} language service failed.`, reasonOf(reason)),
 }
@@ -402,3 +416,5 @@ export const describe: (failure: LoomFailure) => Problem = Match.type<LoomFailur
 
 export const lineOf = ({ summary, detail }: Problem): string =>
   detail === '' ? summary : `${summary} ${detail}`
+
+export const inWords = (failure: LoomFailure): Error => new Error(lineOf(describe(failure)))

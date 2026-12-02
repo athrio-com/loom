@@ -16,7 +16,7 @@ The entry `browser` names what a page may import from this package. It gives the
 
 The entry gives the types a page meets on the way as well, so a project that installs this package alone can name them. They are the `Location` a loom goes by, the `AnchorDelims` an anchor is written between, the `ParsedDocument` and the `LoomDocument` the passes give, and the `LoomModule` the builder returns.
 
-One setting a page cannot hand the builder yet is what the workspace's tropes declare. The compiler reads that from the looms of the corpus, with code the entry does not hold. A page hands the builder `nothingDeclared` in its place, the value for a workspace with no trope, so a kind that only a trope declares is unknown to the page.
+One more setting is what the workspace's tropes declare, which the builder takes as a `Declared`. The compiler reads it from the looms of the corpus and of the tropes the workspace installs. A page reads it from the looms of the tropes it carries, through `tropesDeclared`, as the next section describes, and a page that carries no trope hands the builder `nothingDeclared`, the value for a workspace with no trope. The function lives outside the entry, so a page that carries no trope never loads it.
 
 The rest of the package stays out of the entry. The compiler, the tangler and the language server read and write files, and they hash with Node's own functions. A browser has neither.
 
@@ -38,6 +38,54 @@ export type { AnchorDelims } from '@athrio/loom-ast/LoomTokens'
 export type { LoomDocument, ParsedDocument } from '@athrio/loom-ast/LoomAst'
 export type { Location, LoomModule } from '@athrio/loom-ast/LoomCorpusAst'
 
+## What a page's tropes declare
+
+A page that carries the looms of a trope knows the kinds that trope declares, as a language server in a page does, as the chapter "Loom's language server in a page" describes. The function `tropesDeclared` takes those looms, each text under its location, and gives what a build is handed of them. It builds each loom with the builder of one module, through `heldTexts`, a source that reads the texts it was handed, then gathers the kinds the trope chapters among them declare with `declaredKindsOf`, and reads a `Declared` from them with `declaredIn`, as the compiler does for a workspace that installs the same tropes.
+
+The function reads each trope's manifest with a YAML parser, which weighs about a third as much again as the passes do. Every module of Loom builds its matchers as it loads, so the bundler cannot leave out a module a page imports and never calls. So the function lives in a module of its own, `TropesInPage`, which the package exports beside the entry. A page that carries tropes imports both, and a page that carries none imports the entry alone and weighs what reading a loom costs.
+
+=>
+
+const heldTexts = (looms: ReadonlyMap<Location, string>): Source => ({
+  read: (asked) =>
+    Effect.succeed(Option.getOrElse(Option.fromNullishOr(looms.get(asked)), () => '')),
+  list: Option.none(),
+})
+
+export const tropesDeclared = (
+  looms: ReadonlyMap<Location, string>,
+): Effect.Effect<Declared, never, LoomCorpusAstBuilder> =>
+  LoomCorpusAstBuilder.pipe(
+    Effect.flatMap((builder) =>
+      Effect.forEach(Array.fromIterable(looms.keys()), (path) =>
+        builder
+          .build(heldTexts(looms), path)
+          .pipe(Effect.map((module) => [path, module] as const)),
+      ),
+    ),
+    Effect.map((built) => declaredIn(declaredKindsOf(new Map(built)))),
+  )
+
+## What the page's tropes draw on
+
+Effect gives the effect and its `Array` and `Option`. The builder of one module builds the looms through a `Source`, and the registry gathers the kinds and reads what a build is handed. The corpus model names a location, and the row of small passes the `Declared` a build takes.
+
+=>
+
+import { Array, Effect, Option } from 'effect'
+import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
+import { LoomCorpusAstBuilder, type Source } from '#ast/LoomCorpusAstBuilder'
+import { declaredIn, declaredKindsOf } from '#ast/DeclaredKinds'
+import { type Declared } from '#ast/LoomDocumentBuilder'
+
+## The page's tropes [src/TropesInPage.ts]
+
+=>
+
+::[What the page's tropes draw on]
+
+::[What a page's tropes declare]
+
 ## The smallest page
 
 The tests need a page to bundle. This one is the smallest that reads a loom. It imports the entry by the name another project imports it by, `@athrio/loom-lang/browser`, so the tests fail when the package stops exporting it. It builds one module from a text held in memory, and gives the module back as a promise. A page is where a program in a browser starts, so the page is what runs the Effect.
@@ -54,6 +102,38 @@ export const moduleOfText = (path: string, text: string): Promise<LoomModule> =>
     LoomCorpusAstBuilder.pipe(
       Effect.flatMap((builder) =>
         builder.build({ read: () => Effect.succeed(text), list: Option.none() }, path),
+      ),
+      Effect.provide(LoomCorpusAstBuilder.layer),
+    ),
+  )
+
+## A page that carries a trope
+
+A second page carries trope looms. The function `moduleWithTropes` builds a loom with what the trope looms it is handed declare, through `tropesDeclared`, as a page that carries tropes builds the looms it shows. It is a page of its own, so the smallest page still weighs only what reading a loom costs.
+
+=>
+
+import { Effect, Option } from 'effect'
+import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
+import { LoomCorpusAstBuilder, type LoomModule } from '@athrio/loom-lang/browser'
+import { tropesDeclared } from '@athrio/loom-lang/TropesInPage'
+
+export const moduleWithTropes = (
+  path: string,
+  text: string,
+  tropes: Readonly<Record<string, string>>,
+): Promise<LoomModule> =>
+  Effect.runPromise(
+    Effect.all([LoomCorpusAstBuilder, tropesDeclared(new Map(Object.entries(tropes)))]).pipe(
+      Effect.flatMap(([builder, declared]) =>
+        builder.build(
+          { read: () => Effect.succeed(text), list: Option.none() },
+          path,
+          defaultAnchorDelims,
+          undefined,
+          {},
+          declared,
+        ),
       ),
       Effect.provide(LoomCorpusAstBuilder.layer),
     ),
@@ -77,7 +157,7 @@ export const workingFolder = (): string => process.cwd()
 
 A browser has none of the modules built into Node. Bun's bundler does not refuse most of them when it bundles for a browser. In place of the file system it puts a stand-in that holds nothing, and the page fails at the first call. In place of others, such as Node's hash functions, it puts a working copy, and the page carries nearly a megabyte it never asked for. So a bundle that builds proves nothing, and the tests read what the bundle imports.
 
-The function `bundled` bundles a list of entries for a browser, and asks the bundler for its account of the bundle: every file that went in, with every import that file makes. An import whose name `builtIn` knows is one a browser cannot serve. The account names a built-in module in two ways. Where the bundler put a working copy, it writes the module behind `node:`, whatever the file wrote. Where it put a stand-in, it keeps the name the file wrote, which may be bare, such as `fs`. So `builtIn` looks for the prefix, and then asks Node's own `isBuiltin` about a bare name. The function `reachedIn` reads the account and gives each such import as a `Reached`: the built-in module, and the file that asked for it, written from the repository's root. A stand-in may import other built-in modules of its own. Those are left out, so the list names files of this repository and of the packages it installs.
+The function `bundled` bundles a list of entries for a browser, and asks the bundler for its account of the bundle: every file that went in, with every import that file makes. It reads the built-in modules the account names through `reachedIn`, as the next section describes, from the repository's root.
 
 Some modules the bundler refuses outright: those built into Bun, and those of Node it has neither a copy nor a stand-in for, such as `node:sqlite`. The bundle then fails as a `BundleFailed`, which carries what the bundler said, and a case that bundles such a page fails with those words.
 
@@ -89,10 +169,10 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Data, Effect, Option, Schema } from 'effect'
 import { readFileSync } from 'node:fs'
-import { isBuiltin } from 'node:module'
-import { join, relative, resolve } from 'node:path'
-import vm from 'node:vm'
+import { join, resolve } from 'node:path'
 import { moduleOfText } from './browser/page'
+import { moduleWithTropes } from './browser/page-with-tropes'
+import { type Reached, loadedInPage, reachedIn } from './browser/bundle'
 
 const it = effectify(it_)
 
@@ -101,6 +181,8 @@ const root = resolve(import.meta.dir, '../../..')
 const page = join(import.meta.dir, 'browser', 'page.ts')
 
 const leaning = join(import.meta.dir, 'browser', 'leans-on-node.ts')
+
+const tropesPage = join(import.meta.dir, 'browser', 'page-with-tropes.ts')
 
 const modelPackage = join(root, 'packages', 'loom-ast')
 
@@ -112,25 +194,11 @@ const modelEntries: ReadonlyArray<string> = Object.values(
   ).exports,
 ).map((file) => join(modelPackage, file))
 
-type Reached = { readonly module: string; readonly from: string }
-
 type Bundle = { readonly code: string; readonly reached: ReadonlyArray<Reached> }
 
 class BundleFailed extends Data.TaggedError('BundleFailed')<{
   readonly said: ReadonlyArray<string>
 }> {}
-
-const builtIn = (name: string): boolean =>
-  name.startsWith('node:') || name.startsWith('bun:') || isBuiltin(name)
-
-const reachedIn = (account: Bun.BuildMetafile): ReadonlyArray<Reached> =>
-  Object.entries(account.inputs)
-    .filter(([file]) => !builtIn(file))
-    .flatMap(([file, input]) =>
-      input.imports
-        .filter((found) => builtIn(found.path))
-        .map((found): Reached => ({ module: found.path, from: relative(root, resolve(file)) })),
-    )
 
 const saidBy = (cause: unknown): ReadonlyArray<string> =>
   cause instanceof AggregateError ? cause.errors.map(String) : [String(cause)]
@@ -156,39 +224,77 @@ const bundled = (
           code: code.join('\n'),
           reached: Option.match(Option.fromNullishOr(built.metafile), {
             onNone: () => [],
-            onSome: reachedIn,
+            onSome: (account) => reachedIn(account, root),
           }),
         })),
       ),
     ),
   )
 
+## What a bundle reaches
+
+The tests of this chapter, and the tests of the worker in the chapter "Loom's language server in a page", read a bundle the same two ways, so the two ways live in a module of their own.
+
+The first reads the bundler's account. An import whose name `builtIn` knows is one a browser cannot serve. The account names a built-in module in two ways. Where the bundler put a working copy, it writes the module behind `node:`, whatever the file wrote. Where it put a stand-in, it keeps the name the file wrote, which may be bare, such as `fs`. So `builtIn` looks for the prefix, and then asks Node's own `isBuiltin` about a bare name. The function `reachedIn` reads the account and gives each such import as a `Reached`: the built-in module, and the file that asked for it, written from the root it is handed. A stand-in may import other built-in modules of its own. Those are left out, so the list names files of this repository and of the packages it installs.
+
+=>
+
+export type Reached = { readonly module: string; readonly from: string }
+
+export const builtIn = (name: string): boolean =>
+  name.startsWith('node:') || name.startsWith('bun:') || isBuiltin(name)
+
+export const reachedIn = (account: Bun.BuildMetafile, root: string): ReadonlyArray<Reached> =>
+  Object.entries(account.inputs)
+    .filter(([file]) => !builtIn(file))
+    .flatMap(([file, input]) =>
+      input.imports
+        .filter((found) => builtIn(found.path))
+        .map((found): Reached => ({ module: found.path, from: relative(root, resolve(file)) })),
+    )
+
 ## Where nothing of Node exists
 
 An import is not the only way to lean on Node. A pass may read `process`, `Buffer` or `Bun`, which are there with no import at all. Bun runs these tests, so in the tests they are always there, and a bundle that reads one of them would run as if nothing were wrong.
 
-So the tests load the bundle in a place that holds none of them. Node's `vm` module gives a script a set of globals of its own, and the function `loadedInPage` makes such a set with two things in it, `TextEncoder` and `TextDecoder`. Those are all the bundle asks of its surroundings, and every browser has both. The function loads the bundle there as a module and gives what the module exports. A bundle holds all it needs, so `noImport` refuses any import the module asks for.
+So the tests load the bundle in a place that holds none of them. Node's `vm` module gives a script a set of globals of its own, and the function `loadedInPage` makes such a set with `TextEncoder` and `TextDecoder` in it, and whatever globals of a browser its caller adds. A bundle of the passes asks for nothing more, and every browser has both. A worker asks for more of what a browser gives it, such as a timer and a way to hear its first message, and its tests add those. The function loads the bundle there as a module and gives what the module exports. A bundle holds all it needs, so `noImport` refuses any import the module asks for.
 
 =>
 
 const noImport = (name: string): Promise<never> =>
   Promise.reject(new Error(`the bundle asks to import ${name}, and a bundle holds all it needs`))
 
-const loadedInPage = (code: string): Effect.Effect<object> =>
+export const loadedInPage = (
+  code: string,
+  globals: Readonly<Record<string, unknown>> = {},
+): Effect.Effect<object> =>
   Effect.gen(function* () {
     const module = new vm.SourceTextModule(code, {
-      context: vm.createContext({ TextEncoder, TextDecoder }),
+      context: vm.createContext({ TextEncoder, TextDecoder, ...globals }),
     })
     yield* Effect.promise(() => module.link(noImport))
     yield* Effect.promise(() => module.evaluate())
     return module.namespace
   })
 
+## What the bundle's reading draws on
+
+Effect gives the effect a module loads in. Node's `isBuiltin` names its built-in modules, its `path` writes a file from a root, and its `vm` loads a module among globals of the caller's choosing.
+
+=>
+
+import { Effect } from 'effect'
+import { isBuiltin } from 'node:module'
+import { relative, resolve } from 'node:path'
+import vm from 'node:vm'
+
 ## A page reads what the builder reads
 
-The first case bundles the smallest page with every module `@athrio/loom-ast` exports, and expects no built-in module among their imports. A page draws its colours and its links from the model too, so a module added to the model is watched from the day it is exported. The second case bundles the page that leans on Node, and expects the account to name both modules it imports, each with the file that asked for it. Without it, the first case would go on passing on the day the bundler stopped giving an account.
+The first case bundles the smallest page, and the page that carries a trope, with every module `@athrio/loom-ast` exports, and expects no built-in module among their imports. A page draws its colours and its links from the model too, so a module added to the model is watched from the day it is exported. The second case bundles the page that leans on Node, and expects the account to name both modules it imports, each with the file that asked for it. Without it, the first case would go on passing on the day the bundler stopped giving an account.
 
 The third case loads the smallest page where nothing of Node exists and reads a loom with it, one that holds prose, an anchor, code and a sink. It reads the same text with the same builder run from the source, outside any bundle, and expects the two modules to be the same, written out whole. The fourth case loads the page that leans on Node the same way, and expects its reach for `process` to fail.
+
+A page that carries a trope reads its loom with what the trope declares. The next case bundles the page that carries a trope, with a trope whose root declares a kind of section, `Option`, whose headings take a `status`. It reads a chapter with a heading of that kind. It expects the module the page builds where nothing of Node exists to be the one the builder builds outside any bundle. It expects that module to differ from the module the smallest page builds with nothing declared, since a heading of no known kind keeps its `status` as a key nothing gives, so the trope's kind reached the build.
 
 A page loads the bundle before it can draw its first mark, so the last case weighs it: minified and compressed, as a server sends it. The bundle weighs about 65 kilobytes. Loom's own passes are a little over half of that, and Effect is the rest. The budget is 80, so the case fails when the bundle grows by about a quarter, and it prints the weight on every run.
 
@@ -228,7 +334,7 @@ describe('a page that reads a loom', () => {
 
   it.effect('imports no module built into Node or into Bun', () =>
     Effect.gen(function* () {
-      const { reached } = yield* bundled([page, ...modelEntries], false)
+      const { reached } = yield* bundled([page, tropesPage, ...modelEntries], false)
       expect(reached).toEqual([])
     }),
   )
@@ -266,6 +372,58 @@ describe('a page that reads a loom', () => {
     }),
   )
 
+  it.effect('builds, with what its tropes declare, the module the builder builds', () =>
+    Effect.gen(function* () {
+      const manifest = JSON.stringify({
+        contract: '1',
+        contributes: {
+          kinds: {
+            section: [
+              { kind: 'Option', parameters: { status: { choice: ['chosen', 'rejected'] } } },
+            ],
+          },
+        },
+      })
+      const tropes = {
+        'trope:decisions/01-decisions.loom': lines(
+          '---',
+          'Part XIV: Decisions',
+          'Trope Chapter 1: Decisions',
+          '---',
+          '',
+          '# Decisions',
+          '',
+          '## What the trope declares {Manifest}',
+          '',
+          '=>',
+          manifest,
+        ),
+      }
+      const record = lines(
+        '---',
+        'Part I, Chapter 1: A record',
+        '---',
+        '',
+        '# A record',
+        '',
+        '## Postgres {kind=Option status=chosen}',
+        '',
+        'Prose.',
+      )
+      const { code } = yield* bundled([tropesPage], false)
+      const loaded = (yield* loadedInPage(code)) as {
+        readonly moduleWithTropes: typeof moduleWithTropes
+      }
+      const inPage = yield* Effect.promise(() =>
+        loaded.moduleWithTropes('/record.loom', record, tropes),
+      )
+      const outside = yield* Effect.promise(() => moduleWithTropes('/record.loom', record, tropes))
+      const undeclared = yield* Effect.promise(() => moduleOfText('/record.loom', record))
+      expect(JSON.stringify(inPage)).toBe(JSON.stringify(outside))
+      expect(JSON.stringify(inPage)).not.toBe(JSON.stringify(undeclared))
+    }),
+  )
+
   it.effect('weighs less than a page should wait for', () =>
     Effect.gen(function* () {
       const { code } = yield* bundled([page], true)
@@ -290,18 +448,32 @@ describe('a page that reads a loom', () => {
 
 ::[The smallest page]
 
+## The page with tropes [test/browser/page-with-tropes.ts]
+
+=>
+
+::[A page that carries a trope]
+
 ## The page that leans [test/browser/leans-on-node.ts]
 
 =>
 
 ::[A page that leans on Node]
 
+## The bundle's reading [test/browser/bundle.ts]
+
+=>
+
+::[What the bundle's reading draws on]
+
+::[What a bundle reaches]
+
+::[Where nothing of Node exists]
+
 ## The test file [test/Browser.test.ts]
 
 =>
 
 ::[Bundling it as a browser loads it]
-
-::[Where nothing of Node exists]
 
 ::[A page reads what the builder reads]

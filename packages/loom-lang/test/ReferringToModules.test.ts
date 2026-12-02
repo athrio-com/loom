@@ -8,7 +8,7 @@ import { refusedBy } from '#ast/LoomFailure'
 import { LoomDiskCache } from '../src/LoomDiskCache'
 import { LanguagePackages, type LanguagePackagesApi } from '../src/LanguagePackages'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
@@ -382,12 +382,13 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { FileSystemEnvironment } from '../src/WorkspaceSource'
+import { FileSystemEnvironment } from '../src/FileSystemSource'
+import { LanguagePackagesFromStore } from '../src/LanguagePackagesFromStore'
 import { serviceStore } from './store'
 import { type LanguageService } from '@athrio/loom-lang-services/LanguageService'
 
 const onDisk = LoomCompiler.layer.pipe(
-  Layer.provideMerge(LanguagePackages.layer),
+  Layer.provideMerge(LanguagePackagesFromStore),
   Layer.provideMerge(DocumentSource.layer),
   Layer.provideMerge(FileSystemEnvironment),
   Layer.provideMerge(LoomConfig.layer),
@@ -467,7 +468,12 @@ describe('the held layer answers from the packages the server holds', () => {
       expect(yield* packages.moduleSpecifier(request)).toEqual(Option.none())
       yield* packages.hold(workspace, [answering])
       expect(yield* packages.moduleSpecifier(request)).toEqual(Option.some("'./a.js'"))
-    }).pipe(Effect.provide(LanguagePackages.held.pipe(Layer.provide(LoomConfig.layer)))),
+    }).pipe(Effect.provide(
+      LanguagePackages.layer.pipe(
+        Layer.provide(FileSystemEnvironment),
+        Layer.provide(LoomConfig.layer),
+      ),
+    )),
   )
 
   it.effect('names the languages its packages serve, once it holds them', () =>
@@ -480,6 +486,11 @@ describe('the held layer answers from the packages the server holds', () => {
       yield* packages.hold(workspace, [{ ...answering, extensions: ['.ts', '.tsx', '.mts'] }])
       expect(yield* packages.languagesFor(loom)).toEqual(Option.some(['typescript', 'tsx']))
       expect(yield* packages.languagesFor(join(bare, 'b.loom'))).toEqual(Option.none())
-    }).pipe(Effect.provide(LanguagePackages.held.pipe(Layer.provide(LoomConfig.layer)))),
+    }).pipe(Effect.provide(
+      LanguagePackages.layer.pipe(
+        Layer.provide(FileSystemEnvironment),
+        Layer.provide(LoomConfig.layer),
+      ),
+    )),
   )
 })

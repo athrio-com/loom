@@ -48,21 +48,22 @@ import {
   refusedBy,
   type Wording,
 } from '@athrio/loom-lang/ast/LoomFailure'
-import { FileSystemEnvironment } from '@athrio/loom-lang/WorkspaceSource'
+import { FileSystemEnvironment } from '@athrio/loom-lang/FileSystemSource'
 import { type Drift, driftsIn } from '@athrio/loom-lang/ast/Relations'
-import { LanguagePackages } from '@athrio/loom-lang/LanguagePackages'
-import { TropePackages } from '@athrio/loom-lang/TropePackages'
+import { LanguagePackagesFromStore } from '@athrio/loom-lang/LanguagePackagesFromStore'
+import { TropePackagesFromStore } from '@athrio/loom-lang/TropePackagesFromStore'
 import { LoomTangler, NotWritten, readText } from '@athrio/loom-lang/LoomTangler'
 import { LoomWeaver } from '@athrio/loom-lang/weave/LoomWeaver'
 import { LoomSummaries } from '@athrio/loom-lang/LoomSummaries'
 import { LoomFormatter } from '@athrio/loom-lang/LoomFormatter'
+import { loomsCoveredBy } from '@athrio/loom-lang/LoomsCovered'
+import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   defaultWidth,
   isVariableName,
-  LoomConfig,
   NotAVariableName,
   type SettingsNotWritten,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import {
   installedTropeVersion,
   installedVersion,
@@ -183,9 +184,8 @@ const onLine =
 const approve = (target: string) =>
   Effect.gen(function* () {
     const compiler = yield* LoomCompiler
-    const formatter = yield* LoomFormatter
     const { path, line } = chosenAt(target)
-    const looms = yield* formatter.looms(resolvePath(process.cwd(), path))
+    const looms = yield* loomsCoveredBy(resolvePath(process.cwd(), path))
     const approved = yield* Effect.forEach(looms, (loom) => compiler.approve(loom, onLine(line)))
     const count = approved.flat().length
     yield* count === 0
@@ -236,10 +236,9 @@ const reviewText = Match.fn(
 const review = (target: Option.Option<string>, json: boolean, check: boolean) =>
   Effect.gen(function* () {
     const compiler = yield* LoomCompiler
-    const formatter = yield* LoomFormatter
     const cwd = process.cwd()
     const { path, line } = chosenAt(Option.getOrElse(target, () => '.'))
-    const looms = yield* formatter.looms(resolvePath(cwd, path))
+    const looms = yield* loomsCoveredBy(resolvePath(cwd, path))
     const relations = yield* Effect.forEach(looms, (loom) => compiler.relations(loom))
     const drifts = driftsIn(relations.flat().filter(onLine(line)))
     yield* Console.log(reviewText(drifts.map(reviewedFrom(cwd)), json))
@@ -258,7 +257,7 @@ const format = (path: string, check: boolean) =>
     const fs = yield* FileSystem.FileSystem
     const target = resolvePath(process.cwd(), path)
     const languages = yield* formatLanguages(target)
-    const looms = yield* formatter.looms(target)
+    const looms = yield* loomsCoveredBy(target)
     const changed = yield* Effect.filter(looms, (loom) =>
       Effect.gen(function* () {
         const text = yield* readText(fs, loom)
@@ -1691,8 +1690,8 @@ const program: Effect.Effect<void, CliError.CliError> = Effect.zip(
   Effect.provide(LoomCompiler.layer),
   Effect.provide(LoomFormatter.layer),
   Effect.provide(DocumentSource.layer),
-  Effect.provide(LanguagePackages.layer),
-  Effect.provide(TropePackages.layer),
+  Effect.provide(LanguagePackagesFromStore),
+  Effect.provide(TropePackagesFromStore),
   Effect.provide(FileSystemEnvironment),
   Effect.provide(LoomConfig.layer),
   Effect.provide(NodeServices.layer),

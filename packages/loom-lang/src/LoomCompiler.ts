@@ -86,7 +86,6 @@ import {
 import {
   eachType,
   headingLangToken,
-  type Keys,
   keyType,
   type ScalarType,
 } from '@athrio/loom-ast/LoomTokens'
@@ -113,6 +112,7 @@ import { type BraceSlot, normaliseTitle, slotAt, type Wanted } from '#ast/WeftTo
 import {
   type Declarations,
   type DeclaredKinds,
+  declaredIn,
   declaredKindsOf,
   keyCard,
   kindFaults,
@@ -123,7 +123,6 @@ import {
 } from '#ast/DeclaredKinds'
 import {
   type Declared,
-  type KeyedKind,
   namedKind,
   nothingDeclared,
   type Taken,
@@ -219,25 +218,6 @@ const wasBuiltWith =
       onNone: () => true,
       onSome: (declared) => kept.builtAs === declaredKey(declared),
     })
-
-const keyedKind = (declared: {
-  readonly kind: string
-  readonly parameters: Keys
-}): KeyedKind => ({ kind: declared.kind, parameters: declared.parameters })
-
-const declaredIn = (kinds: DeclaredKinds): Declared => ({
-  section: kinds.section.map((each) => ({ ...keyedKind(each), codeless: each.codeless })),
-  anchor: kinds.anchor.map((each) => ({ ...keyedKind(each), standsIn: each.standsIn })),
-  box: kinds.box.map(keyedKind),
-  loom: kinds.loom.map((each) => ({
-    kind: each.kind,
-    numbered: each.numbered,
-    zone: each.zone,
-    codeless: each.codeless,
-    holds: each.holds,
-  })),
-  headings: Object.fromEntries(kinds.headings.map((each) => [each.key, each.type] as const)),
-})
 
 const entryOf = (
   modules: Modules,
@@ -1105,7 +1085,7 @@ import {
   manifestFileOf,
   manifestText,
   type WorkspaceManifest,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 
 import {
   buildConcepts,

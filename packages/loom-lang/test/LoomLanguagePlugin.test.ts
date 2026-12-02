@@ -7,15 +7,15 @@ import { join } from 'node:path'
 import { URI } from 'vscode-uri'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler, stringSnapshot } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { loomLanguagePlugin } from '../src/LoomLanguagePlugin'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(LoomCompiler.layer, LoomConfig.layer).pipe(
     Layer.provideMerge(DocumentSource.layer),
-    Layer.provide(LoomDiskCache.layer),
+    Layer.provide(DiskCache),
     Layer.provideMerge(FileSystemSource),
     Layer.provide(FileSystemSettings),
     Layer.provide(LoomConfig.layer),

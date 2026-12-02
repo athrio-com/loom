@@ -594,7 +594,7 @@ const aloneEdits = (
 
 A section is formatted when its language's service offers `format`. The section and the `Code` the product built for it share a name, the one `sectionNameOf` gives. A section whose `=>` line carries code of its own is left as written, since that code sits on a line of Loom's syntax.
 
-A section is formatted under the name of the file its code tangles into, the same path the tangler writes, so the formatter reads the project's settings for that file. A section that no tangled file composes is formatted under the loom's own name.
+A section is formatted under the name of the file its code tangles into, the same path the tangler writes, so the formatter reads the project's settings for that file. The `WorkspaceSource` service places that file, as it places every sink for the compiler, through the `PlaceOf` its `placesOf` method gives. A section that no tangled file composes is formatted under the loom's own name.
 
 =>
 
@@ -670,12 +670,12 @@ const membersOf = (
         new Set([...seen, name]) as ReadonlySet<string>,
       )
 
-const fileOf = (module: LoomModule, packageRoot: Option.Option<string>, name: string): string =>
+const fileOf = (module: LoomModule, placeOf: PlaceOf, name: string): string =>
   pipe(
     Array.findFirst(module.product?.files ?? [], (file) =>
       membersOf(module, file.code.origin.name).has(name),
     ),
-    Option.map((file) => outputPath(packageRoot, module.path, file.path)),
+    Option.map((file) => placeOf(module.path, file.path)),
     Option.getOrElse(() => module.path),
   )
 
@@ -724,7 +724,7 @@ const verbatimSpans = (text: string, composed: LoomVirtualCode): ReadonlyArray<S
 const placedIn = (
   module: LoomModule,
   settings: BuildSettings,
-  packageRoot: Option.Option<string>,
+  placeOf: PlaceOf,
   languages: ReadonlyArray<LanguageService>,
   name: string,
 ): Effect.Effect<ReadonlyArray<Edit>> => {
@@ -755,7 +755,7 @@ const placedIn = (
         const place = placed(spans, composed.code)
         return format({
           code: composed.code,
-          path: fileOf(module, packageRoot, code.origin.name),
+          path: fileOf(module, placeOf, code.origin.name),
           width: settings.width,
         }).pipe(
           Effect.map((formatted) => {
@@ -809,7 +809,7 @@ const composesWhole = (module: LoomModule, root: string): boolean =>
 const brokenRoots = (
   module: LoomModule,
   settings: BuildSettings,
-  packageRoot: Option.Option<string>,
+  placeOf: PlaceOf,
   languages: ReadonlyArray<LanguageService>,
 ): Effect.Effect<ReadonlyArray<string>> =>
   Effect.map(
@@ -822,7 +822,7 @@ const brokenRoots = (
           onSome: (format) =>
             format({
               code: fromProduct(new Map([[module.path, module]]), root.origin).code,
-              path: fileOf(module, packageRoot, root.origin.name),
+              path: fileOf(module, placeOf, root.origin.name),
               width: settings.width,
             }).pipe(
               Effect.as(Option.none<string>()),
@@ -919,8 +919,6 @@ const fencesOf = (doc: LoomDocument, text: string): ReadonlyArray<Edit> =>
 
 The file's module is built through a `Source` that knows only this one text, so the build never reads another file and never sees an older copy of this one.
 
-Its `looms` names the looms a path covers, for a caller that formats more than one. A path where nothing is fails with the error `ReadError`, so a command that names a missing path says so. A file is itself. A folder is every loom under it that the project holds, by the same walk `tangle` takes, so `format` and `tangle` agree on what a folder contains. The project comes from the configuration `LoomConfig` resolves for the folder, since the build settings carry no folders.
-
 The function `textSource` gives the source one loom is formatted from. It holds that loom's text and lists no corpus, so the builder reads no other loom. A request for another one is a mistake in Loom's own code, and the source dies on it.
 
 =>
@@ -941,7 +939,7 @@ interface SectionEdits {
 export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatter', {
   make: Effect.gen(function* () {
     const config = yield* WorkspaceSettings
-    const loomConfig = yield* LoomConfig
+    const source = yield* WorkspaceSource
     const corpus = yield* LoomCorpusAstBuilder
     return {
       format: (
@@ -951,7 +949,7 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
       ): Effect.Effect<string> =>
         Effect.gen(function* () {
           const settings = yield* config.resolve(path)
-          const packageRoot = Option.fromNullishOr((yield* loomConfig.resolve(path)).packageRoot)
+          const placeOf = yield* source.placesOf([path])
           const build = (source: string) =>
             corpus.build(
               textSource(path, source),
@@ -969,7 +967,7 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
               aloneEdits(
                 heldOf(section.section, text),
                 section.format,
-                fileOf(module, packageRoot, section.name),
+                fileOf(module, placeOf, section.name),
                 settings.width,
               ),
               (edits) => ({ name: section.name, edits }),
@@ -983,7 +981,7 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
           const holding = (kept: ReadonlyArray<SectionEdits>) =>
             Effect.gen(function* () {
               const next = yield* build(textWith(kept))
-              const broken = yield* brokenRoots(next, settings, packageRoot, languages)
+              const broken = yield* brokenRoots(next, settings, placeOf, languages)
               const lost = new Set(
                 broken.flatMap((root) => Array.fromIterable(membersOf(next, root))),
               )
@@ -998,27 +996,14 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
             ({ name, edits }) => Option.isNone(edits) && usesOf(settledModule, name) === 1,
           )
           const placedEdits = yield* Effect.forEach(fallback, ({ name }) =>
-            placedIn(settledModule, settings, packageRoot, languages, name),
+            placedIn(settledModule, settings, placeOf, languages, name),
           )
           const withFallback = applyEdits(settledText, settle(placedEdits.flat()))
           const broken = yield* Effect.flatMap(build(withFallback), (next) =>
-            brokenRoots(next, settings, packageRoot, languages),
+            brokenRoots(next, settings, placeOf, languages),
           )
           return broken.length === 0 ? withFallback : settledText
         }),
-      looms: (path: Path): Effect.Effect<ReadonlyArray<Path>, ReadError> =>
-        Effect.try({
-          try: () => statSync(path),
-          catch: (cause) => new ReadError({ path, cause }),
-        }).pipe(
-          Effect.flatMap((stats) =>
-            stats.isDirectory()
-              ? Effect.map(loomConfig.resolve(path), (resolved) =>
-                  loomsIn(path, projectIn(resolved)),
-                )
-              : Effect.succeed<ReadonlyArray<Path>>([path]),
-          ),
-        ),
     }
   }),
 }) {
@@ -1029,7 +1014,7 @@ export class LoomFormatter extends Context.Service<LoomFormatter>()('LoomFormatt
 
 ## What this module draws on
 
-Effect supplies the service, the `Option` and `Order` the pass leans on, `Match` for a line's kind and an insertion's edge, and `Array` for the folds that carry a state. `byType`, from the node foundation, tells the parts of a section's code apart. The projection gives `fromProduct`, which composes a root with its mappings, and `rootNamesAt`, which names a file's roots, and the product pass gives `sectionNameOf`, the name a section and its `Code` share. The corpus builder parses the text into a module through a `Source`, the file-system source gives `outputPath`, the tangler's rule for where a sink writes, and `WorkspaceSettings` gives a file's build settings, and `LoomConfig` the configuration that names a folder's project and the package root a file's sinks land under. `loomsIn` and `projectIn` walk a folder for the looms its project holds, and Node's `statSync` tells a folder from a file. The AST supplies the shapes the pass reads: the document and its sections, their prose and code wefts, the arrows a divider can cut, and the anchor tokens in them, the module, the product's `Code`, the composed `LoomVirtualCode`, and the project's anchor delimiters. The `LanguageService` contract names a language's formatter.
+Effect supplies the service, the `Option` and `Order` the pass leans on, `Match` for a line's kind and an insertion's edge, and `Array` for the folds that carry a state. The function `byType`, from the node foundation, tells the parts of a section's code apart. The projection gives `fromProduct`, which composes a root with its mappings, and `rootNamesAt`, which names a file's roots, and the product pass gives `sectionNameOf`, the name a section and its `Code` share. The corpus builder parses the text into a module through a `Source`. The `WorkspaceSettings` service gives a file's build settings, and the `WorkspaceSource` service places a sink's file through the `PlaceOf` it gives. The AST supplies the shapes the pass reads: the document and its sections, their prose and code wefts, the arrows a divider can cut, and the anchor tokens in them, the module, the product's `Code`, the composed `LoomVirtualCode`, and the project's anchor delimiters. The `LanguageService` contract names a language's formatter.
 
 =>
 
@@ -1037,12 +1022,9 @@ import { Array, Context, Effect, Layer, Match, Option, Order, pipe } from 'effec
 import { byType } from '@athrio/loom-ast/LoomNode'
 import { fromProduct, rootNamesAt } from '#ast/LoomVirtualCodeBuilder'
 import { sectionNameOf } from '#ast/ProductBuilder'
-import { LoomCorpusAstBuilder, ReadError, type Source } from '#ast/LoomCorpusAstBuilder'
-import { outputPath } from './WorkspaceSource'
+import { LoomCorpusAstBuilder, type Source } from '#ast/LoomCorpusAstBuilder'
 import { type BuildSettings, WorkspaceSettings } from './WorkspaceSettings'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { loomsIn, projectIn, type Path } from './LoomProject'
-import { statSync } from 'node:fs'
+import { type PlaceOf, WorkspaceSource } from './WorkspaceSource'
 import type { LoomDocument, LoomSection } from '@athrio/loom-ast/LoomAst'
 import type { ArrowWeft, CodeWeft, SectionBodyWeft } from '@athrio/loom-ast/Weft'
 import type { Location, LoomModule } from '@athrio/loom-ast/LoomCorpusAst'
@@ -1077,6 +1059,50 @@ import type { LanguageService } from '@athrio/loom-lang-services/LanguageService
 
 ::[The service]
 
+## The looms a path covers
+
+A command that formats more than one loom names them by a path. The function `loomsCoveredBy` names the looms a path covers. A path where nothing is fails with the error `ReadError`, so a command that names a missing path says so. A file is itself. A folder is every loom under it that the project holds, by the same walk `tangle` takes, so `format` and `tangle` agree on what a folder contains. The project comes from the configuration the `LoomConfig` service resolves for the folder, since the build settings carry no folders.
+
+The function lives in a module of its own, because it asks a disk what a path is.
+
+=>
+
+export const loomsCoveredBy = (
+  path: Path,
+): Effect.Effect<ReadonlyArray<Path>, ReadError, LoomConfig> =>
+  Effect.try({
+    try: () => statSync(path),
+    catch: (cause) => new ReadError({ path, cause }),
+  }).pipe(
+    Effect.flatMap((stats) =>
+      stats.isDirectory()
+        ? LoomConfig.use((config) =>
+            Effect.map(config.resolve(path), (resolved) => loomsIn(path, projectIn(resolved))),
+          )
+        : Effect.succeed<ReadonlyArray<Path>>([path]),
+    ),
+  )
+
+## What the covered looms draw on
+
+Effect supplies the effect type. Node's `statSync` tells a folder from a file, and the `LoomConfig` service names a folder's project. The functions `loomsIn` and `projectIn` walk a folder for the looms its project holds, and `ReadError` names a path where nothing is.
+
+=>
+
+import { Effect } from 'effect'
+import { statSync } from 'node:fs'
+import { LoomConfig } from '@athrio/loom-config/LoomConfig'
+import { ReadError } from '#ast/LoomCorpusAstBuilder'
+import { loomsIn, projectIn, type Path } from './LoomProject'
+
+## The covered looms' module [src/LoomsCovered.ts]
+
+=>
+
+::[What the covered looms draw on]
+
+::[The looms a path covers]
+
 ## Testing the formatter
 
 Each case formats a small loom and reads back the text. A loom written inside this loom's code would be read as part of it, so a fixture is a list of its lines, each one quoted and indented, and `lines` joins them into the text a file holds. `anchor` spells an anchor in two pieces for the same reason.
@@ -1091,7 +1117,8 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Array, Effect, Layer, Option } from 'effect'
 import { LoomFormatter } from '../src/LoomFormatter'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   defineLanguageService,
@@ -1153,7 +1180,11 @@ const formatted = (text: string, languages: ReadonlyArray<LanguageService> = [])
   LoomFormatter.pipe(
     Effect.flatMap((formatter) => formatter.format(path, text, languages)),
     Effect.provide(
-      LoomFormatter.layer.pipe(Layer.provide(FileSystemSettings), Layer.provide(LoomConfig.layer)),
+      LoomFormatter.layer.pipe(
+        Layer.provide(FileSystemSettings),
+        Layer.provide(FileSystemSource),
+        Layer.provide(LoomConfig.layer),
+      ),
     ),
   )
 

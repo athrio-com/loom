@@ -5,7 +5,8 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    "./LoomConfig": "./src/LoomConfig.ts"
+    "./LoomConfig": "./src/LoomConfig.ts",
+    "./WorkspaceManifest": "./src/WorkspaceManifest.ts"
   },
   "files": [
     "src"

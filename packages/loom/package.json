@@ -7,6 +7,10 @@
   "bin": {
     "loom": "dist/main.js"
   },
+  "exports": {
+    "./worker": "./dist/worker.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist"
   ],
@@ -23,7 +27,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && bun build-worker.ts",
     "compile": "bun compile.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",

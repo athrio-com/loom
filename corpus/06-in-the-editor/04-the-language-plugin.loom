@@ -71,7 +71,7 @@ const virtualCodeOf = (
 
 export const loomLanguagePlugin = (
   runtime: ManagedRuntime.ManagedRuntime<
-    LoomCompiler | DocumentSource | WorkspaceSource | LoomConfig,
+    LoomCompiler | DocumentSource | WorkspaceSource,
     never
   >,
 ): LanguagePlugin<URI> => ({
@@ -92,9 +92,9 @@ export const loomLanguagePlugin = (
 
 ## Collecting the service plugins
 
-`loomServicePlugins` is the collect-and-register pass for one workspace, the one whose root it is handed. The server runs it once for every workspace it meets, so every loom gets the languages its own workspace activates. It reads the workspace's manifest for the languages the workspace activates. A manifest the storage refuses at that point stops the pass. The pass dies with the line the failure catalog has for the failure, so the request that asked for the workspace carries the reason. Before it loads anything, it installs the host runtime on the global: Effect and the service contract. A loaded service then reads the host's instances rather than bundling its own and missing the capabilities the host provides.
+The function `loomServicePlugins` is the collect-and-register pass for one workspace, the one whose root it is handed. The server runs it once for every workspace it meets, so every loom gets the languages its own workspace activates. It reads the workspace's manifest for the languages the workspace activates. A manifest the storage refuses at that point stops the pass. The pass dies with the line the failure catalog has for the failure, so the request that asked for the workspace carries the reason.
 
-The pass reads the workspace's active languages from the manifest the `WorkspaceSettings` service answers, and hands them to `loadActive`. The server reads that manifest once already as it starts, and refuses to start when it cannot, so a failure to read it here is a defect rather than a reason to load no services. The loader always adds `LoomLanguage` and `ProseLanguage`, and loads every other id as a `@athrio/loom-service-<id>` package from the workspace's own store. The pass indexes the loaded services in the `LanguageRegistry` and runs each service's `plugins` Effect with the host's capabilities. A language activated but not installed in the store drops with a warning, and the rest load on.
+The pass reads the workspace's active languages from the manifest the `WorkspaceSettings` service answers, and hands them to the function its host gives it as `servicesOf`. The server reads that manifest once already as it starts, and refuses to start when it cannot, so a failure to read it here is a defect rather than a reason to load no services. A `ServicesOf` function gives the services that serve a workspace's languages, and it always includes `LoomLanguage` and `ProseLanguage`. Where the rest come from depends on the host. A program on a machine loads them from the workspace's store through `servicesFromStore`, as the next section describes. A page serves only the languages it carries, as the chapter "Loom's language server in a page" describes. The pass indexes the services in the `LanguageRegistry` and runs each service's `plugins` Effect with the host's capabilities.
 
 The compiler asks the same packages to write the path a module anchor names, as the chapter "Referring to modules" describes. It asks inside Volar's synchronous hook, where nothing can wait for a package to load. So when the host keeps the `LanguagePackages` service, as the server does, the pass hands it the workspace's loaded services before any loom of the workspace is projected.
 
@@ -209,9 +209,15 @@ const compositionOver = (
     ),
 })
 
+export type ServicesOf = (
+  languages: ReadonlyArray<string>,
+  workspace: string,
+) => Effect.Effect<ReadonlyArray<LanguageService>>
+
 export const loomServicePlugins = (
   runtime: ManagedRuntime.ManagedRuntime<LoomCompiler | LoomFormatter, never>,
   sdk: TypescriptSdkApi,
+  servicesOf: ServicesOf,
   workspace: string,
 ): Effect.Effect<ReadonlyArray<LanguageServicePlugin>, never, WorkspaceSettings | WorkspaceSource> =>
   Effect.gen(function* () {
@@ -225,8 +231,7 @@ export const loomServicePlugins = (
     )
     const languages = Object.keys(manifest?.languages ?? {})
     const settings = manifest?.settings ?? {}
-    yield* Effect.sync(() => installHostRuntime())
-    const active = yield* loadActive(languages, workspace)
+    const active = yield* servicesOf(languages, workspace)
     const packages = yield* Effect.serviceOption(LanguagePackages)
     yield* Option.match(packages, {
       onNone: () => Effect.void,
@@ -243,7 +248,7 @@ export const loomServicePlugins = (
 
 ## What the plugin draws on
 
-The plugin draws on Volar for its contracts — `LanguagePlugin` and `LanguageServicePlugin` — and its `CodegenContext` and `VirtualCode`, which the per-call source and the projection read. Effect captures the runtime and runs the collection pass. From the pipeline it takes `LoomCompiler`, which projects and caches the corpus, `LoomFormatter`, which formats a file, the `Source` seam, the `DocumentSource` service, which reads every loom the editor does not show, the `WorkspaceSource` service, which crosses between the editor's uris and Loom's locations, and the `LanguagePackages` service, which keeps a workspace's loaded packages for the compiler. From `@athrio/loom-lang-services` it takes the `LanguageService` contract, the `TypescriptSdk`, `FrameQuery` and `Composition` capabilities the collect pass provides, the `LanguageRegistry` that indexes the active set, and `loadActive`, which resolves a workspace's active services — `LoomLanguage` and each installed `@athrio/loom-service-<id>` package. `installHostRuntime` lends those loaded services the host's runtime. From `@athrio/loom-config` it reads the workspace's active languages out of the compiled manifest. `URI` keys a script for `getAssociatedScript`.
+The plugin draws on Volar for its contracts — `LanguagePlugin` and `LanguageServicePlugin` — and its `CodegenContext` and `VirtualCode`, which the per-call source and the projection read. Effect captures the runtime and runs the collection pass. From the pipeline it takes `LoomCompiler`, which projects and caches the corpus, `LoomFormatter`, which formats a file, the `Source` seam, the `DocumentSource` service, which reads every loom the editor does not show, the `WorkspaceSource` service, which crosses between the editor's uris and Loom's locations, and the `LanguagePackages` service, which keeps a workspace's loaded packages for the compiler. From `@athrio/loom-lang-services` it takes the `LanguageService` contract, the `TypescriptSdk`, `FrameQuery` and `Composition` capabilities the collect pass provides, and the `LanguageRegistry` that indexes the active set. The class `URI` keys a script for `getAssociatedScript`.
 
 =>
 
@@ -261,7 +266,6 @@ import { LoomFormatter } from './LoomFormatter'
 import { WorkspaceSource } from './WorkspaceSource'
 import { WorkspaceSettings } from './WorkspaceSettings'
 import { LanguagePackages } from './LanguagePackages'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   Composition,
   type CompositionApi,
@@ -272,8 +276,6 @@ import {
   type TypescriptSdkApi,
 } from '@athrio/loom-lang-services/LanguageService'
 import { ActiveLanguages, LanguageRegistry } from '@athrio/loom-lang-services/LanguageRegistry'
-import { loadActive } from '@athrio/loom-lang-services/LanguageLoader'
-import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
 
 ## The module [src/LoomLanguagePlugin.ts]
 
@@ -284,6 +286,38 @@ import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
 ::[The virtual-code plugin]
 
 ::[Collecting the service plugins]
+
+## Services loaded from a workspace's store
+
+A program on a machine serves a workspace's languages from the packages its store holds. The function `servicesFromStore` hands the activated ids to `loadActive`, which always adds `LoomLanguage` and `ProseLanguage`, and loads every other id as a `@athrio/loom-service-<id>` package from the workspace's own store. A language activated but not installed in the store drops with a warning, and the rest load on.
+
+Before it loads anything, it installs the host runtime on the global: Effect and the service contract. A loaded service then reads the host's instances rather than bundling its own and missing the capabilities the host provides.
+
+The function lives in a module of its own, because it reads a store on a disk.
+
+=>
+
+export const servicesFromStore: ServicesOf = (languages, workspace) =>
+  Effect.sync(() => installHostRuntime()).pipe(Effect.andThen(loadActive(languages, workspace)))
+
+## What the store's services draw on
+
+Effect gives the effect type. The loader gives `loadActive`, and the runtime gives `installHostRuntime`. The plugin's module gives the shape of the function, `ServicesOf`.
+
+=>
+
+import { Effect } from 'effect'
+import { loadActive } from '@athrio/loom-lang-services/LanguageLoader'
+import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
+import { type ServicesOf } from './LoomLanguagePlugin'
+
+## The store's module [src/ServicesFromStore.ts]
+
+=>
+
+::[What the store's services draw on]
+
+::[Services loaded from a workspace's store]
 
 ## Testing the plugin
 
@@ -304,15 +338,15 @@ import { join } from 'node:path'
 import { URI } from 'vscode-uri'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler, stringSnapshot } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { loomLanguagePlugin } from '../src/LoomLanguagePlugin'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(LoomCompiler.layer, LoomConfig.layer).pipe(
     Layer.provideMerge(DocumentSource.layer),
-    Layer.provide(LoomDiskCache.layer),
+    Layer.provide(DiskCache),
     Layer.provideMerge(FileSystemSource),
     Layer.provide(FileSystemSettings),
     Layer.provide(LoomConfig.layer),
@@ -551,7 +585,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { parseDocument, ParseLayer } from './parse'
 
 const it = effectify(it_)

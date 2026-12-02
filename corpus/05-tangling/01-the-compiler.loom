@@ -1093,7 +1093,7 @@ const scopedTo = (modules: Modules, paths: ReadonlyArray<Location>): Modules => 
 
 ~
 
-A `Corpus` pairs the modules with the registry they were built with, as `corpusOf` gives them. A `KeptCorpus` is a corpus the compiler gave, with what it held when it gave it: the memo's map of modules and the kinds the workspace installs. `sameModules` tells whether two maps hold the very same modules in the same order. `without` drops the modules a set of paths names. `inTrope` tells a chapter of a trope, a root or a member, by the trope its frontmatter names. A `Waiting` is a loom that waits for the registry: the builder's parse of it, with the settings its build takes. `wasBuiltWith` tells whether a module the disk cache kept was built with what its caller wants, and any kept module suits a caller that wants nothing in particular. `declaredIn` reads from a registry what a build is handed: each kind of section, of anchor, and of box as a name with its parameters, with the rule a kind of section or of anchor follows, each kind of loom with what its trope says of its looms, and the keys any heading may carry as one table.
+A `Corpus` pairs the modules with the registry they were built with, as `corpusOf` gives them. A `KeptCorpus` is a corpus the compiler gave, with what it held when it gave it: the memo's map of modules and the kinds the workspace installs. The function `sameModules` tells whether two maps hold the very same modules in the same order. The function `without` drops the modules a set of paths names. The function `inTrope` tells a chapter of a trope, a root or a member, by the trope its frontmatter names. A `Waiting` is a loom that waits for the registry: the builder's parse of it, with the settings its build takes. The function `wasBuiltWith` tells whether a module the disk cache kept was built with what its caller wants, and any kept module suits a caller that wants nothing in particular. The function `declaredIn`, of the chapter "The kinds tropes declare", reads from a registry what a build is handed.
 
 =>
 
@@ -1127,25 +1127,6 @@ const wasBuiltWith =
       onNone: () => true,
       onSome: (declared) => kept.builtAs === declaredKey(declared),
     })
-
-const keyedKind = (declared: {
-  readonly kind: string
-  readonly parameters: Keys
-}): KeyedKind => ({ kind: declared.kind, parameters: declared.parameters })
-
-const declaredIn = (kinds: DeclaredKinds): Declared => ({
-  section: kinds.section.map((each) => ({ ...keyedKind(each), codeless: each.codeless })),
-  anchor: kinds.anchor.map((each) => ({ ...keyedKind(each), standsIn: each.standsIn })),
-  box: kinds.box.map(keyedKind),
-  loom: kinds.loom.map((each) => ({
-    kind: each.kind,
-    numbered: each.numbered,
-    zone: each.zone,
-    codeless: each.codeless,
-    holds: each.holds,
-  })),
-  headings: Object.fromEntries(kinds.headings.map((each) => [each.key, each.type] as const)),
-})
 
 ## Resolving the entry
 
@@ -2128,7 +2109,7 @@ import {
   manifestFileOf,
   manifestText,
   type WorkspaceManifest,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 
 import {
   buildConcepts,
@@ -2188,7 +2169,7 @@ export class DocumentSource extends Context.Service<DocumentSource>()('DocumentS
 
 ## What the compiler draws on
 
-From Volar come the `VirtualCode` and `CodeMapping` types the adapter targets. From Effect comes `memoize`, which keeps what is computed from a state of the corpus. From the node foundation comes `byType`, which tells the parts of a section's code apart. From the pipeline come its collaborators: `LoomCorpusAstBuilder` with its `Source` seam, `ReadError`, and the `ParsedLoom` its `parse` gives; the projection functions `fromCode`, `fromProduct`, `fromProse`, `unsettledIn` with the `Unsettled` reference it finds, `contractsIn`, which reads what each anchor says its section provides, `rootNamesAt`, `rootVirtualCode`, and `symbolMappings`; the corpus model — `LoomModule`, the `Catalogue` that a judgement and a projection resolve names through, with `catalogueOf`, which builds it, the `corpusErrors` and `moduleDiagnostics` readers, `namesakesOf`, which finds the chapters of a part that share a title, `bookTwinsOf` and `unopenedBookOf`, which judge the book a `Book:` line names, `linksOf` and `anchorTrails`, which find the links in prose and resolve them, with `pathsTo`, which names each candidate of an ambiguous link, `referencesOf` and `referenceTrails`, which find the references that braces hold and the places each could name, with `isTropeEntry`, which tells a trope box's own, `hoverAt`, which gives a concept's card, `conceptSymbolsIn`, which gives the concepts a symbol search finds, and `conceptRenameAt`, which keeps a concept's old name as a form, `boxNoticesIn` with the `BoxNotice` it gives, which says what each box of a loom that points to a loom needs, `openedBoxesOf` with the `OpenedBox` it gives and `captionOf`, which give each box of a loom and its caption, with the `LoomWeft` a box's lines are, `refreshedSummaries`, which brings every box back in step, and `syncedSummaries`, which carries an edit to a box or its loom across to the other, the `reachable`, `transitiveDependents` and `dependentsOf` reaches over the anchor graph, and the `definitionAt`, `referencesAt`, `renameAt`, `renameRangeAt`, and `navigationRangeAt` navigation walks with the `CorpusLocation` they yield, beside `hintsAt`, which finds the titles numbered references stand for, `bearerAt`, which finds the bearer of the braces a cursor stands in, and `keyAt`, which finds the key under a cursor, whose card is a `CorpusHover` as a concept's is; the product pass's `crossFileFaults`, which judges an anchor that reaches beyond its loom against the corpus, `compositionCycles`, which faults a composing anchor that loops back to its own section, `usedSections` and `unusedSections`, which find the code no file includes, `extensionLanguage`, which tells the language an extension belongs to, and `singleFile`, which tells a `Package` that names a file; from `LoomTokens`, `headingLangToken`, which gives the token that names a heading's language, the `Keys` a kind's parameters are, and `keyType` and `eachType`, which read the `ScalarType` of the values a key takes; the fault catalog's `faulty`, with the `AmbiguousAnchor`, `DuplicateName`, `UnopenedBook`, `UnservedLanguage`, `UnresolvedLink`, `UnresolvedReference`, `UnsettledSection`, `UnwrittenLoom`, `UnsettledTrope`, and `StaleSummary` notes and faults the compiler raises itself, and `faultAt`, which gives the `MissingSymbol` diagnostic a contract hands the editor; the product model's `Part` and its `keyOf`, which names the section an anchor resolves to; the virtual-code model, `LoomVirtualCode` and its `Mapping`; and the `LoomMemo` cache with the `LoomDiskCache` behind it, the `Built` it gives and `declaredKey`, which writes what a module was built with, beside the `BuildSettings` a loom's build takes. The `WeaveBuilder` pass projects the whole corpus into the `WovenCorpus` the `weave` verb returns, and `buildContents` lays the corpus out as the `TableOfContents` the `contents` verb returns. `declaredKindsOf` and `kindFaults` from the registry gather what tropes declare, as the `DeclaredKinds` a corpus is built with, and judge each module's boxes against them, with `Declarations` and `noDeclarations` for what a workspace installs, `tropeOf`, which reads the trope a chapter names, `tropeIn`, which reads it from a parsed tree, `tropesOf`, which gathers each trope's chapters, with `keyCard`, which words the card of a key, and, from the row of small passes, the `Declared` a build is handed, the `KeyedKind` it lists, `nothingDeclared`, and `takenBy`, which gives the `Taken` of one bearer of braces, with `namedKind`, which reads the bearer's kind. `TropePackages` reads the kinds of the tropes a workspace installs, and `boundariesOf` and `boundaryFaults` derive each trope's boundary and judge each module's reaches against them. The scopes of concepts lend `vocabulariesIn`, which gives every vocabulary of a corpus, and the answers recognition gives the editor: `recognisedDefinitionAt`, `recognisedHoverAt`, `recognisedRangeAt`, and `conceptReferencesAt` for a recognised word, `linksAt` for a word two concepts claim, and `movesAt` for a concept that moves up, each offer a `ConceptFix`. `profileOf` and `symbolsOf` from `LoomSymbol` give each mapped span its editor features and each of a file's tokens its colour, and the tokeniser lends `normaliseTitle`, which folds a heading title to the name an anchor resolves, and `slotAt`, which reads the `BraceSlot` a cursor stands in and what the slot `Wanted`. From the language-service contract come `FrameLocation`, the editor-shaped range the navigation verbs return, `FrameEdit`, a range paired with the text a rename writes there when it is not the new name, `FrameHover`, a range paired with the card `hover` returns, `FrameSymbol`, a concept as `symbols` returns it, `FrameToken`, a range paired with the colour `semanticTokens` returns, `FrameHint`, a position paired with the label `hints` returns, `FrameBox`, a box's lines paired with its caption, which `boxes` returns, `FrameCompletion`, an offer's label paired with the range it replaces and the text it writes there, which `completions` returns, `FrameContract`, which `contracts` returns, `FrameFix`, an offer the editor applies as it stands, which `links` returns, `FrameMove`, the targets of a concept's move, which `moves` returns, and `PromisedName`, which `promised` returns. `Diagnostic` carries an error's message and place, and `Health` the diagnostics a judgement gives. `LoomSection` is a section of a loom, whose heading may name a language. From the `WorkspaceSource` module comes the `WorkspaceSource` service, which `DocumentSource` stands in front of and whose `placesOf` method places sinks, each through the `PlaceOf` it gives. Effect supplies the composition primitives, `Data` among them for the tagged `TangleError`, `Record` for grouping the unsettled references of a tangle, and `Ref` for the composition the compiler keeps, and Bun's `path` tells what lies under a folder.
+From Volar come the `VirtualCode` and `CodeMapping` types the adapter targets. From Effect comes `memoize`, which keeps what is computed from a state of the corpus. From the node foundation comes `byType`, which tells the parts of a section's code apart. From the pipeline come its collaborators: `LoomCorpusAstBuilder` with its `Source` seam, `ReadError`, and the `ParsedLoom` its `parse` gives; the projection functions `fromCode`, `fromProduct`, `fromProse`, `unsettledIn` with the `Unsettled` reference it finds, `contractsIn`, which reads what each anchor says its section provides, `rootNamesAt`, `rootVirtualCode`, and `symbolMappings`; the corpus model — `LoomModule`, the `Catalogue` that a judgement and a projection resolve names through, with `catalogueOf`, which builds it, the `corpusErrors` and `moduleDiagnostics` readers, `namesakesOf`, which finds the chapters of a part that share a title, `bookTwinsOf` and `unopenedBookOf`, which judge the book a `Book:` line names, `linksOf` and `anchorTrails`, which find the links in prose and resolve them, with `pathsTo`, which names each candidate of an ambiguous link, `referencesOf` and `referenceTrails`, which find the references that braces hold and the places each could name, with `isTropeEntry`, which tells a trope box's own, `hoverAt`, which gives a concept's card, `conceptSymbolsIn`, which gives the concepts a symbol search finds, and `conceptRenameAt`, which keeps a concept's old name as a form, `boxNoticesIn` with the `BoxNotice` it gives, which says what each box of a loom that points to a loom needs, `openedBoxesOf` with the `OpenedBox` it gives and `captionOf`, which give each box of a loom and its caption, with the `LoomWeft` a box's lines are, `refreshedSummaries`, which brings every box back in step, and `syncedSummaries`, which carries an edit to a box or its loom across to the other, the `reachable`, `transitiveDependents` and `dependentsOf` reaches over the anchor graph, and the `definitionAt`, `referencesAt`, `renameAt`, `renameRangeAt`, and `navigationRangeAt` navigation walks with the `CorpusLocation` they yield, beside `hintsAt`, which finds the titles numbered references stand for, `bearerAt`, which finds the bearer of the braces a cursor stands in, and `keyAt`, which finds the key under a cursor, whose card is a `CorpusHover` as a concept's is; the product pass's `crossFileFaults`, which judges an anchor that reaches beyond its loom against the corpus, `compositionCycles`, which faults a composing anchor that loops back to its own section, `usedSections` and `unusedSections`, which find the code no file includes, `extensionLanguage`, which tells the language an extension belongs to, and `singleFile`, which tells a `Package` that names a file; from `LoomTokens`, `headingLangToken`, which gives the token that names a heading's language, and `keyType` and `eachType`, which read the `ScalarType` of the values a key takes; the fault catalog's `faulty`, with the `AmbiguousAnchor`, `DuplicateName`, `UnopenedBook`, `UnservedLanguage`, `UnresolvedLink`, `UnresolvedReference`, `UnsettledSection`, `UnwrittenLoom`, `UnsettledTrope`, and `StaleSummary` notes and faults the compiler raises itself, and `faultAt`, which gives the `MissingSymbol` diagnostic a contract hands the editor; the product model's `Part` and its `keyOf`, which names the section an anchor resolves to; the virtual-code model, `LoomVirtualCode` and its `Mapping`; and the `LoomMemo` cache with the `LoomDiskCache` behind it, the `Built` it gives and `declaredKey`, which writes what a module was built with, beside the `BuildSettings` a loom's build takes. The `WeaveBuilder` pass projects the whole corpus into the `WovenCorpus` the `weave` verb returns, and `buildContents` lays the corpus out as the `TableOfContents` the `contents` verb returns. The functions `declaredKindsOf` and `kindFaults` from the registry gather what tropes declare, `declaredIn` reads from the registry what a build is handed, as the `DeclaredKinds` a corpus is built with, and judge each module's boxes against them, with `Declarations` and `noDeclarations` for what a workspace installs, `tropeOf`, which reads the trope a chapter names, `tropeIn`, which reads it from a parsed tree, `tropesOf`, which gathers each trope's chapters, with `keyCard`, which words the card of a key, and, from the row of small passes, the `Declared` a build is handed, `nothingDeclared`, and `takenBy`, which gives the `Taken` of one bearer of braces, with `namedKind`, which reads the bearer's kind. The `TropePackages` service reads the kinds of the tropes a workspace installs, and `boundariesOf` and `boundaryFaults` derive each trope's boundary and judge each module's reaches against them. The scopes of concepts lend `vocabulariesIn`, which gives every vocabulary of a corpus, and the answers recognition gives the editor: `recognisedDefinitionAt`, `recognisedHoverAt`, `recognisedRangeAt`, and `conceptReferencesAt` for a recognised word, `linksAt` for a word two concepts claim, and `movesAt` for a concept that moves up, each offer a `ConceptFix`. The functions `profileOf` and `symbolsOf` from `LoomSymbol` give each mapped span its editor features and each of a file's tokens its colour, and the tokeniser lends `normaliseTitle`, which folds a heading title to the name an anchor resolves, and `slotAt`, which reads the `BraceSlot` a cursor stands in and what the slot `Wanted`. From the language-service contract come `FrameLocation`, the editor-shaped range the navigation verbs return, `FrameEdit`, a range paired with the text a rename writes there when it is not the new name, `FrameHover`, a range paired with the card `hover` returns, `FrameSymbol`, a concept as `symbols` returns it, `FrameToken`, a range paired with the colour `semanticTokens` returns, `FrameHint`, a position paired with the label `hints` returns, `FrameBox`, a box's lines paired with its caption, which `boxes` returns, `FrameCompletion`, an offer's label paired with the range it replaces and the text it writes there, which `completions` returns, `FrameContract`, which `contracts` returns, `FrameFix`, an offer the editor applies as it stands, which `links` returns, `FrameMove`, the targets of a concept's move, which `moves` returns, and `PromisedName`, which `promised` returns. The type `Diagnostic` carries an error's message and place, and the type `Health` the diagnostics a judgement gives. The type `LoomSection` is a section of a loom, whose heading may name a language. From the `WorkspaceSource` module comes the `WorkspaceSource` service, which `DocumentSource` stands in front of and whose `placesOf` method places sinks, each through the `PlaceOf` it gives. Effect supplies the composition primitives, `Data` among them for the tagged `TangleError`, `Record` for grouping the unsettled references of a tangle, and `Ref` for the composition the compiler keeps, and Bun's `path` tells what lies under a folder.
 
 Module anchors add a few more. From the product pass comes what fits a module anchor to its file: `moduleFileOf`, the `ModuleFile` it answers, the `Landing` it reads, `landingOf`, which builds the landing, and `holdsModuleRefs`, which tells whether a corpus holds a module anchor at all. The projection gives `moduleRefsIn`, which gathers a root's module anchors as `HeldModuleRef`s, and the `Specifiers` the projection writes them with, `noSpecifiers` among them. The product model gives the `Code` of a root, and `Position` keys a specifier by its anchor's place. The fault catalog gives `UnsettledModule` and `SpecifierUnknown`, and the language-service contract gives the `SpecifierRequest` a package answers and the `ServiceError` it fails with. `LanguagePackages` is the service that asks the packages, which the environment may provide.
 
@@ -2282,7 +2263,6 @@ import {
 import {
   eachType,
   headingLangToken,
-  type Keys,
   keyType,
   type ScalarType,
 } from '@athrio/loom-ast/LoomTokens'
@@ -2309,6 +2289,7 @@ import { type BraceSlot, normaliseTitle, slotAt, type Wanted } from '#ast/WeftTo
 import {
   type Declarations,
   type DeclaredKinds,
+  declaredIn,
   declaredKindsOf,
   keyCard,
   kindFaults,
@@ -2319,7 +2300,6 @@ import {
 } from '#ast/DeclaredKinds'
 import {
   type Declared,
-  type KeyedKind,
   namedKind,
   nothingDeclared,
   type Taken,
@@ -2466,14 +2446,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler, within } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
 
 const runtime = ManagedRuntime.make(
   LoomCompiler.layer.pipe(
     Layer.provide(DocumentSource.layer),
-    Layer.provide(LoomDiskCache.layer),
+    Layer.provide(DiskCache),
     Layer.provide(FileSystemSource),
     Layer.provide(FileSystemSettings),
     Layer.provide(LoomConfig.layer),
@@ -2554,7 +2534,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -3021,7 +3001,7 @@ import { refusedBy } from '#ast/LoomFailure'
 import { LanguagePackages } from '../src/LanguagePackages'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -4496,7 +4476,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -4969,7 +4949,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -5086,7 +5066,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)

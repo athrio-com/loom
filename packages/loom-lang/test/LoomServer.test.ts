@@ -20,15 +20,15 @@ import { Cache, Effect, Layer, Option, Ref, Result, Semaphore } from 'effect'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import type { ReadError } from '#ast/LoomCorpusAstBuilder'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
 import type { LanguageServer, LanguageServerProject, LanguageServicePlugin } from '@volar/language-server/node'
 import { URI } from 'vscode-uri'
 import type { TableOfContents } from '../src/weave/TableOfContentsBuilder'
 import { coreTypes, type Outline } from '../src/OutlineBuilder'
+import { classicTypeScript } from '../src/TypeScriptCompilers'
 import {
-  classicTypeScript,
   closeOf,
   conceptsRequest,
   contentsRequest,
@@ -1151,6 +1151,19 @@ describe('LoomServer — a language nothing serves', () => {
       editor.close()
     }
   }, 30_000)
+
+  it('warns of nothing in a folder that is no workspace', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const main = join(root, 'main.loom')
+    writeFileSync(main, chapter('Main [main.ts]', 'const main = 1'))
+    const editor = await editorAt(root)
+    try {
+      await editor.open(main)
+      expect(await editor.diagnostics(main)).toEqual([])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
 })
 
 describe('LoomServer — a name that waits', () => {
@@ -1658,7 +1671,7 @@ describe('LoomServer — the pass piece by piece', () => {
         Effect.provide(
           LoomCompiler.layer.pipe(
             Layer.provide(DocumentSource.layer),
-            Layer.provide(LoomDiskCache.layer),
+            Layer.provide(DiskCache),
             Layer.provideMerge(FileSystemSource),
             Layer.provide(FileSystemSettings),
             Layer.provide(LoomConfig.layer),

@@ -6,11 +6,11 @@ import { FileSystem } from 'effect'
 import { BunServices } from '@effect/platform-bun'
 import { DocumentSource } from '../src/LoomCompiler'
 import { refusedBy } from '#ast/LoomFailure'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { DiskCache } from '../src/DiskCache'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { LoomTangler } from '../src/LoomTangler'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
 
 // LoomTangler emits a .loom's bracket sinks to disk, each sink's anchors resolved
 // across the corpus. This probe writes a tiny doc to a temp dir, tangles it, and
@@ -64,7 +64,7 @@ const x = "${value}"
 // provideMerge keeps FileSystem visible to the probe for the temp dir.
 const layers = LoomTangler.layer.pipe(
   Layer.provide(DocumentSource.layer),
-  Layer.provide(LoomDiskCache.layer),
+  Layer.provide(DiskCache),
   Layer.provide(FileSystemSource),
   Layer.provide(FileSystemSettings),
   Layer.provide(LoomConfig.layer),

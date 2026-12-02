@@ -45,6 +45,7 @@ import {
   openedBoxesOf,
 } from '@athrio/loom-ast/LoomCorpusAst'
 import { isManifest, sectionNameOf } from './ProductBuilder'
+import type { Declared, KeyedKind } from './LoomDocumentBuilder'
 import type { Code } from '@athrio/loom-ast/ProductAst'
 import { fromCode, unfoundIn } from './LoomVirtualCodeBuilder'
 import {
@@ -489,6 +490,25 @@ export const declaredKindsOf = (
   const fromInstalled: DeclaredKinds = { ...installed, refusals: [] }
   return tropesOf(modules).reduce(withTrope, fromInstalled)
 }
+
+const keyedKind = (declared: {
+  readonly kind: string
+  readonly parameters: Keys
+}): KeyedKind => ({ kind: declared.kind, parameters: declared.parameters })
+
+export const declaredIn = (kinds: DeclaredKinds): Declared => ({
+  section: kinds.section.map((each) => ({ ...keyedKind(each), codeless: each.codeless })),
+  anchor: kinds.anchor.map((each) => ({ ...keyedKind(each), standsIn: each.standsIn })),
+  box: kinds.box.map(keyedKind),
+  loom: kinds.loom.map((each) => ({
+    kind: each.kind,
+    numbered: each.numbered,
+    zone: each.zone,
+    codeless: each.codeless,
+    holds: each.holds,
+  })),
+  headings: Object.fromEntries(kinds.headings.map((each) => [each.key, each.type] as const)),
+})
 
 const writtenKind: (
   specifier: SpecifierToken | ParametersToken,

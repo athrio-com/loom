@@ -81,15 +81,15 @@ An import of a library outside the book stays an ordinary import, such as `impor
 
 ## Asking the language packages
 
-`LanguagePackages` is how the compiler asks a loom's language packages to write the path a module anchor names. Each package answers through the `moduleSpecifier` of the contract, as the chapter "The Loom language-service contract" describes. The service asks every package the loom's workspace activates and takes the first answer, since a package declines a language it does not serve. A question no package answers has no answer, and the compiler leaves the path unwritten.
+The `LanguagePackages` service is how the compiler asks a loom's language packages to write the path a module anchor names. Each package answers through the `moduleSpecifier` of the contract, as the chapter "The Loom language-service contract" describes. The service asks every package the loom's workspace activates and takes the first answer, since a package declines a language it does not serve. A question no package answers has no answer, and the compiler leaves the path unwritten.
 
-The packages of a workspace are the ones its configuration activates, loaded from the workspace's store by `loadActive`. `hold` keeps a workspace's packages, so the service asks them without loading them again. `knownPackagesOf` finds the workspace a loom belongs to, through the `LoomConfig` service, and the packages the service holds for that workspace. It answers nothing when the service cannot know them: the loom belongs to no workspace, or nobody has loaded the packages of its workspace yet. `packagesOf` gives no package then, so a question about such a loom finds nobody to ask.
+The packages of a workspace are the ones its configuration activates. The `hold` method keeps a workspace's packages, so the service asks them without loading them again. The function `knownPackagesOf` reads the languages a loom's workspace activates from the loom's build settings, through the `WorkspaceSettings` service, which answer at once on every platform. It finds the workspace through the `WorkspaceSource` service, and the packages the service holds for that workspace. It answers nothing when the service cannot know them: the settings name no languages, because no manifest governs the loom, or nobody has loaded the packages of its workspace yet. The function `packagesOf` gives no package then, so a question about such a loom finds nobody to ask.
 
-Loading a package takes an import, which waits, and the editor projects a loom, with the paths its module anchors write, inside a synchronous hook that cannot wait. So the service comes in two layers. The `layer` the CLI runs loads a workspace's packages the first time a loom of that workspace asks, through `loaded`, which installs the host runtime the packages share first. It imports the loader only then, so a command that asks no package never loads one. A workspace that activates no language has nothing to load, and `loadedFor` gives it no package without that import. The `held` layer the language server runs loads nothing. The server loads each workspace's packages for its plugins as it meets the workspace, and hands them to `hold` before any loom of the workspace is projected.
+Loading a package takes an import, which waits, and the editor projects a loom, with the paths its module anchors write, inside a synchronous hook that cannot wait. So the service takes its packages in one of two ways, and `packagesWith` builds it either way. Handed no `PackageLoader`, it loads nothing. The language server runs it so, through the service's own `layer`: the server loads each workspace's packages for its plugins as it meets the workspace, and hands them to `hold` before any loom of the workspace is projected. Handed a loader, the service loads a workspace's packages the first time a loom of that workspace asks, for the languages the loom's settings name. A workspace that activates no language has nothing to load, and `servicesFor` gives it no package without asking the loader. The CLI runs the service with a loader, as the next section describes.
 
-`firstAnswer` asks each package that takes the question, in the order the workspace activates them, and keeps the first answer.
+The function `firstAnswer` asks each package that takes the question, in the order the workspace activates them, and keeps the first answer.
 
-The compiler asks the packages one thing more: which languages they serve. A loom may use a language no package of its workspace serves, and the compiler warns of it, as the chapter "The compile layer" describes. A package serves the language its `id` names and the language each of its `extensions` belongs to, which the product pass's `extensionLanguage` tells, and `servedBy` gives both. `languagesFor` gives the languages that the packages of a loom's workspace serve between them. It answers nothing when those packages are not known, so the compiler warns only of what it knows.
+The compiler asks the packages one thing more: which languages they serve. A loom may use a language no package of its workspace serves, and the compiler warns of it, as the chapter "The compile layer" describes. A package serves the language its `id` names and the language each of its `extensions` belongs to, which the product pass's `extensionLanguage` tells, and `servedBy` gives both. The `languagesFor` method gives the languages that the packages of a loom's workspace serve between them. It answers nothing when those packages are not known, so the compiler warns only of what it knows.
 
 =>
 
@@ -104,6 +104,11 @@ export interface LanguagePackagesApi {
   readonly languagesFor: (loom: Location) => Effect.Effect<Option.Option<ReadonlyArray<string>>>
 }
 
+export type PackageLoader = (
+  workspace: Location,
+  languages: ReadonlyArray<string>,
+) => Effect.Effect<ReadonlyArray<LanguageService>>
+
 const servedBy = (service: LanguageService): ReadonlyArray<string> => [
   service.id,
   ...service.extensions.map(extensionLanguage),
@@ -111,60 +116,49 @@ const servedBy = (service: LanguageService): ReadonlyArray<string> => [
 
 type Question<A> = Effect.Effect<Option.Option<A>, ServiceError>
 
-const packagesWith = (loads: boolean): Effect.Effect<LanguagePackagesApi, never, LoomConfig> =>
+export const packagesWith = (
+  loader: Option.Option<PackageLoader>,
+): Effect.Effect<LanguagePackagesApi, never, WorkspaceSource | WorkspaceSettings> =>
   Effect.gen(function* () {
-    const config = yield* LoomConfig
+    const source = yield* WorkspaceSource
+    const settings = yield* WorkspaceSettings
     const held = yield* Ref.make<ReadonlyMap<Location, ReadonlyArray<LanguageService>>>(new Map())
 
     const hold = (workspace: Location, services: ReadonlyArray<LanguageService>) =>
       Ref.update(held, (kept) => new Map(kept).set(workspace, services))
 
-    const loaded = (
-      workspace: Location,
-      languages: ReadonlyArray<string>,
-    ): Effect.Effect<ReadonlyArray<LanguageService>> =>
-      Effect.promise(() =>
-        Promise.all([
-          import('@athrio/loom-lang-services/Runtime'),
-          import('@athrio/loom-lang-services/LanguageLoader'),
-        ]),
-      ).pipe(
-        Effect.flatMap(([{ installHostRuntime }, { loadActive }]) =>
-          Effect.sync(() => {
-            ;(globalThis as { require?: unknown }).require ??= createRequire(import.meta.url)
-            installHostRuntime()
-          }).pipe(Effect.andThen(loadActive(languages, workspace))),
-        ),
-        Effect.tap((services) => hold(workspace, services)),
-      )
-
-    const loadedFor = (
+    const servicesFor = (
+      load: PackageLoader,
       workspace: Location,
       languages: ReadonlyArray<string>,
     ): Effect.Effect<ReadonlyArray<LanguageService>> =>
       Array.isReadonlyArrayNonEmpty(languages)
-        ? loaded(workspace, languages)
+        ? load(workspace, languages).pipe(Effect.tap((services) => hold(workspace, services)))
         : Effect.succeed<ReadonlyArray<LanguageService>>([])
 
     const knownPackagesOf = (
       loom: Location,
     ): Effect.Effect<Option.Option<ReadonlyArray<LanguageService>>> =>
-      config.resolve(loom).pipe(
-        Effect.flatMap(({ workspaceRoot, languages }) =>
-          Option.match(Option.fromNullishOr(workspaceRoot), {
+      settings.resolve(loom).pipe(
+        Effect.flatMap(({ languages }) =>
+          Option.match(Option.fromNullishOr(languages), {
             onNone: () => Effect.succeed(Option.none<ReadonlyArray<LanguageService>>()),
-            onSome: (workspace) =>
-              Ref.get(held).pipe(
+            onSome: (activated) => {
+              const workspace = source.workspaceOf(loom)
+              return Ref.get(held).pipe(
                 Effect.flatMap((kept) =>
                   Option.match(Option.fromNullishOr(kept.get(workspace)), {
                     onSome: (services) => Effect.succeed(Option.some(services)),
                     onNone: () =>
-                      loads
-                        ? Effect.map(loadedFor(workspace, languages), Option.some)
-                        : Effect.succeed(Option.none<ReadonlyArray<LanguageService>>()),
+                      Option.match(loader, {
+                        onNone: () => Effect.succeed(Option.none<ReadonlyArray<LanguageService>>()),
+                        onSome: (load) =>
+                          Effect.map(servicesFor(load, workspace, activated), Option.some),
+                      }),
                   }),
                 ),
-              ),
+              )
+            },
           }),
         ),
       )
@@ -199,28 +193,55 @@ const packagesWith = (loads: boolean): Effect.Effect<LanguagePackagesApi, never,
   })
 
 export class LanguagePackages extends Context.Service<LanguagePackages>()('LanguagePackages', {
-  make: packagesWith(true),
+  make: packagesWith(Option.none()),
 }) {
   static readonly layer = Layer.effect(this, this.make)
-  static readonly held = Layer.effect(this, packagesWith(false))
 }
+
+## Packages loaded from a workspace's store
+
+The command line knows no workspace in advance, so it loads a workspace's packages the first time a loom of that workspace asks. The `LanguagePackagesFromStore` layer builds the service with `loadedFromStore` as its loader. That loader loads a workspace's packages from the store under its `.loom` folder, through `loadActive`, after it installs the host runtime the packages share. It gives each package Node's `require`, which a package built for Node expects to find. It imports the loader only when it first loads a package, so a command that asks no package never loads one.
+
+The layer lives in a module of its own, because loading a package reads a store on a disk. A language server that runs in a browser page loads no package and builds the service through its own `layer` alone.
+
+=>
+
+const loadedFromStore: PackageLoader = (workspace, languages) =>
+  Effect.promise(() =>
+    Promise.all([
+      import('@athrio/loom-lang-services/Runtime'),
+      import('@athrio/loom-lang-services/LanguageLoader'),
+    ]),
+  ).pipe(
+    Effect.flatMap(([{ installHostRuntime }, { loadActive }]) =>
+      Effect.sync(() => {
+        ;(globalThis as { require?: unknown }).require ??= createRequire(import.meta.url)
+        installHostRuntime()
+      }).pipe(Effect.andThen(loadActive(languages, workspace))),
+    ),
+  )
+
+export const LanguagePackagesFromStore = Layer.effect(
+  LanguagePackages,
+  packagesWith(Option.some(loadedFromStore)),
+)
 
 ## What the service draws on
 
-Effect gives the service and its layers, `Ref` for the packages it holds, and `Array` and `Option` for the answers. Node's `createRequire` gives a loaded package the `require` it expects to find. `LoomConfig` resolves the workspace a loom belongs to and the languages it activates. `loadActive` loads them, after `installHostRuntime` lends them the host's runtime, and the service imports both only when it first loads a package. The contract gives the `LanguageService` each package is, the `SpecifierRequest` the question takes, and the `ServiceError` a package fails with. The product pass gives `extensionLanguage`, the language an extension belongs to. A `Location` names a loom and its workspace.
+Effect gives the service and its layer, `Ref` for the packages it holds, and `Array` and `Option` for the answers. The `WorkspaceSource` service names the workspace a loom belongs to, and the `WorkspaceSettings` service gives the build settings that name the languages a workspace activates. The contract gives the `LanguageService` each package is, the `SpecifierRequest` the question takes, and the `ServiceError` a package fails with. The product pass gives `extensionLanguage`, the language an extension belongs to. A `Location` names a loom and its workspace.
 
 =>
 
 import { Array, Context, Effect, Layer, Option, Ref } from 'effect'
-import { createRequire } from 'node:module'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   type LanguageService,
   type ServiceError,
   type SpecifierRequest,
 } from '@athrio/loom-lang-services/LanguageService'
 import { extensionLanguage } from '#ast/ProductBuilder'
+import { WorkspaceSource } from './WorkspaceSource'
+import { WorkspaceSettings } from './WorkspaceSettings'
 
 ## The service module [src/LanguagePackages.ts]
 
@@ -229,6 +250,24 @@ import { extensionLanguage } from '#ast/ProductBuilder'
 ::[What the service draws on]
 
 ::[Asking the language packages]
+
+## What the store's packages draw on
+
+Effect gives the layer and the effect type, and Node's `createRequire` gives a loaded package the `require` it expects. The module above gives the service, its loader's type, and `packagesWith`.
+
+=>
+
+import { Effect, Layer, Option } from 'effect'
+import { createRequire } from 'node:module'
+import { LanguagePackages, type PackageLoader, packagesWith } from './LanguagePackages'
+
+## The store's module [src/LanguagePackagesFromStore.ts]
+
+=>
+
+::[What the store's packages draw on]
+
+::[Packages loaded from a workspace's store]
 
 ## Testing a module anchor
 
@@ -248,7 +287,7 @@ import { refusedBy } from '#ast/LoomFailure'
 import { LoomDiskCache } from '../src/LoomDiskCache'
 import { LanguagePackages, type LanguagePackagesApi } from '../src/LanguagePackages'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
@@ -655,7 +694,7 @@ describe('the editor sees the path the tangle writes', () => {
 
 ~
 
-The last case runs the whole path on disk, with the TypeScript service as a workspace loads it. `serviceStore` builds the service and stands up a store for it, and the case writes a workspace that activates `typescript`. The compiler runs over the file system's environment with the `LanguagePackages` layer the CLI runs, which loads the service from the store the first time the compiler asks it to write a path. The service writes the path the way a project with no `tsconfig.json` imports a file, to the emitted `room.js`. `workspaceWith` writes such a workspace, with the looms it is handed in its corpus.
+The last case runs the whole path on disk, with the TypeScript service as a workspace loads it. The function `serviceStore` builds the service and stands up a store for it, and the case writes a workspace that activates `typescript`. The compiler runs over the file system's environment with the `LanguagePackagesFromStore` layer the CLI runs, which loads the service from the store the first time the compiler asks it to write a path. The service writes the path the way a project with no `tsconfig.json` imports a file, to the emitted `room.js`. The function `workspaceWith` writes such a workspace, with the looms it is handed in its corpus.
 
 =>
 
@@ -664,12 +703,13 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { FileSystemEnvironment } from '../src/WorkspaceSource'
+import { FileSystemEnvironment } from '../src/FileSystemSource'
+import { LanguagePackagesFromStore } from '../src/LanguagePackagesFromStore'
 import { serviceStore } from './store'
 import { type LanguageService } from '@athrio/loom-lang-services/LanguageService'
 
 const onDisk = LoomCompiler.layer.pipe(
-  Layer.provideMerge(LanguagePackages.layer),
+  Layer.provideMerge(LanguagePackagesFromStore),
   Layer.provideMerge(DocumentSource.layer),
   Layer.provideMerge(FileSystemEnvironment),
   Layer.provideMerge(LoomConfig.layer),
@@ -757,7 +797,12 @@ describe('the held layer answers from the packages the server holds', () => {
       expect(yield* packages.moduleSpecifier(request)).toEqual(Option.none())
       yield* packages.hold(workspace, [answering])
       expect(yield* packages.moduleSpecifier(request)).toEqual(Option.some("'./a.js'"))
-    }).pipe(Effect.provide(LanguagePackages.held.pipe(Layer.provide(LoomConfig.layer)))),
+    }).pipe(Effect.provide(
+      LanguagePackages.layer.pipe(
+        Layer.provide(FileSystemEnvironment),
+        Layer.provide(LoomConfig.layer),
+      ),
+    )),
   )
 
   it.effect('names the languages its packages serve, once it holds them', () =>
@@ -770,7 +815,12 @@ describe('the held layer answers from the packages the server holds', () => {
       yield* packages.hold(workspace, [{ ...answering, extensions: ['.ts', '.tsx', '.mts'] }])
       expect(yield* packages.languagesFor(loom)).toEqual(Option.some(['typescript', 'tsx']))
       expect(yield* packages.languagesFor(join(bare, 'b.loom'))).toEqual(Option.none())
-    }).pipe(Effect.provide(LanguagePackages.held.pipe(Layer.provide(LoomConfig.layer)))),
+    }).pipe(Effect.provide(
+      LanguagePackages.layer.pipe(
+        Layer.provide(FileSystemEnvironment),
+        Layer.provide(LoomConfig.layer),
+      ),
+    )),
   )
 })
 

@@ -5,7 +5,8 @@ import { Effect } from 'effect'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { FileSystemSettings, WorkspaceSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 // WorkspaceSettings.resolve is the compiler's per-file settings read: given a file
@@ -37,6 +38,7 @@ describe('WorkspaceSettings.resolve — per-file build settings', () => {
       primaryLanguage: 'typescript',
       variables: {},
       width: 100,
+      languages: [],
     })
   })
 
@@ -48,6 +50,7 @@ describe('WorkspaceSettings.resolve — per-file build settings', () => {
       primaryLanguage: undefined,
       variables: {},
       width: 100,
+      languages: [],
     })
   })
 
@@ -61,6 +64,7 @@ describe('WorkspaceSettings.resolve — per-file build settings', () => {
       primaryLanguage: 'bash',
       variables: {},
       width: 100,
+      languages: [],
     })
   })
 

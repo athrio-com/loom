@@ -11,30 +11,25 @@ import {
   ManagedRuntime,
   Match,
   Option,
-  Result,
   Schema,
   Ref,
   Scheduler,
   Semaphore,
   pipe,
 } from 'effect'
-import {
-  createConnection,
-  type CreateFile,
-  createLanguageServiceEnvironment,
-  createServer,
-  FileChangeType,
-  type FileEvent,
-  type InitializeParams,
-  type Language,
-  type LanguageServer,
-  type LanguageServerProject,
-  type LanguageServicePlugin,
-  LSPErrorCodes,
-  ResponseError,
-  type TextDocumentEdit,
-  type WorkspaceEdit,
-} from '@volar/language-server/node'
+import type {
+  CreateFile,
+  FileEvent,
+  InitializeParams,
+  Language,
+  LanguageServer,
+  LanguageServerProject,
+  LanguageServicePlugin,
+  TextDocumentEdit,
+  WorkspaceEdit,
+} from '@volar/language-server'
+import { FileChangeType, LSPErrorCodes, ResponseError } from '@volar/language-server/protocol'
+import { createLanguageServiceEnvironment } from '@volar/language-server/lib/project/simpleProject'
 import {
   createLanguage,
   createLanguageService,
@@ -42,9 +37,7 @@ import {
   type IScriptSnapshot,
   type LanguageService,
 } from '@volar/language-service'
-import { existsSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { URI } from 'vscode-uri'
 import {
   type EditAnswer,
@@ -62,39 +55,24 @@ import {
   type Types,
 } from './OutlineBuilder'
 import { type EditBreaksLoom, type EditRefusal, LoomIntentSchema } from './EditBuilder'
-import { LanguagePackages } from './LanguagePackages'
-import { TropePackages } from './TropePackages'
 import { type ReadError, type Source } from '#ast/LoomCorpusAstBuilder'
 import {
   broke,
   describe,
   failureIn,
   failureWording,
+  inWords,
   lineOf,
   type LoomFailure,
   type Work,
 } from '#ast/LoomFailure'
 import { LoomFormatter } from './LoomFormatter'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import {
-  fetchedExecutable,
-  fetchedTypeScriptDir,
-  fetchTypeScript,
-  standalone,
-  typeScriptVersion,
-  workspaceOf,
-} from '@athrio/loom-lang-services/LoomStore'
-import {
-  type FetchedTypeScript,
-  type TypescriptSdkApi,
-} from '@athrio/loom-lang-services/LanguageService'
 import { loomLanguagePlugin, loomServicePlugins } from './LoomLanguagePlugin'
 import { type TableOfContents } from './weave/TableOfContentsBuilder'
-import { Environment, type Workspace, WorkspaceSource } from './WorkspaceSource'
+import { type Workspace, WorkspaceSource } from './WorkspaceSource'
+import { edge } from '#platform/server'
 
 const lineFor = (failure: LoomFailure): string => lineOf(describe(failure))
-
-const inWords = (failure: LoomFailure): Error => new Error(lineFor(failure))
 
 const serverLogger = Logger.make((logged: Logger.Options<unknown>) =>
   Logger.defaultLogger.log(
@@ -119,99 +97,6 @@ const told =
           cause,
         )
 
-const EditorTsdkSchema = Schema.Struct({
-  typescript: Schema.Struct({ tsdk: Schema.String }),
-})
-
-const editorTsdk = (options: unknown): Option.Option<string> =>
-  pipe(
-    Schema.decodeUnknownOption(EditorTsdkSchema)(options),
-    Option.map((decoded) => decoded.typescript.tsdk),
-    Option.filter((tsdk) => existsSync(join(tsdk, 'typescript.js'))),
-  )
-
-const installedTsdk = (from: string): Option.Option<string> =>
-  Option.map(
-    Option.liftThrowable(() => createRequire(from).resolve('typescript/lib/typescript.js'))(),
-    dirname,
-  )
-
-const besideLoom = (): Option.Option<string> =>
-  standalone ? Option.none() : installedTsdk(import.meta.url)
-
-const classicTsdk = (options: unknown, folder: string): Option.Option<string> =>
-  pipe(
-    installedTsdk(join(folder, 'package.json')),
-    Option.orElse(() => editorTsdk(options)),
-    Option.orElse(besideLoom),
-  )
-
-type TypeScript = typeof import('typescript')
-
-export class ClassicTypeScriptMissing extends Data.TaggedError('ClassicTypeScriptMissing')<{
-  readonly folder: string
-  readonly tsdk: Option.Option<string>
-  readonly cause?: unknown
-}> {}
-
-export const classicTypeScript = (
-  options: unknown,
-): ((folder: string) => Result.Result<TypeScript, ClassicTypeScriptMissing>) => {
-  const loaded = new Map<string, TypeScript>()
-  const load = (folder: string, tsdk: string): Result.Result<TypeScript, ClassicTypeScriptMissing> =>
-    Option.match(Option.fromNullishOr(loaded.get(tsdk)), {
-      onSome: (ts) => Result.succeed(ts),
-      onNone: () =>
-        pipe(
-          Result.try((): TypeScript => {
-            const file = join(tsdk, 'typescript.js')
-            return createRequire(file)(file)
-          }),
-          Result.map((ts) => {
-            loaded.set(tsdk, ts)
-            return ts
-          }),
-          Result.mapError(
-            (cause) => new ClassicTypeScriptMissing({ folder, tsdk: Option.some(tsdk), cause }),
-          ),
-        ),
-    })
-  return (folder) =>
-    Option.match(classicTsdk(options, folder), {
-      onNone: () => Result.fail(new ClassicTypeScriptMissing({ folder, tsdk: Option.none() })),
-      onSome: (tsdk) => load(folder, tsdk),
-    })
-}
-
-export class TypeScriptNotFetched extends Data.TaggedError('TypeScriptNotFetched')<{
-  readonly version: string
-  readonly folder: string
-  readonly cause: unknown
-}> {}
-
-const fetchedTypeScript: Effect.Effect<FetchedTypeScript> = Effect.gen(function* () {
-  const folder = fetchedTypeScriptDir(typeScriptVersion)
-  const once = yield* Effect.cached(
-    fetchTypeScript(typeScriptVersion).pipe(
-      Effect.mapError(
-        (error) =>
-          new TypeScriptNotFetched({ version: typeScriptVersion, folder, cause: error.cause }),
-      ),
-    ),
-  )
-  return {
-    version: typeScriptVersion,
-    executable: fetchedExecutable(typeScriptVersion),
-    fetch: () => runtime.runPromise(Effect.asVoid(once).pipe(Effect.mapError(inWords))),
-  }
-})
-
-const typescriptSdkFor = (options: unknown): Effect.Effect<TypescriptSdkApi> =>
-  Effect.map(fetchedTypeScript, (fetched) => {
-    const classic = classicTypeScript(options)
-    return { classic: (folder) => Result.mapError(classic(folder), inWords), fetched }
-  })
-
 const workspaceNamed = (source: WorkspaceSource['Service'], home: string, location: string): string =>
   Option.getOrElse(
     Option.filter(Option.some(source.workspaceOf(location)), (named) => named !== location),
@@ -220,7 +105,7 @@ const workspaceNamed = (source: WorkspaceSource['Service'], home: string, locati
 
 const workspaceFor = (source: WorkspaceSource['Service'], home: string, uri: URI): string =>
   uri.scheme === 'file'
-    ? Option.getOrElse(workspaceOf(dirname(uri.fsPath)), () => home)
+    ? Option.getOrElse(edge.workspaceOfFile(uri), () => home)
     : workspaceNamed(source, home, source.locationOf(uri))
 
 const languageServiceOver = (
@@ -325,7 +210,7 @@ const savedLooms = (): ((uri: URI) => Option.Option<IScriptSnapshot>) => {
     })
   const onDisk = (uri: URI): Option.Option<IScriptSnapshot> =>
     pipe(
-      Option.liftThrowable(() => statSync(uri.fsPath).mtimeMs)(),
+      edge.modifiedAt(uri),
       Option.flatMap((modified) =>
         pipe(
           Option.fromNullishOr(read.get(uri.fsPath)),
@@ -1199,11 +1084,8 @@ const refusalOf = (failure: LoomFailure): ResponseError<Record<string, unknown>>
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).pipe(
-    Layer.provideMerge(LanguagePackages.held),
-    Layer.provideMerge(TropePackages.layer),
     Layer.provideMerge(DocumentSource.layer),
-    Layer.provideMerge(Layer.orDie(Environment)),
-    Layer.provideMerge(LoomConfig.layer),
+    Layer.provideMerge(edge.platform),
     Layer.provideMerge(Logger.layer([serverLogger])),
   ),
 )
@@ -1233,7 +1115,9 @@ const servedWorkspaces = (
   WorkspaceSource.pipe(
     Effect.map((source) =>
       Array.match(workspacesAt(source, openedFolders(params)), {
-        onEmpty: (): Array.NonEmptyReadonlyArray<string> => [source.workspaceOf(process.cwd())],
+        onEmpty: (): Array.NonEmptyReadonlyArray<string> => [
+          source.workspaceOf(edge.fallbackFolder()),
+        ],
         onNonEmpty: (named) => named,
       }),
     ),
@@ -1380,8 +1264,8 @@ const watchPlaces = (server: LanguageServer, home: string, places: Places): void
   )
 
 export const startLanguageServer = (): void => {
-  const connection = createConnection()
-  const server = createServer(connection)
+  const connection = edge.connection()
+  const server = edge.serverOver(connection)
 
   connection.onInitialize(async (params) => {
     const workspaces = await runtime.runPromise(servedWorkspaces(params))
@@ -1398,10 +1282,13 @@ export const startLanguageServer = (): void => {
             placeOpened(places, workspace),
           )
           const opened = [homePlace, ...otherPlaces]
-          const sdk = yield* typescriptSdkFor(params.initializationOptions)
+          const sdk = yield* edge.typescriptFor(params.initializationOptions, (effect) =>
+            runtime.runPromise(effect),
+          )
           const services = yield* Cache.make({
             capacity: Infinity,
-            lookup: (workspace: string) => loomServicePlugins(runtime, sdk, workspace),
+            lookup: (workspace: string) =>
+              loomServicePlugins(runtime, sdk, edge.servicesOf, workspace),
           })
           const projects = yield* Cache.make({
             capacity: Infinity,

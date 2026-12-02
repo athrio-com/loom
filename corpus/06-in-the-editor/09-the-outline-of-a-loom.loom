@@ -718,13 +718,13 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Effect, Layer, Option } from 'effect'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
-import type { WorkspaceManifest } from '@athrio/loom-config/LoomConfig'
+import type { WorkspaceManifest } from '@athrio/loom-config/WorkspaceManifest'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { coreTypes } from '../src/OutlineBuilder'
 import { ReadError } from '#ast/LoomCorpusAstBuilder'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 

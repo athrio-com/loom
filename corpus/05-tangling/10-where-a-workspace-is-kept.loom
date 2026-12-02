@@ -94,6 +94,8 @@ export class WorkspaceSource extends Context.Service<WorkspaceSource>()('Workspa
 
 Loom ships one source for each environment. The `FileSystemSource` layer reads folders. The `RemoteSource` layer speaks the storage contract. Both provide the `WorkspaceSource` service, and a test can supply its own through the `Layer.succeed` function.
 
+The file-system source lives in a module of its own, `FileSystemSource`, because it reads a disk. The contract and the remote source need nothing a browser lacks, so a language server that runs in a page builds on them alone, as the chapter "Loom's language server in a page" describes.
+
 ## Folders as a source
 
 The `FileSystemSource` layer keeps a workspace in a folder on a disk. A location is an absolute path there, so a loom in a folder is named by its path. A read is the synchronous file read of the `fromDisk` function, so it never waits. It fails with a `ReadError` when the file cannot be read.
@@ -474,7 +476,7 @@ export const WorkspaceJson = Schema.Struct({
 
 ~
 
-`fetchText` makes one `GET` request through Effect's `HttpClient` service, with the key as a bearer token, and keeps only an answer whose status is a success. Any failure becomes a `ReadError` that names the URL and the reason, and never the key, which stays in the request's header. `workspaceFrom` decodes a workspace's JSON against `WorkspaceJson` and turns it into the `Workspace` value the `open` method hands over.
+The function `fetchText` makes one `GET` request through Effect's `HttpClient` service, with the key as a bearer token, and keeps only an answer whose status is a success. Any failure becomes a `ReadError` that names the URL and the reason, and never the key, which stays in the request's header. The function `workspaceFrom` decodes a workspace's JSON against `WorkspaceJson` and turns it into the `Workspace` value the `open` method hands over.
 
 =>
 
@@ -509,6 +511,36 @@ const workspaceFrom = (url: string, text: string): Effect.Effect<Workspace, Read
   )
 
 ~
+
+## Reading an address
+
+The remote source makes both of the contract's requests through a `StorageReader`, a service whose `read` method gives the text at a storage address or fails with a `ReadError`. A program on a machine reads over HTTP, through the `storageOverHttp` layer, which asks through `fetchText` with the key. A page reads over a message port, as the section "The storage contract over a port" describes. Either way, the source asks for the same addresses and gets the same answers. The service's own layer dies, as the `WorkspaceSource` service's layer does, because only an environment can say how its storage is reached.
+
+=>
+
+export interface StorageReaderApi {
+  readonly read: (address: string) => Effect.Effect<string, ReadError>
+}
+
+export class StorageReader extends Context.Service<StorageReader>()('StorageReader', {
+  make: Effect.die('StorageReader must be provided by an environment') as Effect.Effect<StorageReaderApi>,
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+}
+
+export const storageOverHttp = (
+  key: Redacted.Redacted<string>,
+): Layer.Layer<StorageReader, never, HttpClient.HttpClient> =>
+  Layer.effect(
+    StorageReader,
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient
+      const reader: StorageReaderApi = { read: (address) => fetchText(client, key, address) }
+      return reader
+    }),
+  )
+
+## What the source answers by rule
 
 The contract holds no write request. The server never saves a loom, so writing belongs to whoever edits the text. Permissions, conflicts, and history belong there too.
 
@@ -576,7 +608,7 @@ The `open` method fetches one workspace and keeps its record. It leaves the othe
 
 The `relist` method adds a loom to the list of its workspace, or drops it from that list, through `relisted`. A loom already listed keeps its place, so the corpus keeps its order. A workspace the source has not opened keeps no list, so the method leaves it alone, and its list arrives whole when it opens.
 
-The `placesOf` method places every sink at the sink itself, so a sink stays relative to its workspace. The `locationOf` and `uriOf` methods pass a URI through as a string and parse it back. The layer provides the `HttpClient` service it fetches through, Effect's own client over the platform's `fetch`.
+The `placesOf` method places every sink at the sink itself, so a sink stays relative to its workspace. The `locationOf` and `uriOf` methods pass a URI through as a string and parse it back. The layer reads through the `StorageReader` its environment provides, given the storage's address.
 
 =>
 
@@ -588,19 +620,18 @@ const relisted = (
   held ? Array.dedupe([...looms, loom]) : looms.filter((listed) => listed !== loom)
 
 export const RemoteSource = (
-  address: StorageAddress,
-): Layer.Layer<WorkspaceSource, never, RemoteWorkspaces> =>
+  url: string,
+): Layer.Layer<WorkspaceSource, never, RemoteWorkspaces | StorageReader> =>
   Layer.effect(
     WorkspaceSource,
     Effect.gen(function* () {
-      const client = yield* HttpClient.HttpClient
+      const reader = yield* StorageReader
       const workspaces = yield* RemoteWorkspaces
-      const storage = address.url.replace(/\/+$/, '')
+      const storage = url.replace(/\/+$/, '')
       const workspaceOf = (location: Location): Location => workspaceBeneath(storage, location)
       const keptOf = (loom: Location): Effect.Effect<Option.Option<OpenedWorkspace>> =>
         workspaces.keptOf(workspaceOf(loom))
-      const read = (loom: Location): Effect.Effect<string, ReadError> =>
-        fetchText(client, address.key, loom)
+      const read = (loom: Location): Effect.Effect<string, ReadError> => reader.read(loom)
       const source: WorkspaceSourceApi = {
         open: (workspace) =>
           read(workspace).pipe(
@@ -648,7 +679,7 @@ export const RemoteSource = (
       }
       return source
     }),
-  ).pipe(Layer.provide(FetchHttpClient.layer))
+  )
 
 ~
 
@@ -693,10 +724,10 @@ export const RemoteSettings: Layer.Layer<
 )
 
 export const RemoteEnvironment = (
-  address: StorageAddress,
-): Layer.Layer<WorkspaceSource | WorkspaceSettings | LoomDiskCache> =>
+  url: string,
+): Layer.Layer<WorkspaceSource | WorkspaceSettings | LoomDiskCache, never, StorageReader> =>
   Layer.mergeAll(
-    RemoteSettings.pipe(Layer.provideMerge(RemoteSource(address))),
+    RemoteSettings.pipe(Layer.provideMerge(RemoteSource(url))),
     LoomDiskCache.none,
   ).pipe(Layer.provide(RemoteWorkspaces.layer))
 
@@ -706,18 +737,112 @@ Two environment variables connect Loom to remote storage. The `LOOM_STORAGE_URL`
 
 Neither value belongs in the `.loom/config.yaml` file. On the file system that file sits in a repository. In remote storage, Loom needs the key to fetch that file in the first place.
 
-The key stays in an Effect `Redacted` value, so a log line cannot print it. A `StorageAddress` holds the storage's URL and the key together. One key opens every workspace of the storage. A wrong key fails the `open` method, so the editor hears of it as it connects.
+The key stays in an Effect `Redacted` value, so a log line cannot print it. The URL goes to the remote environment, and the key to the `storageOverHttp` reader, which alone sends it. One key opens every workspace of the storage. A wrong key fails the `open` method, so the editor hears of it as it connects.
+
+The two variables are all the language server needs, so it can run on an author's machine or next to the storage. One server serves every workspace of the storage that the editor names.
+
+## The storage contract over a port
+
+A language server that runs in a browser page fetches nothing from a network, as the chapter "Loom's language server in a page" describes. Its host, the page that started it, keeps the workspaces and answers for them. So the page and the server speak the storage contract over a `MessagePort`, one end of a channel between two threads of a page, in place of HTTP. The contract itself stays the same: the same two requests, on the same addresses, giving the same JSON and the same text.
+
+Each request travels as a `PortRequest`: an `id` the server numbers, and the `address` it reads, exactly as the source names it. The host answers with a `PortReply`: the same `id`, the HTTP status it would have answered with, and the body as text. The request carries no key, because the host answers only the server it started itself, and only for the workspaces it keeps.
 
 =>
 
-export interface StorageAddress {
-  readonly url: string
-  readonly key: Redacted.Redacted<string>
-}
+export const PortRequest = Schema.Struct({ id: Schema.Number, address: Schema.String })
+export type PortRequest = typeof PortRequest.Type
+
+export const PortReply = Schema.Struct({
+  id: Schema.Number,
+  status: Schema.Number,
+  text: Schema.String,
+})
+export type PortReply = typeof PortReply.Type
 
 ~
 
-The two variables are all the language server needs, so it can run on an author's machine or next to the storage. One server serves every workspace of the storage that the editor names.
+The `storageOverPort` layer gives the `StorageReader` over one port. It numbers each request with a counter of its own, and makes a deferred value for it, a value that stays empty until the reply fills it. It records the value in `waiting`, the requests still waiting, posts the request, and waits on the value. A reply whose status is a success, from 200 to 299, gives its text. Any other status fails the read with a `ReadError` that names the address and the status, as an answer of that status over HTTP would. A page that gives no reply within thirty seconds, the constant `portReplyWithin`, fails the read the same way, so a lost request never holds an editor's question forever. However the wait ends, even when the editor's question is cancelled, the request leaves `waiting`.
+
+A reply that arrives fills the deferred value its id names, through `replyArrived`. A reply whose id names no request still waiting is passed over, such as a reply that comes after its deadline. The page fires the port's handler as a host event, outside any effect, so the handler runs the reply's effect itself, with `Effect.runFork`. Filling a deferred value asks for no service, so Effect's default runtime is enough.
+
+=>
+
+const portReplyWithin = '30 seconds'
+
+const isSuccess = (status: number): boolean => status >= 200 && status < 300
+
+const replyArrived =
+  (waiting: Ref.Ref<ReadonlyMap<number, Deferred.Deferred<PortReply>>>) =>
+  (reply: PortReply): Effect.Effect<void> =>
+    Ref.get(waiting).pipe(
+      Effect.flatMap((all) =>
+        Option.match(Option.fromNullishOr(all.get(reply.id)), {
+          onNone: () => Effect.void,
+          onSome: (deferred) => Effect.asVoid(Deferred.succeed(deferred, reply)),
+        }),
+      ),
+    )
+
+const replyText =
+  (address: string) =>
+  (reply: PortReply): Effect.Effect<string, ReadError> =>
+    isSuccess(reply.status)
+      ? Effect.succeed(reply.text)
+      : Effect.fail(
+          new ReadError({ path: address, cause: `the page answered with status ${reply.status}` }),
+        )
+
+export const storageOverPort = (port: MessagePort): Layer.Layer<StorageReader> =>
+  Layer.effect(
+    StorageReader,
+    Effect.gen(function* () {
+      const waiting = yield* Ref.make<ReadonlyMap<number, Deferred.Deferred<PortReply>>>(new Map())
+      const asked = yield* Ref.make(0)
+      const arrived = replyArrived(waiting)
+      yield* Effect.sync(() => {
+        port.onmessage = (event) =>
+          void Effect.runFork(
+            Schema.decodeUnknownEffect(PortReply)(event.data).pipe(
+              Effect.flatMap(arrived),
+              Effect.ignore,
+            ),
+          )
+      })
+      const answered = (id: number, address: string): Effect.Effect<PortReply, ReadError> =>
+        Deferred.make<PortReply>().pipe(
+          Effect.tap((awaited) => Ref.update(waiting, (all) => new Map(all).set(id, awaited))),
+          Effect.tap(() =>
+            Effect.sync(() => port.postMessage({ id, address } satisfies PortRequest)),
+          ),
+          Effect.flatMap(Deferred.await),
+          Effect.timeoutOrElse({
+            duration: portReplyWithin,
+            orElse: () =>
+              Effect.fail(
+                new ReadError({
+                  path: address,
+                  cause: `the page gave no answer within ${portReplyWithin}`,
+                }),
+              ),
+          }),
+          Effect.ensuring(
+            Ref.update(waiting, (all) => new Map([...all].filter(([held]) => held !== id))),
+          ),
+        )
+      const reader: StorageReaderApi = {
+        read: (address) =>
+          Ref.getAndUpdate(asked, (count) => count + 1).pipe(
+            Effect.flatMap((id) => answered(id, address)),
+            Effect.flatMap(replyText(address)),
+          ),
+      }
+      return reader
+    }),
+  )
+
+~
+
+So the page provides the same `RemoteEnvironment` a program on a machine provides, over this reader in place of the reader over HTTP. The source, the settings, and every rule of the contract stay the same.
 
 ## A location is a name, not a path
 
@@ -769,19 +894,19 @@ An environment answers three questions for Loom: where the looms are kept, how t
 
 The compiler asks `WorkspaceSettings` for a loom's build settings. The language plugin's `loomServicePlugins` function asks it for the manifest that names the languages a workspace activates. The server's `openWorkspace` function needs no settings: it reads whether a folder holds a configuration from the manifest the source's `open` method hands over. Only the parts of Loom that work on the file system alone read `LoomConfig` themselves: the file-system source and settings, the build cache on disk, the tangler, and the formatter.
 
-Each environment provides the three services together. `FileSystemEnvironment` is the file system's: the `FileSystemSource` layer, the `FileSystemSettings` layer, which reads `.loom/config.yaml` through `LoomConfig`, and the `LoomDiskCache` layer, which keeps built modules in the workspace's `.loom/cache` folder. The server's runtime and the `loom` program both build on it. `RemoteEnvironment` is remote storage's. It puts the `RemoteSource` layer beside settings that read the manifest its workspace's JSON carries, and beside the `LoomDiskCache.none` layer, which keeps nothing.
+Each environment provides the three services together. The `FileSystemEnvironment` layer is the file system's: the `FileSystemSource` layer, the `FileSystemSettings` layer, which reads `.loom/config.yaml` through `LoomConfig`, and the `DiskCache` layer, which keeps built modules in the workspace's `.loom/cache` folder. The `loom` program builds on it, and so does the language server on a machine, through the choice that follows. The `RemoteEnvironment` layer is remote storage's. It puts the `RemoteSource` layer beside settings that read the manifest its workspace's JSON carries, and beside the `LoomDiskCache.none` layer, which keeps nothing.
 
 =>
 
 export const FileSystemEnvironment = Layer.mergeAll(
   FileSystemSource,
   FileSystemSettings,
-  LoomDiskCache.layer,
+  DiskCache,
 )
 
 ~
 
-The server's runtime is a module constant, because Volar's synchronous hooks reach it from all over the module. So the environment is chosen inside the layer the runtime is built over, rather than handed to the `startLanguageServer` function. `Environment` is that layer. It reads the `LOOM_STORAGE_URL` variable through Effect's `Config` module. When the variable is set, it reads the key from `LOOM_STORAGE_KEY` and builds `RemoteEnvironment` over the two. When it is unset, it builds `FileSystemEnvironment`. A URL set without a key fails the layer, and the server reports the failure as the editor connects.
+A program on a machine chooses its environment as it starts, from its variables. The layer `Environment` is that choice, made inside a layer, so the language server's machine edge hands it to the server's runtime as it hands the rest of its platform, as the chapter "The language server" describes. The layer reads the `LOOM_STORAGE_URL` variable through Effect's `Config` module. When the variable is set, it reads the key from `LOOM_STORAGE_KEY` and builds `RemoteEnvironment` over the URL, reading with the key. When it is unset, it builds `FileSystemEnvironment`. The remote environment reads over HTTP with the key, through `storageOverHttp` and Effect's own client over the platform's `fetch`, which the layer provides. A URL set without a key fails the layer, and the server reports the failure as the editor connects.
 
 =>
 
@@ -792,7 +917,12 @@ export const Environment = Layer.unwrap(
         onNone: () => Effect.succeed(FileSystemEnvironment),
         onSome: (url) =>
           Config.Redacted('LOOM_STORAGE_KEY').pipe(
-            Effect.map((key) => RemoteEnvironment({ url, key })),
+            Effect.map((key) =>
+              RemoteEnvironment(url).pipe(
+                Layer.provide(storageOverHttp(key)),
+                Layer.provide(FetchHttpClient.layer),
+              ),
+            ),
           ),
       }),
     ),
@@ -835,7 +965,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { URI } from 'vscode-uri'
 import { DocumentSource } from '../src/LoomCompiler'
-import { FileSystemSource, WorkspaceSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { WorkspaceSource } from '../src/WorkspaceSource'
 
 const runtime = ManagedRuntime.make(DocumentSource.layer.pipe(Layer.provideMerge(FileSystemSource)))
 
@@ -1045,51 +1176,33 @@ describe('FileSystemSource — the relations a folder keeps', () => {
 
 ## What the source draws on
 
-Effect supplies the service, the layer, `Array`, `Option`, `Ref`, and the effect type, with `Schema` for the contract, `Config` for the environment's variables, and `Redacted` for the key. Its `http` module gives the client that remote storage is fetched through. Node's `fs` reads a file and tells a folder from a loom, and its `path` takes a location apart, joins a corpus folder to its workspace, and resolves a sink. The `vscode-uri` package parses and builds the URIs the editor speaks. From `@athrio/loom-config` come the `LoomConfig` service, the `ResolvedConfig` it resolves for a loom, the `WorkspaceManifest` type with its schema, and the `findWorkspace` and `defaultCorpus` rules this source shares with the configuration. `Location` names a loom, `Path` a file on the disk, and `ReadError` a read that failed. From the chapter "Build settings for a file" come the `WorkspaceSettings` service, its `FileSystemSettings` layer, and `settingsOfManifest`, which the remote settings read a manifest through. `LoomDiskCache`, from the chapter "The build cache on disk", joins the sources in each environment. `projectIn` finds a loom's `LoomProject`, `holdsOf` gives the function that asks whether the project holds a loom, and `walkIn` walks its corpus. Each of the two gives a `Reading`, and `loomsIn` gives a walk's looms alone. Effect's `Equal` compares two times, and `pipe` threads the read of one.
+Effect supplies the service, the layer, `Array`, `Data`, `Option`, `Ref`, and the effect type, with `Schema` for the contract, `Redacted` for the key, and `Deferred` for a reply a request waits on. Its `http` module gives the client that remote storage is fetched through over HTTP, and the request it sends. The `vscode-uri` package parses the URIs the editor speaks. The manifest's module of `@athrio/loom-config` gives the `WorkspaceManifest` type with its schema. The type `Location` names a loom, the error `ReadError` a read that failed, and the type `KeptRelation` a relation a workspace keeps. From the chapter "Build settings for a file" come the `WorkspaceSettings` service and `settingsOfManifest`, which the remote settings read a manifest through. The `LoomDiskCache` service, from the chapter "The build cache on disk", joins the source in the environment.
 
 =>
 
 import {
   Array,
-  Config,
   Context,
   Data,
+  Deferred,
   Effect,
-  Equal,
   Layer,
   Option,
-  pipe,
   Redacted,
   Ref,
   Schema,
 } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
+import { HttpClient, HttpClientRequest } from 'effect/http'
 import { URI } from 'vscode-uri'
 import {
-  defaultCorpus,
-  findWorkspace,
-  LoomConfig,
-  type ResolvedConfig,
   type WorkspaceManifest,
   WorkspaceManifestSchema,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
 import { ReadError } from '#ast/LoomCorpusAstBuilder'
 import { type KeptRelation, KeptRelationSchema } from '#ast/Relations'
-import {
-  holdsOf,
-  loomsIn,
-  projectIn,
-  walkIn,
-  type LoomProject,
-  type Path,
-  type Reading,
-} from './LoomProject'
 import { LoomDiskCache } from './LoomDiskCache'
 import {
-  FileSystemSettings,
   settingsOfManifest,
   WorkspaceSettings,
   type WorkspaceSettingsApi,
@@ -1103,13 +1216,66 @@ import {
 
 ::[What a source must answer]
 
+::[The storage contract]
+
+::[Reading an address]
+
+::[What the source answers by rule]
+
+::[The storage contract over a port]
+
+## What the folders draw on
+
+Effect supplies the layer, `Array`, `Option`, `Ref`, `pipe`, and the effect type, with `Schema` for the relations file, `Config` for the environment's variables, and `Equal` to compare two times. Its `http` module gives the client a program on a machine fetches remote storage through. Node's `fs` reads a file and tells a folder from a loom, and its `path` takes a location apart, joins a corpus folder to its workspace, and resolves a sink. The `vscode-uri` package builds the URI of a file. From `@athrio/loom-config` come the `LoomConfig` service, the `ResolvedConfig` it resolves for a loom, and the `findWorkspace` and `defaultCorpus` rules this source shares with the configuration, with the `WorkspaceManifest` type from the manifest's module. The type `Location` names a loom, `Path` a file on the disk, the error `ReadError` a read that failed, and the type `KeptRelation` a relation the relations file keeps. The module above gives the contract, the remote environment the startup choice falls back to with its reader over HTTP, and the errors and files of the relations. The function `projectIn` finds a loom's `LoomProject`, `holdsOf` gives the function that asks whether the project holds a loom, and `walkIn` walks its corpus. Each of the two gives a `Reading`, and `loomsIn` gives a walk's looms alone. The `FileSystemSettings` layer and the `DiskCache` layer, the build cache that keeps modules on the disk, complete the file system's environment.
+
+=>
+
+import { Array, Config, Effect, Equal, Layer, Option, pipe, Ref, Schema } from 'effect'
+import { FetchHttpClient } from 'effect/http'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
+import { URI } from 'vscode-uri'
+import {
+  defaultCorpus,
+  findWorkspace,
+  LoomConfig,
+  type ResolvedConfig,
+} from '@athrio/loom-config/LoomConfig'
+import { type WorkspaceManifest } from '@athrio/loom-config/WorkspaceManifest'
+import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
+import { ReadError } from '#ast/LoomCorpusAstBuilder'
+import { type KeptRelation, KeptRelationSchema } from '#ast/Relations'
+import {
+  type KeptFile,
+  type PlaceOf,
+  RelationsNotKept,
+  RemoteEnvironment,
+  storageOverHttp,
+  type Workspace,
+  WorkspaceSource,
+  type WorkspaceSourceApi,
+} from './WorkspaceSource'
+import {
+  holdsOf,
+  loomsIn,
+  projectIn,
+  walkIn,
+  type LoomProject,
+  type Path,
+  type Reading,
+} from './LoomProject'
+import { DiskCache } from './DiskCache'
+import { FileSystemSettings } from './FileSystemSettings'
+
+## The folders' module [src/FileSystemSource.ts]
+
+=>
+
+::[What the folders draw on]
+
 ::[Folders as a source]
 
 ::[The relations a folder keeps]
-
-::[The storage contract]
-
-::[The URL and the key]
 
 ::[Choosing the environment at startup]
 
@@ -1298,7 +1464,12 @@ The first cases drive the remote environment directly, over a runtime built from
 =>
 
 const remote = (stub: StorageStub, secret: string) =>
-  ManagedRuntime.make(RemoteEnvironment({ url: stub.storage, key: Redacted.make(secret) }))
+  ManagedRuntime.make(
+    RemoteEnvironment(stub.storage).pipe(
+      Layer.provide(storageOverHttp(Redacted.make(secret))),
+      Layer.provide(FetchHttpClient.layer),
+    ),
+  )
 
 describe('RemoteSource — workspaces kept behind one storage address', () => {
   it('opens a workspace over HTTP and answers the rest by rule', async () => {
@@ -1761,7 +1932,7 @@ With a wrong key, the server cannot read the manifest, and the `initialize` requ
 
 ## What the remote cases draw on
 
-The cases draw on Bun's test runner, and on Node to spawn the server and to turn the entry module's address into a path. Volar's language-server package carries the client half of the protocol, `createMessageConnection` with the stream reader and writer it speaks through, the `FileChangeType` a reported change carries, and the types of a diagnostic, a location, a location link, and a workspace edit. Effect supplies `Effect`, the `ManagedRuntime` the direct cases run on, and the `Redacted` value that holds the key. The cases take `RemoteEnvironment` and `WorkspaceSource` from this chapter's module, `WorkspaceSettings` from the chapter "Build settings for a file", and the stub with its `StubWorkspace` from its own file. From the chapter "The language server" they take `contentsRequest`, the request for a workspace's books, and read its answer as a `TableOfContents`.
+The cases draw on Bun's test runner, and on Node to spawn the server and to turn the entry module's address into a path. Volar's language-server package carries the client half of the protocol, `createMessageConnection` with the stream reader and writer it speaks through, the `FileChangeType` a reported change carries, and the types of a diagnostic, a location, a location link, and a workspace edit. Effect supplies `Effect`, the `ManagedRuntime` the direct cases run on, the `Redacted` value that holds the key, and the `Layer` through which those cases hand the environment the reader over HTTP, `storageOverHttp`, with `FetchHttpClient`, Effect's own client over the platform's `fetch`. The cases take `RemoteEnvironment`, `storageOverHttp` and `WorkspaceSource` from this chapter's module, `WorkspaceSettings` from the chapter "Build settings for a file", and the stub with its `StubWorkspace` from its own file. From the chapter "The language server" they take `contentsRequest`, the request for a workspace's books, and read its answer as a `TableOfContents`.
 
 =>
 
@@ -1776,13 +1947,14 @@ import {
   StreamMessageWriter,
   type WorkspaceEdit,
 } from '@volar/language-server/node'
-import { Effect, ManagedRuntime, Redacted } from 'effect'
+import { Effect, Layer, ManagedRuntime, Redacted } from 'effect'
+import { FetchHttpClient } from 'effect/http'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { describe as wordsOf, lineOf } from '#ast/LoomFailure'
 import { contentsRequest } from '../src/LoomServer'
 import type { TableOfContents } from '../src/weave/TableOfContentsBuilder'
-import { RemoteEnvironment, WorkspaceSource } from '../src/WorkspaceSource'
+import { RemoteEnvironment, storageOverHttp, WorkspaceSource } from '../src/WorkspaceSource'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { type StorageStub, storageStub, type StubWorkspace } from './storageStub'
 
@@ -1795,3 +1967,90 @@ import { type StorageStub, storageStub, type StubWorkspace } from './storageStub
 ::[Testing the remote source]
 
 ::[Testing a workspace with no folder]
+
+## Testing storage over a port
+
+The cases read through the `storageOverPort` layer over a channel, with no server and no worker behind it. The function `pageAnswering` makes the channel and keeps one end of it, the page's, which answers each request with the replies that a case's `Answer` gives. It hands back the other end. The function `readThrough` reads one address over that end, the way a server in a page reads, and closes the channel once the read is over.
+
+The first case answers with a success, and expects the text it carries. The second refuses the address, as a page refuses an address beneath no workspace it keeps, and expects a `ReadError` that names the address and the status. The third sends a reply for no request before the reply the read waits on, and expects the text of the second. The last never answers, and expects the read to fail once its deadline has passed. A test clock moves the time on, so the case need not wait thirty seconds.
+
+=>
+
+import { describe, expect, it } from 'bun:test'
+import { Effect, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
+import type { ReadError } from '#ast/LoomCorpusAstBuilder'
+import {
+  type PortReply,
+  type PortRequest,
+  StorageReader,
+  storageOverPort,
+} from '../src/WorkspaceSource'
+
+type Answer = (request: PortRequest) => ReadonlyArray<PortReply>
+
+const pageAnswering = (answer: Answer): MessagePort => {
+  const { port1, port2 } = new MessageChannel()
+  port1.onmessage = (event) =>
+    answer(event.data as PortRequest).forEach((reply) => port1.postMessage(reply))
+  return port2
+}
+
+const readThrough = (answer: Answer, address: string): Effect.Effect<string, ReadError> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => pageAnswering(answer)),
+    (port) =>
+      Effect.gen(function* () {
+        const reader = yield* StorageReader
+        return yield* reader.read(address)
+      }).pipe(Effect.provide(storageOverPort(port))),
+    (port) => Effect.sync(() => port.close()),
+  )
+
+const loom = 'https://storage.example/books/42/corpus/book.loom'
+
+describe('storage over a port', () => {
+  it('gives the text of a reply that succeeds', async () => {
+    const text = await Effect.runPromise(
+      readThrough(({ id, address }) => [{ id, status: 200, text: `the text at ${address}` }], loom),
+    )
+    expect(text).toBe(`the text at ${loom}`)
+  })
+
+  it('fails a read the page refuses', async () => {
+    const failure = await Effect.runPromise(
+      Effect.flip(readThrough(({ id }) => [{ id, status: 404, text: '' }], loom)),
+    )
+    expect([failure.path, failure.cause]).toEqual([loom, 'the page answered with status 404'])
+  })
+
+  it('passes over a reply that names no request', async () => {
+    const text = await Effect.runPromise(
+      readThrough(
+        ({ id }) => [
+          { id: id + 1, status: 200, text: 'a reply for no request' },
+          { id, status: 200, text: 'the reply' },
+        ],
+        loom,
+      ),
+    )
+    expect(text).toBe('the reply')
+  })
+
+  it('fails a read the page never answers', async () => {
+    const failure = await Effect.runPromise(
+      Effect.gen(function* () {
+        const reading = yield* Effect.forkChild(Effect.flip(readThrough(() => [], loom)))
+        yield* TestClock.adjust('30 seconds')
+        return yield* Fiber.join(reading)
+      }).pipe(Effect.provide(TestClock.layer())),
+    )
+    expect(failure.cause).toBe('the page gave no answer within 30 seconds')
+  })
+})
+
+## The port's test file [test/StorageOverPort.test.ts]
+
+=>
+
+::[Testing storage over a port]

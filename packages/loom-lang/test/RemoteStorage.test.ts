@@ -9,13 +9,14 @@ import {
   StreamMessageWriter,
   type WorkspaceEdit,
 } from '@volar/language-server/node'
-import { Effect, ManagedRuntime, Redacted } from 'effect'
+import { Effect, Layer, ManagedRuntime, Redacted } from 'effect'
+import { FetchHttpClient } from 'effect/http'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { describe as wordsOf, lineOf } from '#ast/LoomFailure'
 import { contentsRequest } from '../src/LoomServer'
 import type { TableOfContents } from '../src/weave/TableOfContentsBuilder'
-import { RemoteEnvironment, WorkspaceSource } from '../src/WorkspaceSource'
+import { RemoteEnvironment, storageOverHttp, WorkspaceSource } from '../src/WorkspaceSource'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { type StorageStub, storageStub, type StubWorkspace } from './storageStub'
 
@@ -57,7 +58,12 @@ const second: StubWorkspace = {
 const stubWithBoth = (): StorageStub => storageStub(key, [firstWith(both), second])
 
 const remote = (stub: StorageStub, secret: string) =>
-  ManagedRuntime.make(RemoteEnvironment({ url: stub.storage, key: Redacted.make(secret) }))
+  ManagedRuntime.make(
+    RemoteEnvironment(stub.storage).pipe(
+      Layer.provide(storageOverHttp(Redacted.make(secret))),
+      Layer.provide(FetchHttpClient.layer),
+    ),
+  )
 
 describe('RemoteSource — workspaces kept behind one storage address', () => {
   it('opens a workspace over HTTP and answers the rest by rule', async () => {

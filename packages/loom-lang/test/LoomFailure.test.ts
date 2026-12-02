@@ -12,7 +12,7 @@ import {
   NotAVariableName,
   SettingsNotWritten,
   SettingsUnread,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import {
   PackageMissing,
   PackageNotLoaded,
@@ -35,7 +35,8 @@ import {
   reasonOf,
   refusedBy,
 } from '#ast/LoomFailure'
-import { ClassicTypeScriptMissing, RequestUnread, TypeScriptNotFetched } from '../src/LoomServer'
+import { RequestUnread } from '../src/LoomServer'
+import { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../src/TypeScriptCompilers'
 import { NoSuchLoom } from '../src/OutlineBuilder'
 import {
   BookExists,
@@ -63,6 +64,8 @@ import {
 import { NotRemoved, NotWritten } from '../src/LoomTangler'
 import { TropeRefused } from '../src/TropePackages'
 import { RelationsNotKept, StorageTakesNoWrite } from '../src/WorkspaceSource'
+import { WorkerNotBuilt } from '../src/WorkerBuild'
+import { TypeScriptNotInPage } from '../src/platform/browser/server'
 
 const nowhere: Position = { start: { line: 1, offset: 0 }, end: { line: 1, offset: 0 } }
 
@@ -80,6 +83,7 @@ const samples: {
     path: '/book/.loom/config.yaml',
     cause: new Error('read-only disk'),
   }),
+  WorkerNotBuilt: new WorkerNotBuilt({ said: ['Could not resolve: "vscode-uri"'] }),
   TangleError: new TangleError({
     entry: '/book/book.loom',
     failures: [
@@ -98,6 +102,7 @@ const samples: {
     cause: new Error('offline'),
   }),
   ClassicTypeScriptMissing: new ClassicTypeScriptMissing({ folder: '/book', tsdk: Option.none() }),
+  TypeScriptNotInPage: new TypeScriptNotInPage(),
   ServiceError: new ServiceError({ service: 'typescript', reason: 'the formatter did not load' }),
   RelationsNotKept: new RelationsNotKept({
     workspace: '/book',

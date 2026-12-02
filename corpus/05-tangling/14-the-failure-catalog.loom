@@ -73,15 +73,19 @@ const readingWording: Wording<ReadingFailure> = {
 
 Loom writes the files a tangle composes and the lock that records them. It writes a woven corpus, and a loom whose boxes it brought back in step. It removes a file that lost its loom. The disk may refuse any of these, as a folder Loom may not write to does. The tangler's error `NotWritten` holds the `path` Loom could not write and the `cause`. Its error `NotRemoved` holds the same for a file Loom could not remove. A command that changes the workspace's settings writes the settings file, and the configuration's error `SettingsNotWritten` holds the same for that file.
 
+A release of Loom bundles the worker a browser page runs, as the chapter "Loom's language server in a page" describes. The bundler may refuse, as it does when a module it bundles names a package it cannot find. The error `WorkerNotBuilt` holds what the bundler `said`, one message for each thing it refused, and the detail reads each message as a sentence.
+
 =>
 
-export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten
+export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten | WorkerNotBuilt
 
 const writingWording: Wording<WritingFailure> = {
   NotWritten: ({ path, cause }) => problem(`Loom could not write ${path}.`, reasonOf(cause)),
   NotRemoved: ({ path, cause }) => problem(`Loom could not remove ${path}.`, reasonOf(cause)),
   SettingsNotWritten: ({ path, cause }) =>
     problem(`Loom could not write ${path}.`, reasonOf(cause)),
+  WorkerNotBuilt: ({ said }) =>
+    problem('Loom could not bundle the worker a page runs.', said.map(reasonOf).join(' ')),
 }
 
 ## A tangle refused
@@ -113,17 +117,22 @@ const tanglingWording: Wording<TanglingFailure> = {
 
 ## A package that serves a language
 
-A language's service comes to a workspace as a package, which Loom installs into the workspace's store, as Part VII, Languages as packages, describes. Four things can fail around such a package.
+A language's service comes to a workspace as a package, which Loom installs into the workspace's store, as Part VII, Languages as packages, describes. Five things can fail around such a package.
 
 - **The store cannot install a package.** Its error `StoreError` holds the `packageName` and the `cause`.
 - **The language server cannot fetch its TypeScript.** The server downloads a TypeScript of its own. The error `TypeScriptNotFetched` holds the `version`, the `folder` the download was meant for, and the `cause`.
 - **A project's TypeScript 6 is missing, or does not load.** The server's error `ClassicTypeScriptMissing` holds the `folder` Loom looked from. Its `tsdk` is the folder of a TypeScript that Loom found and could not load, and is none when Loom found no TypeScript.
+- **A page checks no TypeScript.** Loom's language server in a page runs no language package and fetches no TypeScript, so its edge refuses both compilers with the error `TypeScriptNotInPage`, which has no fields.
 - **A service fails at what it is asked,** such as formatting a section. The error `ServiceError` holds the `service` and the `reason`, in the service's own words.
 
 =>
 
 export type PackageFailure =
-  StoreError | TypeScriptNotFetched | ClassicTypeScriptMissing | ServiceError
+  | StoreError
+  | TypeScriptNotFetched
+  | ClassicTypeScriptMissing
+  | TypeScriptNotInPage
+  | ServiceError
 
 const packageWording: Wording<PackageFailure> = {
   StoreError: ({ packageName, cause }) =>
@@ -139,6 +148,11 @@ const packageWording: Wording<PackageFailure> = {
         ),
       onSome: (found) => problem(`The TypeScript in ${found} did not load.`, reasonOf(cause)),
     }),
+  TypeScriptNotInPage: () =>
+    problem(
+      'Loom in a page checks no TypeScript.',
+      'Open the workspace with Loom on a machine to check it.',
+    ),
   ServiceError: ({ service, reason }) =>
     problem(`The ${service} language service failed.`, reasonOf(reason)),
 }
@@ -437,7 +451,7 @@ const brokeWording: Wording<Broke> = {
 
 The type `LoomFailure` is the union of every failure above, and the table `failureWording` joins their wordings. The function `describe` reads a failure through that table. It is a matcher built once from the table, and it does not compile while a failure has no case.
 
-A person reads the two parts of a problem as one line. The function `lineOf` joins them.
+A person reads the two parts of a problem as one line. The function `lineOf` joins them. The function `inWords` gives that line as an `Error`, for a promise that must reject with one, as a language service's promise does.
 
 =>
 
@@ -469,6 +483,8 @@ export const describe: (failure: LoomFailure) => Problem = Match.type<LoomFailur
 export const lineOf = ({ summary, detail }: Problem): string =>
   detail === '' ? summary : `${summary} ${detail}`
 
+export const inWords = (failure: LoomFailure): Error => new Error(lineOf(describe(failure)))
+
 ## Where each shows
 
 A failure shows where the person who can act on it is looking.
@@ -490,7 +506,7 @@ The command line widens the catalog instead, in the chapter "The Loom CLI". Its 
 
 ## What the catalog draws on
 
-The catalog takes each error as a type alone, so it loads no module only to name that module's errors. It runs on Effect, and it reads the default pair of anchor delimiters for its advice. The errors of an application's requests come from the outline, the edits, and the server, and the error of a variable's name from the configuration. It sits beside the fault catalog, among the modules that read a loom, so the builder of one module takes the words of a loom it could not read from here.
+The catalog takes each error as a type alone, so it loads no module only to name that module's errors. It runs on Effect, and it reads the default pair of anchor delimiters for its advice. The errors of an application's requests come from the outline, the edits, and the server, and the error of a variable's name from the configuration. The error of a worker that did not bundle comes from the bundling, and the refusal of TypeScript in a page from the page's edge. It sits beside the fault catalog, among the modules that read a loom, so the builder of one module takes the words of a loom it could not read from here.
 
 =>
 
@@ -500,7 +516,7 @@ import type {
   NotAVariableName,
   SettingsNotWritten,
   SettingsUnread,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import type {
   PackageMissing,
   PackageNotLoaded,
@@ -535,10 +551,13 @@ import type {
   UnfitText,
 } from '../EditBuilder'
 import type { NoSuchLoom } from '../OutlineBuilder'
-import type { ClassicTypeScriptMissing, RequestUnread, TypeScriptNotFetched } from '../LoomServer'
+import type { RequestUnread } from '../LoomServer'
+import type { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../TypeScriptCompilers'
 import type { NotRemoved, NotWritten } from '../LoomTangler'
 import type { TropeRefused } from '../TropePackages'
 import type { RelationsNotKept, StorageTakesNoWrite } from '../WorkspaceSource'
+import type { WorkerNotBuilt } from '../WorkerBuild'
+import type { TypeScriptNotInPage } from '../platform/browser/server'
 
 ## The failure catalog module [src/ast/LoomFailure.ts]
 
@@ -586,7 +605,7 @@ import {
   NotAVariableName,
   SettingsNotWritten,
   SettingsUnread,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import {
   PackageMissing,
   PackageNotLoaded,
@@ -609,7 +628,8 @@ import {
   reasonOf,
   refusedBy,
 } from '#ast/LoomFailure'
-import { ClassicTypeScriptMissing, RequestUnread, TypeScriptNotFetched } from '../src/LoomServer'
+import { RequestUnread } from '../src/LoomServer'
+import { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../src/TypeScriptCompilers'
 import { NoSuchLoom } from '../src/OutlineBuilder'
 import {
   BookExists,
@@ -637,6 +657,8 @@ import {
 import { NotRemoved, NotWritten } from '../src/LoomTangler'
 import { TropeRefused } from '../src/TropePackages'
 import { RelationsNotKept, StorageTakesNoWrite } from '../src/WorkspaceSource'
+import { WorkerNotBuilt } from '../src/WorkerBuild'
+import { TypeScriptNotInPage } from '../src/platform/browser/server'
 
 const nowhere: Position = { start: { line: 1, offset: 0 }, end: { line: 1, offset: 0 } }
 
@@ -654,6 +676,7 @@ const samples: {
     path: '/book/.loom/config.yaml',
     cause: new Error('read-only disk'),
   }),
+  WorkerNotBuilt: new WorkerNotBuilt({ said: ['Could not resolve: "vscode-uri"'] }),
   TangleError: new TangleError({
     entry: '/book/book.loom',
     failures: [
@@ -672,6 +695,7 @@ const samples: {
     cause: new Error('offline'),
   }),
   ClassicTypeScriptMissing: new ClassicTypeScriptMissing({ folder: '/book', tsdk: Option.none() }),
+  TypeScriptNotInPage: new TypeScriptNotInPage(),
   ServiceError: new ServiceError({ service: 'typescript', reason: 'the formatter did not load' }),
   RelationsNotKept: new RelationsNotKept({
     workspace: '/book',

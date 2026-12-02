@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { URI } from 'vscode-uri'
 import { DocumentSource } from '../src/LoomCompiler'
-import { FileSystemSource, WorkspaceSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { WorkspaceSource } from '../src/WorkspaceSource'
 
 const runtime = ManagedRuntime.make(DocumentSource.layer.pipe(Layer.provideMerge(FileSystemSource)))
 

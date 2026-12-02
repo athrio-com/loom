@@ -12,7 +12,6 @@ import { LoomFormatter } from './LoomFormatter'
 import { WorkspaceSource } from './WorkspaceSource'
 import { WorkspaceSettings } from './WorkspaceSettings'
 import { LanguagePackages } from './LanguagePackages'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   Composition,
   type CompositionApi,
@@ -23,8 +22,6 @@ import {
   type TypescriptSdkApi,
 } from '@athrio/loom-lang-services/LanguageService'
 import { ActiveLanguages, LanguageRegistry } from '@athrio/loom-lang-services/LanguageRegistry'
-import { loadActive } from '@athrio/loom-lang-services/LanguageLoader'
-import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
 
 const editorSource = (
   documents: DocumentSource['Service'],
@@ -69,7 +66,7 @@ const virtualCodeOf = (
 
 export const loomLanguagePlugin = (
   runtime: ManagedRuntime.ManagedRuntime<
-    LoomCompiler | DocumentSource | WorkspaceSource | LoomConfig,
+    LoomCompiler | DocumentSource | WorkspaceSource,
     never
   >,
 ): LanguagePlugin<URI> => ({
@@ -193,9 +190,15 @@ const compositionOver = (
     ),
 })
 
+export type ServicesOf = (
+  languages: ReadonlyArray<string>,
+  workspace: string,
+) => Effect.Effect<ReadonlyArray<LanguageService>>
+
 export const loomServicePlugins = (
   runtime: ManagedRuntime.ManagedRuntime<LoomCompiler | LoomFormatter, never>,
   sdk: TypescriptSdkApi,
+  servicesOf: ServicesOf,
   workspace: string,
 ): Effect.Effect<ReadonlyArray<LanguageServicePlugin>, never, WorkspaceSettings | WorkspaceSource> =>
   Effect.gen(function* () {
@@ -209,8 +212,7 @@ export const loomServicePlugins = (
     )
     const languages = Object.keys(manifest?.languages ?? {})
     const settings = manifest?.settings ?? {}
-    yield* Effect.sync(() => installHostRuntime())
-    const active = yield* loadActive(languages, workspace)
+    const active = yield* servicesOf(languages, workspace)
     const packages = yield* Effect.serviceOption(LanguagePackages)
     yield* Option.match(packages, {
       onNone: () => Effect.void,

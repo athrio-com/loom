@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { sha256Hex } from '#platform/digest'
 import { Array, Option, Order, pipe, Record, Schema } from 'effect'
 import { byType } from '@athrio/loom-ast/LoomNode'
 import type { Diagnostic, Position } from '@athrio/loom-ast/LoomNode'
@@ -153,8 +153,7 @@ const settled = (text: string): string =>
 const said = (section: LoomSection): string =>
   [...section.preamble, ...section.code].map((weft) => weft.source).join('')
 
-export const fingerprintOf = (section: LoomSection): string =>
-  createHash('sha256').update(settled(said(section))).digest('hex')
+export const fingerprintOf = (section: LoomSection): string => sha256Hex(settled(said(section)))
 
 type Named = Pick<Relation, 'loom' | 'section' | 'kind' | 'to'>
 

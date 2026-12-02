@@ -7,17 +7,26 @@
     "loom-language-server": "./bin/loom-language-server.js"
   },
   "imports": {
-    "#ast/*": "./src/ast/*.ts"
+    "#ast/*": "./src/ast/*.ts",
+    "#platform/*": {
+      "browser": "./src/platform/browser/*.ts",
+      "default": "./src/platform/node/*.ts"
+    }
   },
   "exports": {
     "./LoomCompiler": "./src/LoomCompiler.ts",
     "./LoomTangler": "./src/LoomTangler.ts",
     "./LoomFormatter": "./src/LoomFormatter.ts",
+    "./LoomsCovered": "./src/LoomsCovered.ts",
     "./WorkspaceSettings": "./src/WorkspaceSettings.ts",
     "./LoomServer": "./src/LoomServer.ts",
     "./LanguagePackages": "./src/LanguagePackages.ts",
+    "./LanguagePackagesFromStore": "./src/LanguagePackagesFromStore.ts",
     "./TropePackages": "./src/TropePackages.ts",
+    "./TropePackagesFromStore": "./src/TropePackagesFromStore.ts",
     "./WorkspaceSource": "./src/WorkspaceSource.ts",
+    "./FileSystemSource": "./src/FileSystemSource.ts",
+    "./FileSystemSettings": "./src/FileSystemSettings.ts",
     "./weave/WovenCorpus": "./src/weave/WovenCorpus.ts",
     "./weave/LoomWeaver": "./src/weave/LoomWeaver.ts",
     "./LoomSummaries": "./src/LoomSummaries.ts",
@@ -25,7 +34,10 @@
     "./ast/LineRanges": "./src/ast/LineRanges.ts",
     "./ast/WeftClassifier": "./src/ast/WeftClassifier.ts",
     "./ast/Relations": "./src/ast/Relations.ts",
-    "./browser": "./src/browser.ts"
+    "./browser": "./src/browser.ts",
+    "./TropesInPage": "./src/TropesInPage.ts",
+    "./worker": "./src/worker.ts",
+    "./WorkerBuild": "./src/WorkerBuild.ts"
   },
   "files": [
     "bin",
@@ -41,11 +53,13 @@
     "@athrio/loom-config": "workspace:*",
     "@athrio/loom-ast": "workspace:*",
     "@athrio/loom-lang-services": "workspace:*",
+    "@noble/hashes": "^2.4.0",
     "@volar/language-core": "^2.4.28",
     "@volar/language-server": "^2.4.28",
     "@volar/language-service": "^2.4.28",
     "effect": "4.1.4",
     "ignore": "^7.0.5",
+    "pathe": "^2.0.3",
     "volar-service-css": "^0.0.71",
     "volar-service-html": "^0.0.71",
     "volar-service-markdown": "^0.0.71",

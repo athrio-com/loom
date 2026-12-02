@@ -3,7 +3,7 @@ import {
   isVariableName,
   NotAVariableName,
   type WorkspaceManifest,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import {
   ArrowTokenSchema,
   BoxFenceTokenSchema,
