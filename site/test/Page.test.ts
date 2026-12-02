@@ -63,7 +63,7 @@ describe('the page', () => {
   it('draws the woven documentation on the docs route', () => {
     const html = render(at('docs'))
     expect(html).toContain('class="menu-card thin-scroll"')
-    expect(html).toContain('<h1 id="quick-start">Quick start</h1>')
+    expect(html).toContain('<h1 id="loom-documentation">Loom documentation</h1>')
   })
 
   it('draws the source page through the docs shell, its anchors as links', () => {

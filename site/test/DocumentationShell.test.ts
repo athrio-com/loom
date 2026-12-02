@@ -49,12 +49,13 @@ describe('the documentation shell', () => {
     })
   })
 
-  it('opens on the first chapter when none is named, and marks it in the menu', () => {
+  it("opens on the corpus's opening page when no chapter is named, and marks no chapter", () => {
     const html = render(at(''))
-    expect(firstSlugOf(docsCorpus)).toBe(docsCorpus.pages[0]!.slug)
-    expect(html).toContain(
-      'class="menu-item here" href="/docs/getting-started/quick-start">Quick start<',
+    expect(Option.map(Option.fromNullishOr(docsCorpus.opening), (opening) => opening.slug)).toEqual(
+      Option.some(firstSlugOf(docsCorpus)),
     )
+    expect(html).toContain('<h1 id="loom-documentation">Loom documentation</h1>')
+    expect(html).not.toContain('class="menu-item here"')
   })
 
   it("hangs the open chapter's sections under it, the first one reached until the reader scrolls", () => {
@@ -215,13 +216,11 @@ describe('the documentation shell', () => {
     expect(html).toContain(anchor('a section'))
   })
 
-  it("ends a chapter on the site's pager, naming the chapters either side of it", () => {
+  it("ends a chapter on the site's pager, naming the pages either side of it", () => {
     const first = render(at(QUICK))
-    expect(first).toContain(
-      'class="pager-row doc-pager"><a class="pager-card next" href="/docs/getting-started/installing-loom"',
-    )
+    expect(first).toContain('class="pager-title">Loom documentation<')
+    expect(first).toContain('class="pager-card next" href="/docs/getting-started/installing-loom"')
     expect(first).toContain('class="pager-title">Installing Loom<')
-    expect(first).not.toContain('>Previous<')
     const second = render(at(INSTALL))
     expect(second).toContain('class="pager-title">Quick start<')
     expect(second).toContain('class="pager-title">Loom projects<')

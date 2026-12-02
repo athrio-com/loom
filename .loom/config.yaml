@@ -4,7 +4,7 @@ corpus: corpus
 primary: typescript
 ignore: []
 variables:
-  version: 0.0.20
+  version: 0.0.21
   effect: 4.1.4
   grammar: 0.0.12
   zed: 0.0.20
