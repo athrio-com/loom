@@ -312,7 +312,7 @@ interface ImportMetaEnv {
 
 ## The build [vite.config.ts]
 
-The build is Vite with the page as its input, targeting a runtime recent enough that the Effect and Foldkit output needs no down-levelling. It writes the page and its assets to `dist`, where the server reads them.
+The build is Vite with the page as its input. Vite transforms each module with Oxc and bundles the modules with Rolldown, and both aim at a runtime recent enough that the Effect and Foldkit output needs no down-levelling. The build writes the page and its assets to `dist`, where the server reads them.
 
 Vite never serves this site. It compiles the client and stops there, so nothing in this file configures a server, a port, or a socket — the site has a server of its own, and it reads what Vite wrote. Watching is the same build left running, which is why development needs no second arrangement.
 
@@ -326,7 +326,7 @@ import { defineConfig } from 'vite'
 import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
-  esbuild: { target: 'es2022' },
+  oxc: { target: 'es2022' },
   build: {
     target: 'es2022',
     outDir: 'dist',
