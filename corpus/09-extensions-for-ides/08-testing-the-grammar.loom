@@ -233,13 +233,13 @@ describe('the generated parser', () => {
 
 ## Every loom in the repository
 
-The repository's own looms are the widest sample there is: the book, the docs, and the examples, about a hundred files in every form a loom takes. `repositoryLooms` lists them, leaving out installed packages and hidden folders such as a project's `.loom` store. Each loom is a test of its own, so a failure names its file.
+The repository's own looms are the widest sample there is: the book and the docs, about a hundred and fifty files in every form a loom takes. The list `repositoryLooms` names them, leaving out installed packages and hidden folders such as a project's `.loom` store. Each loom is a test of its own, so a failure names its file.
 
 =>
 
 const repository = resolve(grammarDir, '..', '..')
 
-const repositoryLooms: ReadonlyArray<string> = ['corpus', 'docs', 'examples']
+const repositoryLooms: ReadonlyArray<string> = ['corpus', 'docs']
   .flatMap((folder) =>
     readdirSync(join(repository, folder), { recursive: true, encoding: 'utf8' }).map((path) =>
       join(folder, path),

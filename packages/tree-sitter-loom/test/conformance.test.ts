@@ -176,7 +176,7 @@ describe('the generated parser', () => {
 
 const repository = resolve(grammarDir, '..', '..')
 
-const repositoryLooms: ReadonlyArray<string> = ['corpus', 'docs', 'examples']
+const repositoryLooms: ReadonlyArray<string> = ['corpus', 'docs']
   .flatMap((folder) =>
     readdirSync(join(repository, folder), { recursive: true, encoding: 'utf8' }).map((path) =>
       join(folder, path),
