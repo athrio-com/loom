@@ -7,8 +7,8 @@ variables:
   version: 0.0.20
   effect: 4.1.4
   grammar: 0.0.12
-  zed: 0.0.19
-  grammarRevision: 006f787f7c60de045921fbdff0e4b977c1f22c9c
+  zed: 0.0.20
+  grammarRevision: 8e9c1019091b815363d1918e093be6c388e039c1
   typescript: 7.0.2
 settings:
   typescript:

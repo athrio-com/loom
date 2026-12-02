@@ -1,6 +1,6 @@
 id = "loom"
 name = "Loom"
-version = "0.0.19"
+version = "0.0.20"
 schema_version = 1
 authors = ["Quadrivium Academy <info@qda.one>"]
 description = "Loom literate documents: colour, checks, and navigation for .loom files"
@@ -8,7 +8,7 @@ repository = "https://github.com/athrio-com/loom"
 
 [grammars.loom]
 repository = "https://github.com/athrio-com/loom"
-rev = "006f787f7c60de045921fbdff0e4b977c1f22c9c"
+rev = "8e9c1019091b815363d1918e093be6c388e039c1"
 path = "packages/tree-sitter-loom"
 
 [language_servers.loom]

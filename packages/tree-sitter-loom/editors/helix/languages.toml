@@ -12,4 +12,4 @@ args = ["lsp", "--stdio"]
 
 [[grammar]]
 name = "loom"
-source = { git = "https://github.com/athrio-com/loom", rev = "006f787f7c60de045921fbdff0e4b977c1f22c9c", subpath = "packages/tree-sitter-loom" }
+source = { git = "https://github.com/athrio-com/loom", rev = "8e9c1019091b815363d1918e093be6c388e039c1", subpath = "packages/tree-sitter-loom" }
