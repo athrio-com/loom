@@ -242,12 +242,10 @@ static enum TokenType classify_line(Scanner *s, const Line *line) {
 
   if (s->quote_length > 0) {
     if (closes_fence(line, s->quote_length, s->quote_column)) s->quote_length = 0;
-    s->mode = s->seen_heading ? PROSE : PREAMBLE;
     return VERBATIM_LINE;
   }
 
   if (s->in_box) {
-    s->mode = s->seen_heading ? PROSE : PREAMBLE;
     if (!closes_box(line)) return BOX_BODY_LINE;
     s->in_box = false;
     return BOX_CLOSE_LINE;

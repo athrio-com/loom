@@ -234,7 +234,7 @@ const fenceAndBox = [
   '# Not a heading',
   '=>',
   '```',
-  '~ still prose',
+  '~ prose opens here',
   '',
   '::: A remark {Note}',
   '# Also not a heading',

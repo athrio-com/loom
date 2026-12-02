@@ -304,7 +304,7 @@ const fencedBlock = [
 
 ~
 
-A fence in a section's preamble switches the classifier into prose mode, so a tilde after the fence is a line of prose rather than a transition. No mark in a box's body opens anything. A heading, an arrow, a fence, and three colons with a name all stay the body's text, and only three colons alone close the box.
+A quote keeps the run it stands in. The fence below stands in the section's opening prose, so the section is still in its opening prose when the fence closes, and the tilde after it opens prose, as it would with no fence. The box after the tilde stands in that prose. No mark in a box's body opens anything. A heading, an arrow, a fence, and three colons with a name all stay the body's text, and only three colons alone close the box.
 
 =>
 
@@ -315,7 +315,7 @@ const fenceAndBox = [
   '# Not a heading',
   '=>',
   '```',
-  '~ still prose',
+  '~ prose opens here',
   '',
   '::: A remark {Note}',
   '# Also not a heading',
