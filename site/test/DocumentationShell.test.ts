@@ -7,6 +7,7 @@ import {
   docsCorpus,
   firstSlugOf,
   docsOpening,
+  sliceOf,
   wovenPage,
 } from '../src/docs-page'
 import { type Corpus, type Model } from '../src/model'
@@ -48,12 +49,13 @@ describe('the documentation shell', () => {
     })
   })
 
-  it('opens on the first chapter when none is named, and marks it in the menu', () => {
+  it("opens on the corpus's opening page when no chapter is named, and marks no chapter", () => {
     const html = render(at(''))
-    expect(firstSlugOf(docsCorpus)).toBe(docsCorpus.pages[0]!.slug)
-    expect(html).toContain(
-      'class="menu-item here" href="/docs/getting-started/quick-start">Quick start<',
+    expect(Option.map(Option.fromNullishOr(docsCorpus.opening), (opening) => opening.slug)).toEqual(
+      Option.some(firstSlugOf(docsCorpus)),
     )
+    expect(html).toContain('<h1 id="loom-documentation">Loom documentation</h1>')
+    expect(html).not.toContain('class="menu-item here"')
   })
 
   it("hangs the open chapter's sections under it, the first one reached until the reader scrolls", () => {
@@ -214,13 +216,11 @@ describe('the documentation shell', () => {
     expect(html).toContain(anchor('a section'))
   })
 
-  it("ends a chapter on the site's pager, naming the chapters either side of it", () => {
+  it("ends a chapter on the site's pager, naming the pages either side of it", () => {
     const first = render(at(QUICK))
-    expect(first).toContain(
-      'class="pager-row doc-pager"><a class="pager-card next" href="/docs/getting-started/installing-loom"',
-    )
+    expect(first).toContain('class="pager-title">Loom documentation<')
+    expect(first).toContain('class="pager-card next" href="/docs/getting-started/installing-loom"')
     expect(first).toContain('class="pager-title">Installing Loom<')
-    expect(first).not.toContain('>Previous<')
     const second = render(at(INSTALL))
     expect(second).toContain('class="pager-title">Quick start<')
     expect(second).toContain('class="pager-title">Loom projects<')
@@ -263,6 +263,27 @@ describe('the documentation shell', () => {
     expect(bare).toContain('<h1 id="only">Only</h1>')
     expect(bare).not.toContain('doc-section')
     expect(bare).toContain('class="menu-subs"></div>')
+  })
+
+  it('turns from the page a corpus opens on to its first chapter, and back', () => {
+    const titled = (slug: string, title: string) => ({
+      slug,
+      title,
+      blocks: [{ type: 'heading', level: 1, title, id: slug, unsettled: false }],
+    })
+    const opened: Corpus = {
+      nav: [{ name: 'Getting started', chapters: [{ number: '1', title: 'Only', slug: 'only' }] }],
+      opening: { number: '', title: 'A small book', slug: 'book' },
+      pages: [titled('book', 'A small book'), titled('only', 'Only')],
+    } as unknown as Corpus
+    const draw = (slug: string): string =>
+      renderHtml((h) =>
+        wovenPage(sliceOf(opened, slug), 'Docs', '/docs', docsOpening, at(slug), h),
+      )
+    expect(draw('book')).toContain('class="pager-card next" href="/docs/only"')
+    expect(draw('book')).not.toContain('>Previous<')
+    expect(draw('only')).toContain('class="pager-title">A small book<')
+    expect(draw('only')).not.toContain('>Next<')
   })
 })
 

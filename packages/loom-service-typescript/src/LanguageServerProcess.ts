@@ -60,11 +60,12 @@ export const spawnLanguageServer = (
   workspace: string,
   languageId: string,
   capabilities: object,
+  now: () => number = Date.now,
 ): LanguageServerProcess => {
   const state = {
     running: true,
     disposed: false,
-    startedAt: Date.now(),
+    startedAt: now(),
     stoppedAt: 0,
     stderr: '',
     partial: '',
@@ -85,7 +86,7 @@ export const spawnLanguageServer = (
   const stopped = (): void => {
     if (!state.running) return
     state.running = false
-    state.stoppedAt = Date.now()
+    state.stoppedAt = now()
     void connected.then((connection) => connection.dispose()).catch(() => undefined)
     child.kill()
   }
@@ -110,10 +111,10 @@ export const spawnLanguageServer = (
   const crashHeader = /^(panic:|fatal error:|SIG[A-Z]+:|(?:[A-Z][A-Za-z]*)?[Ee]rror: )/
   const runtimeBanner = /^(Node\.js|Bun) v\d/
   const linesOf = (text: string): ReadonlyArray<string> =>
-    Array.filter(
-      Array.map(text.split('\n'), (line) => line.trim()),
-      (line) => line !== '',
-    )
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '')
 
   child.stderr.on('data', (chunk) => {
     const lines = (state.partial + String(chunk)).split('\n')
@@ -188,10 +189,10 @@ export const spawnLanguageServer = (
     void ready.then((connection) => connection.sendNotification(method, params)).catch(() => undefined)
 
   const keepOpen = (files: ReadonlyArray<OpenFile>): void => {
-    const wanted = new Set(Array.map(files, (file) => file.path))
-    const closing = Array.filter(Array.fromIterable(opened.keys()), (path) => !wanted.has(path))
-    const opening = Array.filter(files, (file) => !opened.has(file.path))
-    const changing = Array.filter(files, (file) =>
+    const wanted = new Set(files.map((file) => file.path))
+    const closing = Array.fromIterable(opened.keys()).filter((path) => !wanted.has(path))
+    const opening = files.filter((file) => !opened.has(file.path))
+    const changing = files.filter((file) =>
       Option.match(Option.fromNullishOr(opened.get(file.path)), {
         onNone: () => false,
         onSome: (held) => held.text !== file.text,
@@ -277,7 +278,7 @@ export const spawnLanguageServer = (
             }),
           ),
     alive: () => state.running,
-    uptime: () => (state.running ? Date.now() : state.stoppedAt) - state.startedAt,
+    uptime: () => (state.running ? now() : state.stoppedAt) - state.startedAt,
     dispose: () => {
       if (state.disposed) return
       state.disposed = true

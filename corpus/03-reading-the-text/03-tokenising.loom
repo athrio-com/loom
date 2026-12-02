@@ -10,7 +10,11 @@ Language: TypeScript
 
 ## The tokeniser service
 
-Prose carries anchors too, so the tokeniser respects Markdown: an anchor inside an inline code span or a fenced block stays inert, the literal text it appears to be. An inline span is a per-line affair the prose handlers mask, but a fence spans many lines, so `tokeniseWefts` threads a `QuoteState` through the weft stream with `Stream.mapAccum`. `quoteStep` advances that state by the rules the classifier keeps. A prose line that opens a fence opens a quote, and only a line that `closesFence` accepts closes it again. Any line outside prose, a line of code or a heading, ends the quote. `quoteStep` reports `skipAnchors` on every line the quote covers, its two fences included. `tokeniseWeft` then dispatches each weft by kind to the per-weft handlers, telling each whether to skip its anchors. A divider is whole as the classifier made it, so it passes through.
+Prose carries anchors too, so the tokeniser respects Markdown. An anchor inside an inline code span or inside a quote stays inert, the literal text it appears to be. An inline span lies within one line, and the prose handlers mask it there. A quote spans many lines, so the tokeniser carries a `QuoteState` from each weft to the next.
+
+`tokeniseWefts` takes the classified wefts of a loom and gives them back tokenised, one for one. Effect's `Array.mapAccum` carries the state, and each step runs `quoteStep` and then `tokeniseWeft`. `Array.mapAccum` gives the last state beside the wefts, and `tokeniseWefts` keeps the wefts. `quoteStep` advances the state by the rules the classifier keeps. A prose line that opens a fence opens a quote, and only a line that `closesFence` accepts closes it again. Any line outside prose, a line of code or a heading, ends the quote. `quoteStep` reports `skipAnchors` on every line the quote covers, its two fences included.
+
+`tokeniseWeft` then sends each weft to the handler of its kind, and tells the handler whether to skip the weft's anchors. It runs for every line, so it is a table of cases keyed by the weft's tag, which `byType` builds once, when the module loads. Each case receives the weft, and after it the text, the delimiters, and `skipAnchors`. A divider is whole as the classifier made it, so it passes through.
 
 A quote never opens inside a box, because the classifier keeps a box's body free of every mark, a fence included. So the state also records whether a box is open, which `nextBox` follows line by line, and a fence in a box's body opens no quote. The anchors after that fence stay live, in the box's body and after it.
 
@@ -20,15 +24,11 @@ export class WeftTokeniser extends Context.Service<WeftTokeniser>()('WeftTokenis
   make: Effect.succeed({
     tokeniseWefts:
       (text: string, delims: AnchorDelims = defaultAnchorDelims) =>
-      (source: Stream.Stream<LoomWeft>): Stream.Stream<LoomWeft> =>
-        Stream.mapAccum(
-          source,
-          () => noQuote,
-          (state, weft) => {
-            const [next, skipAnchors] = quoteStep(state, weft)
-            return [next, [tokeniseWeft(text, weft, delims, skipAnchors)]]
-          },
-        ),
+      (wefts: ReadonlyArray<LoomWeft>): ReadonlyArray<LoomWeft> =>
+        Array.mapAccum(wefts, noQuote, (state, weft) => {
+          const [next, skipAnchors] = quoteStep(state, weft)
+          return [next, tokeniseWeft(weft, text, delims, skipAnchors, state.inBox)]
+        })[1],
   }),
 }) {
   static readonly layer = Layer.effect(this, this.make)
@@ -60,25 +60,23 @@ const quoteStep = (state: QuoteState, weft: LoomWeft): readonly [QuoteState, boo
     : [{ quote: Option.none(), inBox }, false]
 }
 
-const tokeniseWeft = (
-  text: string,
-  weft: LoomWeft,
-  delims: AnchorDelims,
-  skipAnchors: boolean,
-): LoomWeft =>
-  pipe(
-    Match.value(weft),
-    Match.when({ type: 'HeadingWeft' }, (w) => tokeniseHeading(text, w)),
-    Match.when({ type: 'ArrowWeft' }, (w) => tokeniseArrow(text, w, delims)),
-    Match.when({ type: 'TildeWeft' }, (w) => tokeniseTilde(text, w, delims, skipAnchors)),
-    Match.when({ type: 'PreambleWeft' }, (w) => tokenisePreamble(text, w, delims, skipAnchors)),
-    Match.when({ type: 'ProseWeft' }, (w) => tokeniseProse(text, w, delims, skipAnchors)),
-    Match.when({ type: 'CodeWeft' }, (w) => tokeniseCode(text, w, delims)),
-    Match.when({ type: 'FenceWeft' }, (w) => tokeniseFence(w)),
-    Match.when({ type: 'FrontmatterWeft' }, (w) => tokeniseFrontmatter(w)),
-    Match.when({ type: 'DividerWeft' }, (w) => w),
-    Match.exhaustive,
-  )
+const tokeniseWeft = byType<
+  LoomWeft,
+  [text: string, delims: AnchorDelims, skipAnchors: boolean, inBox: boolean]
+>()<LoomWeft>({
+  HeadingWeft: (w, text) => tokeniseHeading(text, w),
+  ArrowWeft: (w, text, delims) => tokeniseArrow(text, w, delims),
+  TildeWeft: (w, text, delims, skipAnchors) =>
+    tokeniseTilde(text, w, delims, skipAnchors),
+  PreambleWeft: (w, text, delims, skipAnchors, inBox) =>
+    tokenisePreamble(text, w, delims, skipAnchors, inBox),
+  ProseWeft: (w, text, delims, skipAnchors) =>
+    tokeniseProse(text, w, delims, skipAnchors),
+  CodeWeft: (w, text, delims) => tokeniseCode(text, w, delims),
+  FenceWeft: (w) => tokeniseFence(w),
+  FrontmatterWeft: (w) => tokeniseFrontmatter(w),
+  DividerWeft: (w) => w,
+})
 
 ## Frontmatter fields
 
@@ -86,9 +84,13 @@ A frontmatter field is one `key: value` line, and `tokeniseFrontmatter` settles 
 
 A `Part <Roman>` line announces a numbered part, and a `Chapter <n>` line a numbered chapter, each carrying an ordinal past its keyword and a name beside it. Drop the ordinal and the membership is numberless: a bare `Part` names a part with no number, and a bare `Chapter` a chapter with no number, for a chapter a reader orders by hand rather than by position. The joined `Part <Roman>, Chapter <n>` form carries a chapter by the part it belongs to, split at the comma. A discussion reads the same way, with `Discussion` in place of `Chapter`, and a bare `Discussion` gives a discussion with no number.
 
+A trope may declare a kind of loom of its own, and a loom of that kind names it in the same place, as `Part XI, Tasks 1` does. The tokeniser knows no trope, so `kindOf` reads any line whose key is words of letters, with a number after them or none, and which no other rule claims. The words become the `value` of a `FrontmatterKind` and the number its `number`. The row of small passes then judges the words against the kinds tropes declare.
+
+`identityOf` reads what a loom says it is, from a key alone or from the part of a joined key that follows the comma: a chapter, a discussion, or a loom of another kind, each with the title beside it. `belongingField` reads the joined form through it and adds the part.
+
 A trope chapter reads as a chapter too, with `Trope Chapter` in place of `Chapter`, as `Part III, Trope Chapter 4: Payments` does, and `tropeChapterField` reads it. The chapter roots a trope named by its title, so a `FrontmatterTrope` on the word `Trope` holds the title as the trope's name. A `Rooted in` line names the trope a chapter belongs to, and its value becomes a `FrontmatterTrope` too. An `Entries` line lists chapters, and `listSpans` cuts its value at each comma, so each name becomes a `FrontmatterEntry` with a span of its own, and a rename can rewrite one name alone.
 
-A `Book` line names the book a loom belongs to, and its value becomes a `FrontmatterBook`. `Target`, `Package`, `Language`, `Status`, and `Priority` are plain keys, the last two the metadata a roadmap reads. A fence weft passes through whole, and a line that is no field settles bare, with no subtokens.
+A `Book` line names the book a loom belongs to, and its value becomes a `FrontmatterBook`. `Target`, `Package`, `Language`, `Status`, and `Priority` are plain keys, the last two the metadata a roadmap reads. `frontmatterFields`, from the chapter "The leaf tokens", lists them. A fence weft passes through whole, and a line that is no field settles bare, with no subtokens.
 
 =>
 
@@ -104,8 +106,6 @@ const tokeniseFrontmatter = (weft: FrontmatterWeft): LoomWeft => {
   return buildFrontmatterField(weft, line, key, value)
 }
 
-const frontmatterFields = new Set(['Target', 'Package', 'Language', 'Status', 'Priority'])
-
 const buildFrontmatterField = (
   weft: FrontmatterWeft,
   line: number,
@@ -114,12 +114,10 @@ const buildFrontmatterField = (
 ): FrontmatterWeft => {
   if (/(?:^|,\s*)Trope Chapter(?:\s|$)/.test(key.value))
     return tropeChapterField(weft, line, key, value)
-  if (key.value.startsWith('Part ') && key.value.includes(', Chapter '))
-    return belongingField(weft, line, key, value)
-  if (key.value.startsWith('Part ') && key.value.includes(', Discussion '))
-    return belongingDiscussion(weft, line, key, value)
+  const belonging = belongingField(weft, line, key, value)
+  if (Option.isSome(belonging)) return belonging.value
   if (key.value.startsWith('Part '))
-    return FrontmatterWeftSchema.make({
+    return nodeOf(FrontmatterWeftSchema, {
       position: weft.position,
       source: weft.source,
       health: okHealth,
@@ -127,86 +125,86 @@ const buildFrontmatterField = (
       partName: fieldToken(FrontmatterPartNameTokenSchema, line, value),
     })
   if (key.value === 'Part')
-    return FrontmatterWeftSchema.make({
+    return nodeOf(FrontmatterWeftSchema, {
       position: weft.position,
       source: weft.source,
       health: okHealth,
       partName: fieldToken(FrontmatterPartNameTokenSchema, line, value),
     })
-  if (key.value.startsWith('Chapter '))
-    return FrontmatterWeftSchema.make({
-      position: weft.position,
-      source: weft.source,
-      health: okHealth,
-      chapter: ordinalToken(FrontmatterChapterTokenSchema, line, key, 'Chapter '),
-      title: fieldToken(FrontmatterTitleTokenSchema, line, value),
-    })
-  if (key.value === 'Chapter')
-    return FrontmatterWeftSchema.make({
-      position: weft.position,
-      source: weft.source,
-      health: okHealth,
-      title: fieldToken(FrontmatterTitleTokenSchema, line, value),
-    })
-  if (key.value === 'Discussion' || key.value.startsWith('Discussion '))
-    return FrontmatterWeftSchema.make({
-      position: weft.position,
-      source: weft.source,
-      health: okHealth,
-      discussion: ordinalToken(FrontmatterDiscussionTokenSchema, line, key, 'Discussion'),
-      title: fieldToken(FrontmatterTitleTokenSchema, line, value),
-    })
   if (key.value === 'Rooted in')
-    return FrontmatterWeftSchema.make({
+    return nodeOf(FrontmatterWeftSchema, {
       position: weft.position,
       source: weft.source,
       health: okHealth,
       rootedIn: fieldToken(FrontmatterTropeTokenSchema, line, value),
     })
   if (key.value === 'Entries')
-    return FrontmatterWeftSchema.make({
+    return nodeOf(FrontmatterWeftSchema, {
       position: weft.position,
       source: weft.source,
       health: okHealth,
-      entries: Array.map(listSpans(value), (name) =>
-        fieldToken(FrontmatterEntryTokenSchema, line, name),
-      ),
+      entries: listSpans(value).map((name) => fieldToken(FrontmatterEntryTokenSchema, line, name)),
     })
   if (key.value === 'Book')
-    return FrontmatterWeftSchema.make({
+    return nodeOf(FrontmatterWeftSchema, {
       position: weft.position,
       source: weft.source,
       health: okHealth,
       book: fieldToken(FrontmatterBookTokenSchema, line, value),
     })
-  if (frontmatterFields.has(key.value))
-    return FrontmatterWeftSchema.make({
+  if (frontmatterFields.includes(key.value))
+    return nodeOf(FrontmatterWeftSchema, {
       position: weft.position,
       source: weft.source,
       health: okHealth,
       key: fieldToken(FrontmatterKeyTokenSchema, line, key),
       value: fieldToken(FrontmatterValueTokenSchema, line, value),
     })
-  return bareFrontmatter(weft)
+  return Option.match(identityOf(line, key, value), {
+    onNone: () => bareFrontmatter(weft),
+    onSome: (identity) =>
+      nodeOf(FrontmatterWeftSchema, {
+        position: weft.position,
+        source: weft.source,
+        health: okHealth,
+        ...identity,
+      }),
+  })
 }
 
-const belongingDiscussion = (
-  weft: FrontmatterWeft,
-  line: number,
-  key: TrimmedSpan,
-  value: TrimmedSpan,
-): FrontmatterWeft => {
-  const comma = key.value.indexOf(',')
-  const partSpan = trimSpan(key.value.slice(0, comma), key.start)
-  const discussionSpan = trimSpan(key.value.slice(comma + 1), key.start + comma + 1)
-  return FrontmatterWeftSchema.make({
-    position: weft.position,
-    source: weft.source,
-    health: okHealth,
-    part: ordinalToken(FrontmatterPartTokenSchema, line, partSpan, 'Part '),
-    discussion: ordinalToken(FrontmatterDiscussionTokenSchema, line, discussionSpan, 'Discussion'),
-    title: fieldToken(FrontmatterTitleTokenSchema, line, value),
-  })
+type Identity = Pick<FrontmatterWeft, 'chapter' | 'discussion' | 'kind' | 'title'>
+
+const kindLine = /^([A-Za-z]+(?: [A-Za-z]+)*)(?: +(\d\S*))?$/
+
+const kindOf = (line: number, own: TrimmedSpan): Option.Option<FrontmatterKindToken> =>
+  pipe(
+    Option.fromNullishOr(kindLine.exec(own.value)),
+    Option.filter(([, words]) => words !== 'Part' && !frontmatterKeys.includes(words ?? '')),
+    Option.map(([, words, number]) =>
+      nodeOf(FrontmatterKindTokenSchema, {
+        position: span(line, own.start, own.end),
+        source: own.value,
+        health: okHealth,
+        value: words ?? '',
+        number: number ?? '',
+      }),
+    ),
+  )
+
+const identityOf = (line: number, own: TrimmedSpan, value: TrimmedSpan): Option.Option<Identity> => {
+  const title = fieldToken(FrontmatterTitleTokenSchema, line, value)
+  if (own.value === 'Chapter') return Option.some({ title })
+  if (own.value.startsWith('Chapter '))
+    return Option.some({
+      chapter: ordinalToken(FrontmatterChapterTokenSchema, line, own, 'Chapter '),
+      title,
+    })
+  if (own.value === 'Discussion' || own.value.startsWith('Discussion '))
+    return Option.some({
+      discussion: ordinalToken(FrontmatterDiscussionTokenSchema, line, own, 'Discussion'),
+      title,
+    })
+  return Option.map(kindOf(line, own), (kind) => ({ kind, title }))
 }
 
 const tropeChapterField = (
@@ -219,7 +217,7 @@ const tropeChapterField = (
   const own = comma < 0 ? key : trimSpan(key.value.slice(comma + 1), key.start + comma + 1)
   const mark = trimSpan(own.value.slice(0, 'Trope'.length), own.start)
   const chapterSpan = trimSpan(own.value.slice('Trope'.length), own.start + 'Trope'.length)
-  return FrontmatterWeftSchema.make({
+  return nodeOf(FrontmatterWeftSchema, {
     position: weft.position,
     source: weft.source,
     health: okHealth,
@@ -237,7 +235,7 @@ const tropeChapterField = (
       ? {}
       : { chapter: ordinalToken(FrontmatterChapterTokenSchema, line, chapterSpan, 'Chapter ') }),
     title: fieldToken(FrontmatterTitleTokenSchema, line, value),
-    trope: FrontmatterTropeTokenSchema.make({
+    trope: nodeOf(FrontmatterTropeTokenSchema, {
       position: span(line, mark.start, mark.end),
       source: mark.value,
       health: okHealth,
@@ -251,23 +249,27 @@ const belongingField = (
   line: number,
   key: TrimmedSpan,
   value: TrimmedSpan,
-): FrontmatterWeft => {
+): Option.Option<FrontmatterWeft> => {
   const comma = key.value.indexOf(',')
+  if (!key.value.startsWith('Part ') || comma < 0) return Option.none()
   const partSpan = trimSpan(key.value.slice(0, comma), key.start)
-  const chapterSpan = trimSpan(key.value.slice(comma + 1), key.start + comma + 1)
-  return FrontmatterWeftSchema.make({
-    position: weft.position,
-    source: weft.source,
-    health: okHealth,
-    part: ordinalToken(FrontmatterPartTokenSchema, line, partSpan, 'Part '),
-    chapter: ordinalToken(FrontmatterChapterTokenSchema, line, chapterSpan, 'Chapter '),
-    title: fieldToken(FrontmatterTitleTokenSchema, line, value),
-  })
+  const own = trimSpan(key.value.slice(comma + 1), key.start + comma + 1)
+  return Option.map(identityOf(line, own, value), (identity) =>
+    nodeOf(FrontmatterWeftSchema, {
+      position: weft.position,
+      source: weft.source,
+      health: okHealth,
+      part: ordinalToken(FrontmatterPartTokenSchema, line, partSpan, 'Part '),
+      ...identity,
+    }),
+  )
 }
 
 ~
 
 Three builders shape the tokens. `ordinalToken` reads a `Part III` or `Chapter 1` marker, its value the ordinal past the keyword. `fieldToken` builds a plain-valued token — a name, a title, a key, or a path. `bareFrontmatter` is the fence's passthrough and the fallback for a line that is no field: a weft with no subtokens.
+
+Most tokens share one of two shapes, and a builder that serves many kinds of token is written against the shape. A `Token` is a node with no field of its own: its tag and the position, source and health every node carries. A `ValueToken` adds the one field most tokens have, the `value` they hold. Each takes the token's tag as a parameter, so a builder that is handed a schema gives back that schema's own token.
 
 =>
 
@@ -277,21 +279,36 @@ type TrimmedSpan = {
   readonly end: number
 }
 
-const ordinalToken = <T>(
-  schema: Scannable<T>,
+type Token<Tag extends string> = {
+  readonly type: Tag
+  readonly position: Position
+  readonly source: string
+  readonly health: Health
+}
+
+type ValueToken<Tag extends string, Value extends string = string> = Token<Tag> & {
+  readonly value: Value
+}
+
+const ordinalToken = <Tag extends string>(
+  schema: NodeSchema<ValueToken<Tag>>,
   line: number,
   key: TrimmedSpan,
   keyword: string,
-): T =>
-  (schema as any).make({
+): ValueToken<Tag> =>
+  nodeOf(schema, {
     position: span(line, key.start, key.end),
     source: key.value,
     health: okHealth,
     value: key.value.slice(keyword.length).trim(),
   })
 
-const fieldToken = <T>(schema: Scannable<T>, line: number, seg: TrimmedSpan): T =>
-  (schema as any).make({
+const fieldToken = <Tag extends string>(
+  schema: NodeSchema<ValueToken<Tag>>,
+  line: number,
+  seg: TrimmedSpan,
+): ValueToken<Tag> =>
+  nodeOf(schema, {
     position: span(line, seg.start, seg.end),
     source: seg.value,
     health: okHealth,
@@ -299,16 +316,13 @@ const fieldToken = <T>(schema: Scannable<T>, line: number, seg: TrimmedSpan): T 
   })
 
 const listSpans = (value: TrimmedSpan): ReadonlyArray<TrimmedSpan> =>
-  Array.filter(
-    Array.mapAccum(value.value.split(','), value.start, (at, part) => [
-      at + part.length + 1,
-      trimSpan(part, at),
-    ])[1],
-    (name) => name.value !== '',
-  )
+  Array.mapAccum(value.value.split(','), value.start, (at, part) => [
+    at + part.length + 1,
+    trimSpan(part, at),
+  ])[1].filter((name) => name.value !== '')
 
 const bareFrontmatter = (weft: FrontmatterWeft): FrontmatterWeft =>
-  FrontmatterWeftSchema.make({
+  nodeOf(FrontmatterWeftSchema, {
     position: weft.position,
     source: weft.source,
     health: okHealth,
@@ -316,26 +330,26 @@ const bareFrontmatter = (weft: FrontmatterWeft): FrontmatterWeft =>
 
 ## Body wefts
 
-These handlers fill the body wefts. `inlineAfter` pulls a line's inline content after its marker — the code after `=>`, the prose after `~`. `tokeniseArrow` and `tokeniseCode` scan a code line for its `::[name]` anchors. `tokeniseTilde`, `tokenisePreamble`, and `tokeniseProse` scan a prose line for its anchors, and the preamble for its warps too. `maskInlineCode` blanks an inline code span before the scan, and `blankIfSkipped` blanks the whole line inside a fence, so a token survives only where Markdown leaves it live. Each aggregates its subtokens' health into the weft. A preamble or prose weft that carries a box is a line of colons, not of prose, so `tokenisePreamble` and `tokeniseProse` hand it to `tokeniseBoxLine`, which the section "A box line" describes.
+These handlers fill the body wefts. `inlineAfter` pulls a line's inline content after its marker — the code after `=>`, the prose after `~`. `tokeniseArrow` and `tokeniseCode` scan a code line for its `::[name]` anchors. `tokeniseTilde`, `tokenisePreamble`, and `tokeniseProse` scan a prose line for its anchors, and the preamble for its warps too. `maskInlineCode` blanks an inline code span before the scan, and `blankIfSkipped` blanks the whole line inside a fence, so a token survives only where Markdown leaves it live. A line within a box declares no warp either, since nothing in a box composes, so a preamble line hears whether it stands in one, from the box state `quoteStep` keeps, and blanks its line for the warps alone. Its links still read, as they do in a box in the prose after a tilde. Each aggregates its subtokens' health into the weft. A preamble or prose weft that carries a box is a line of colons, not of prose, so `tokenisePreamble` and `tokeniseProse` hand it to `tokeniseBoxLine`, which the section "A box line" describes.
 
 =>
 
 const codeProbe = Option.getOrThrow(getProbe(CodeTokenSchema))
 const proseProbe = Option.getOrThrow(getProbe(ProseTokenSchema))
 
-const inlineAfter = <T>(
-  schema: Schema.Schema<T>,
+const inlineAfter = <Tag extends string>(
+  schema: NodeSchema<Token<Tag>>,
   probe: RegExp,
   text: string,
   linePosition: Position,
-): Option.Option<T> => {
+): Option.Option<Token<Tag>> => {
   const lineStart = linePosition.start.offset
   const lineText = text.slice(lineStart, linePosition.end.offset).replace(/\r?\n$/, '')
   return pipe(
     Option.fromNullishOr(probe.exec(lineText)),
     Option.filter((m): m is RegExpExecArray & { index: number } => m.index !== undefined),
     Option.map((m) =>
-      (schema as any).make({
+      nodeOf(schema, {
         position: span(
           linePosition.start.line,
           lineStart + m.index,
@@ -370,7 +384,7 @@ const tokeniseArrow = (text: string, weft: ArrowWeft, delims: AnchorDelims): Loo
     ...anchors.map((a) => a.health.status),
     ...unexpected.map(() => 'error' as const),
   ])
-  return ArrowWeftSchema.make({
+  return nodeOf(ArrowWeftSchema, {
     position: weft.position,
     source: lineSlice(text, weft.position),
     health: strayHealth(text, status, unexpected),
@@ -401,7 +415,7 @@ const tokeniseTilde = (
     ...anchors.map((a) => a.health.status),
     ...unexpected.map(() => 'error' as const),
   ])
-  return TildeWeftSchema.make({
+  return nodeOf(TildeWeftSchema, {
     position: weft.position,
     source: lineText,
     health: strayHealth(text, status, unexpected),
@@ -417,10 +431,11 @@ const tokenisePreamble = (
   weft: PreambleWeft,
   delims: AnchorDelims,
   skipAnchors: boolean,
+  inBox: boolean,
 ): LoomWeft =>
   Option.match(Option.fromNullishOr(weft.box), {
     onSome: (box) => tokeniseBoxLine(text, weft, box),
-    onNone: () => tokenisePreambleLine(text, weft, delims, skipAnchors),
+    onNone: () => tokenisePreambleLine(text, weft, delims, skipAnchors, inBox),
   })
 
 const tokenisePreambleLine = (
@@ -428,10 +443,15 @@ const tokenisePreambleLine = (
   weft: PreambleWeft,
   delims: AnchorDelims,
   skipAnchors: boolean,
+  inBox: boolean,
 ): LoomWeft => {
   const lineText = lineSlice(text, weft.position)
   const scanText = blankIfSkipped(lineText, skipAnchors)
-  const { tokens: warps, unexpected: warpStray } = constructWarps(lineText, weft.position, scanText)
+  const { tokens: warps, unexpected: warpStray } = constructWarps(
+    lineText,
+    weft.position,
+    blankIfSkipped(lineText, skipAnchors || inBox),
+  )
   const { tokens: anchors, unexpected: anchorStray } = constructAnchors(
     lineText,
     weft.position,
@@ -444,7 +464,7 @@ const tokenisePreambleLine = (
     ...anchors.map((a) => a.health.status),
     ...unexpected.map(() => 'error' as const),
   ])
-  return PreambleWeftSchema.make({
+  return nodeOf(PreambleWeftSchema, {
     position: weft.position,
     source: lineText,
     health: strayHealth(text, status, unexpected),
@@ -482,7 +502,7 @@ const tokeniseProseLine = (
     ...anchors.map((a) => a.health.status),
     ...unexpected.map(() => 'error' as const),
   ])
-  return ProseWeftSchema.make({
+  return nodeOf(ProseWeftSchema, {
     position: weft.position,
     source: lineText,
     health: strayHealth(text, status, unexpected),
@@ -501,7 +521,7 @@ const tokeniseCode = (text: string, weft: CodeWeft, delims: AnchorDelims): LoomW
     ...anchors.map((a) => a.health.status),
     ...unexpected.map(() => 'error' as const),
   ])
-  return CodeWeftSchema.make({
+  return nodeOf(CodeWeftSchema, {
     position: weft.position,
     source: lineSlice(text, weft.position),
     health: strayHealth(text, status, unexpected),
@@ -524,13 +544,13 @@ const tokeniseFence = (weft: FenceWeft): LoomWeft => {
   const start = after + rest.length - rest.trimStart().length
   const label =
     weft.side === 'open' && name !== ''
-      ? FenceLabelTokenSchema.make({
+      ? nodeOf(FenceLabelTokenSchema, {
           position: span(weft.position.start.line, start, start + name.length),
           source: name,
           health: okHealth,
         })
       : undefined
-  return FenceWeftSchema.make({ ...weft, health: okHealth, label })
+  return nodeOf(FenceWeftSchema, { ...weft, health: okHealth, label })
 }
 
 ## Health and positions
@@ -578,20 +598,22 @@ const strayFragments = (
   text: string,
   unexpected: ReadonlyArray<UnexpectedToken>,
 ): ReadonlyArray<Fragment> =>
-  Array.reduce(unexpected, [] as ReadonlyArray<Fragment>, (fragments, stray) =>
-    Option.match(
-      Option.filter(Array.last(fragments), (last) => closes(last, stray)),
-      {
-        onNone: () => [...fragments, { value: stray.value, position: stray.position }],
-        onSome: (opener) => [
-          ...Array.dropRight(fragments, 1),
-          {
-            value: text.slice(opener.position.start.offset, stray.position.end.offset),
-            position: { start: opener.position.start, end: stray.position.end },
-          },
-        ],
-      },
-    ),
+  unexpected.reduce(
+    (fragments, stray) =>
+      Option.match(
+        Option.filter(Array.last(fragments), (last) => closes(last, stray)),
+        {
+          onNone: () => [...fragments, { value: stray.value, position: stray.position }],
+          onSome: (opener) => [
+            ...Array.dropRight(fragments, 1),
+            {
+              value: text.slice(opener.position.start.offset, stray.position.end.offset),
+              position: { start: opener.position.start, end: stray.position.end },
+            },
+          ],
+        },
+      ),
+    [] as ReadonlyArray<Fragment>,
   )
 
 const strayHealth = (
@@ -600,8 +622,7 @@ const strayHealth = (
   unexpected: ReadonlyArray<UnexpectedToken>,
 ): Health => ({
   status,
-  diagnostics: Array.flatMap(
-    strayFragments(text, unexpected),
+  diagnostics: strayFragments(text, unexpected).flatMap(
     (fragment) => faulty(StrayFragment({ value: fragment.value }), fragment.position).diagnostics,
   ),
 })
@@ -628,13 +649,12 @@ const buildSpecifierLabel = (value: string, position: Position): SpecifierLabelT
       value,
     }),
     Result.getOrElse(() =>
-      SpecifierLabelTokenSchema.make({
-        type: 'SpecifierLabel',
+      nodeOf(SpecifierLabelTokenSchema, {
         position,
         source: value,
         health: brokenLabel('specifier', value, position),
         value: '',
-        unexpected: [UnexpectedTokenSchema.make({ position, value })],
+        unexpected: [nodeOf(UnexpectedTokenSchema, { position, value })],
       }),
     ),
   )
@@ -649,28 +669,30 @@ const buildSinkFileLabel = (value: string, position: Position): SinkFileLabelTok
       value,
     }),
     Result.getOrElse(() =>
-      SinkFileLabelTokenSchema.make({
-        type: 'SinkFileLabel',
+      nodeOf(SinkFileLabelTokenSchema, {
         position,
         source: value,
         health: brokenLabel('path', value, position),
         value: '',
-        unexpected: [UnexpectedTokenSchema.make({ position, value })],
+        unexpected: [nodeOf(UnexpectedTokenSchema, { position, value })],
       }),
     ),
   )
 
 ## Scanners
 
-`makeScanner` reads a token schema's `Probe` once and returns a per-line scanner that emits a typed token at every match, with real positions and ok health. The scanners for the specifier and sink delimiters are built from it; the schema's literal `value` guards against probe drift.
+`makeScanner` reads a token schema's `Probe` once and returns a per-line scanner that emits a typed token at every match, with real positions and ok health. The scanners for the specifier and sink delimiters are built from it. Each of those schemas names the one text its token holds, such as `{`, and its probe matches that text and nothing else, so the scanner gives the match as the token's value. A `Scannable` is a schema a scanner can be made from: one that carries a probe, and that `nodeOf` can construct a `ValueToken` of.
 
 =>
 
-type Scannable<T> = Schema.Schema<T>
+type Scannable<Tag extends string, Value extends string> = NodeSchema<ValueToken<Tag, Value>> &
+  Schema.Schema<ValueToken<Tag, Value>>
 
 type Scanner<T> = (lineText: string, linePosition: Position) => ReadonlyArray<T>
 
-const makeScanner = <T>(schema: Scannable<T>): Scanner<T> => {
+const makeScanner = <Tag extends string, Value extends string>(
+  schema: Scannable<Tag, Value>,
+): Scanner<ValueToken<Tag, Value>> => {
   const probe = Option.getOrThrowWith(
     getProbe(schema),
     () => new Error('makeScanner: schema has no Probe annotation'),
@@ -682,11 +704,11 @@ const makeScanner = <T>(schema: Scannable<T>): Scanner<T> => {
       .filter((match) => match.index !== undefined)
       .map((match) => {
         const i = match.index!
-        return (schema as any).make({
+        return nodeOf(schema, {
           position: span(line, lineStart + i, lineStart + i + match[0].length),
           source: match[0],
           health: okHealth,
-          value: match[0],
+          value: match[0] as Value,
         })
       })
   }
@@ -711,7 +733,7 @@ type Construction<T> = {
 type Positioned = { readonly position: Position; readonly value: string }
 
 const toUnexpected = (t: Positioned): UnexpectedToken =>
-  UnexpectedTokenSchema.make({ position: t.position, value: t.value })
+  nodeOf(UnexpectedTokenSchema, { position: t.position, value: t.value })
 
 const partitionFirstClose = <C extends { position: Position }>(
   open: { position: Position },
@@ -733,7 +755,7 @@ const buildLabelSpecifier = (
 ): SpecifierToken => {
   const label = buildSpecifierLabel(labelText, labelPos)
   const status = aggregateStatus([open.health.status, label.health.status, close.health.status])
-  return SpecifierTokenSchema.make({
+  return nodeOf(SpecifierTokenSchema, {
     position: specifierPos,
     source: specifierSource,
     health: { status, diagnostics: [] },
@@ -765,7 +787,7 @@ const constructSpecifier = (
 
   const close: SpecifierCloseToken =
     match ??
-    SpecifierCloseTokenSchema.make({
+    nodeOf(SpecifierCloseTokenSchema, {
       position: span(line, lineEnd, lineEnd),
       source: '',
       health: missingClosing(line, open.position.start.offset, lineEnd, '}'),
@@ -812,7 +834,7 @@ const constructSink = (
 
   const close: SinkCloseToken =
     match ??
-    SinkCloseTokenSchema.make({
+    nodeOf(SinkCloseTokenSchema, {
       position: span(line, lineEnd, lineEnd),
       source: '',
       health: missingClosing(line, open.position.start.offset, lineEnd, ']'),
@@ -835,7 +857,7 @@ const constructSink = (
 
   return {
     token: Option.some(
-      SinkTokenSchema.make({
+      nodeOf(SinkTokenSchema, {
         position: sinkPos,
         source: sinkSource,
         health: { status, diagnostics: [] },
@@ -876,7 +898,7 @@ const pairWarpDelims = (
   const line = linePosition.start.line
   const lineEnd = contentEnd(lineText, linePosition.start.offset)
   const synthClose = (open: WarpOpenToken): WarpCloseToken =>
-    WarpCloseTokenSchema.make({
+    nodeOf(WarpCloseTokenSchema, {
       position: span(line, lineEnd, lineEnd),
       source: '',
       health: missingClosing(line, open.position.start.offset, lineEnd, '}}'),
@@ -906,7 +928,7 @@ const pairWarpDelims = (
 
 ## Warp content
 
-A warp's content is `name [: type] = value`. `sliceTop` cuts at the first top-level `,` or `;`, tracking bracket depth, since a warp declares one binding; `trimSpan` trims whitespace and reports the trimmed span. `buildWarpName` mirrors the label builders. `buildOpaqueSegment` produces the opaque annotation and default tokens, flagging an empty value and returning any trailing content as `unexpected`.
+A warp's content is `name [: type] = value`. `sliceTop` cuts at the first top-level `,` or `;`, tracking bracket depth, since a warp declares one binding; `trimSpan` trims whitespace and reports the trimmed span. `buildWarpName` mirrors the label builders. `buildOpaqueSegment` produces the opaque annotation and default tokens. It takes the schema of the token it is to construct, flags an empty value, and returns any trailing content as `unexpected`.
 
 =>
 
@@ -953,41 +975,30 @@ const buildWarpName = (value: string, position: Position): WarpNameToken =>
       value,
     }),
     Result.getOrElse(() =>
-      WarpNameTokenSchema.make({
-        type: 'WarpName',
+      nodeOf(WarpNameTokenSchema, {
         position,
         source: value,
         health: brokenLabel('warpName', value, position),
         value: '',
-        unexpected: [UnexpectedTokenSchema.make({ position, value })],
+        unexpected: [nodeOf(UnexpectedTokenSchema, { position, value })],
       }),
     ),
   )
 
-type OpaqueMake<T> = (args: {
-  type: string
-  position: Position
-  source: string
-  health: Health
-  value: string
-}) => T
-
-const buildOpaqueSegment = <T>(
-  make: OpaqueMake<T>,
-  typeName: string,
+const buildOpaqueSegment = <Tag extends string>(
+  schema: NodeSchema<ValueToken<Tag>>,
   construct: EmptyConstruct,
   raw: string,
   rawStart: number,
   line: number,
-): { token: T; extras: ReadonlyArray<UnexpectedToken> } => {
+): { token: ValueToken<Tag>; extras: ReadonlyArray<UnexpectedToken> } => {
   const { kept, extraStart } = sliceTop(raw)
   const { value, start, end } = trimSpan(kept, rawStart)
 
   const tokenPos = span(line, start, end)
   const health: Health = value === '' ? faulty(EmptyLabel({ construct }), tokenPos) : okHealth
 
-  const token = make({
-    type: typeName,
+  const token = nodeOf(schema, {
     position: tokenPos,
     source: value,
     health,
@@ -997,7 +1008,7 @@ const buildOpaqueSegment = <T>(
   const extras: UnexpectedToken[] =
     extraStart < raw.length
       ? [
-          UnexpectedTokenSchema.make({
+          nodeOf(UnexpectedTokenSchema, {
             position: span(line, rawStart + extraStart, rawStart + raw.length),
             value: raw.slice(extraStart),
           }),
@@ -1008,24 +1019,10 @@ const buildOpaqueSegment = <T>(
 }
 
 const buildWarpAnnotation = (raw: string, rawStart: number, line: number) =>
-  buildOpaqueSegment<WarpAnnotationToken>(
-    (args) => WarpAnnotationTokenSchema.make(args as any),
-    'WarpAnnotation',
-    'warpAnnotation',
-    raw,
-    rawStart,
-    line,
-  )
+  buildOpaqueSegment(WarpAnnotationTokenSchema, 'warpAnnotation', raw, rawStart, line)
 
 const buildWarpDefault = (raw: string, rawStart: number, line: number) =>
-  buildOpaqueSegment<WarpDefaultToken>(
-    (args) => WarpDefaultTokenSchema.make(args as any),
-    'WarpDefault',
-    'warpDefault',
-    raw,
-    rawStart,
-    line,
-  )
+  buildOpaqueSegment(WarpDefaultTokenSchema, 'warpDefault', raw, rawStart, line)
 
 ## Building a warp
 
@@ -1151,8 +1148,7 @@ const assembleWarp = (
     ...extras.map(() => 'error' as const),
     own.status,
   ])
-  return WarpTokenSchema.make({
-    type: 'Warp',
+  return nodeOf(WarpTokenSchema, {
     position: span(line, open.position.start.offset, close.position.end.offset),
     source,
     health: { status, diagnostics: own.diagnostics },
@@ -1167,12 +1163,12 @@ const assembleWarp = (
 
 ## Building an anchor
 
-`buildWarpAnchor` reads a `::[…]` reference's content as its name — an identifier or a multi-word heading name. Content the anchor pattern rejects (empty) yields an error-health name and surfaces the text as `unexpected`. `anchorTargetAt` reads an optional target in parentheses right after the close. The target is opaque here. The product pass reads it as the file a reference names, and faults it on an anchor that composes, as the chapter "Referring to modules" describes. An open paren with no close stays product code. `anchorSpecifierAt` reads the braces that follow the anchor, right after its target when it has one, and otherwise right after its close, through `bracesAt`, which the next section describes. An open brace with no close stays product code, never a broken specifier. An anchor takes no sink, so square brackets after it stay code, or prose, as in `items[0]`. `assembleAnchor` gathers the parts and stretches the anchor's span across whichever trails it.
+`buildWarpAnchor` reads a `::[…]` reference's content as its name — an identifier or a multi-word heading name. Content the anchor pattern rejects (empty) yields an error-health name and surfaces the text as `unexpected`. `anchorTargetAt` reads an optional target in parentheses right after the close. The target is opaque here. The product pass reads it as the file a module anchor names, and faults it on an anchor that composes, as the chapter "Referring to modules" describes. An open paren with no close stays product code. `anchorSpecifierAt` reads the braces that follow the anchor, right after its target when it has one, and otherwise right after its close, through `bracesAt`, which the next section describes. An open brace with no close stays product code, never a broken specifier. An anchor takes no sink, so square brackets after it stay code, or prose, as in `items[0]`. `assembleAnchor` gathers the parts and stretches the anchor's span across whichever trails it.
 
 =>
 
 const unexpectedIfNonEmpty = (position: Position, value: string): ReadonlyArray<UnexpectedToken> =>
-  value.length > 0 ? [UnexpectedTokenSchema.make({ position, value })] : []
+  value.length > 0 ? [nodeOf(UnexpectedTokenSchema, { position, value })] : []
 
 const decodeWarpAnchorName = Schema.decodeUnknownResult(WarpAnchorNameTokenSchema)
 
@@ -1184,7 +1180,7 @@ const anchorSpecifierAt = (
   linePosition: Position,
 ): Option.Option<{ specifier: Braces; end: number }> =>
   lineText[openAt - linePosition.start.offset] === '{'
-    ? bracesAt(openAt, lineText, linePosition, anchorBraces)
+    ? bracesAt(openAt, lineText, linePosition)
     : Option.none()
 
 const anchorTargetAt = (
@@ -1201,7 +1197,7 @@ const anchorTargetAt = (
   const closeAt = lineStart + closeRel
   const inner = lineText.slice(openAt + 1 - lineStart, closeAt - lineStart)
   return Option.some({
-    target: WarpAnchorTargetTokenSchema.make({
+    target: nodeOf(WarpAnchorTargetTokenSchema, {
       position: span(line, openAt, closeAt + 1),
       source: lineText.slice(openAt - lineStart, closeAt + 1 - lineStart),
       health: okHealth,
@@ -1248,8 +1244,7 @@ const buildWarpAnchor = (
         anchor: assembleAnchor(
           open,
           close,
-          WarpAnchorNameTokenSchema.make({
-            type: 'WarpAnchorName',
+          nodeOf(WarpAnchorNameTokenSchema, {
             position: namePos,
             source: value,
             health: brokenLabel('anchorName', value, namePos),
@@ -1297,8 +1292,7 @@ const assembleAnchor = (
     ...(target ? [target.health.status] : []),
     ...(specifier ? [specifier.health.status] : []),
   ])
-  return WarpAnchorTokenSchema.make({
-    type: 'WarpAnchor',
+  return nodeOf(WarpAnchorTokenSchema, {
     position: span(line, open.position.start.offset, end),
     source,
     health: { status, diagnostics: [] },
@@ -1316,27 +1310,11 @@ Braces after an anchor hold a label, as `::[Greeting function]{To be settled}` d
 
 `bracesAt` reads the braces. `itemsFrom` reads what they hold as a run of items, each a word of a label or a parameter, up to the closing brace. Braces that hold anything else, such as `X: 1`, or that hold nothing, still read as a label, through `labelBracesAt`, so the label's fault names what is wrong. `braceTokens` gives the opening and closing brace their tokens.
 
-A box's braces follow the same grammar, as the section "A box line" describes, but a box takes other keys and kinds than an anchor does. `BraceRules` holds what one bearer of braces takes: `on` names the bearer, `keys` its keys, and `kinds` its kinds, when one loom alone can tell them. `anchorBraces` holds an anchor's rules and `boxBraces` a box's, and `bracesAt` judges what the braces hold by the rules it is given.
-
-An anchor's kinds are the core's own, so the tokeniser judges them. A box's kinds come from the core and from every trope the book holds, and a trope in another loom may declare the kind a box names. So `boxBraces` leaves a box's kind for the corpus to judge, as Part XIII, Tropes, describes.
+The braces of a box and of a heading follow the same grammar, as the sections "A box line" and "Scanning a heading" describe, and `bracesAt` reads all three alike. The tokeniser reads the shape of braces and judges nothing they hold. Which keys and kinds a bearer of braces takes, and which key a label alone stands for, are for the passes to say, as the chapter "Small passes over the tree" describes.
 
 =>
 
 type Span = { readonly start: number; readonly end: number; readonly value: string }
-
-type BraceRules = {
-  readonly on: BracesOn
-  readonly keys: ReadonlyArray<string>
-  readonly kinds: Option.Option<ReadonlyArray<string>>
-}
-
-const anchorBraces: BraceRules = {
-  on: 'anchor',
-  keys: anchorKeys,
-  kinds: Option.some(anchorKinds),
-}
-
-const boxBraces: BraceRules = { on: 'box', keys: boxKeys, kinds: Option.none() }
 
 type BraceItem =
   | { readonly type: 'word'; readonly word: Span }
@@ -1351,14 +1329,13 @@ const bracesAt = (
   openAt: number,
   lineText: string,
   linePosition: Position,
-  rules: BraceRules,
 ): Option.Option<{ specifier: Braces; end: number }> => {
   const lineStart = linePosition.start.offset
   return pipe(
     itemsFrom(lineText, openAt - lineStart + 1, []),
     Option.flatMap(({ items, closeAt }) =>
       Option.map(
-        specifierOf(openAt, lineStart + closeAt, items, lineText, linePosition, rules),
+        specifierOf(openAt, lineStart + closeAt, items, lineText, linePosition),
         (specifier) => ({ specifier, end: lineStart + closeAt + 1 }),
       ),
     ),
@@ -1371,23 +1348,18 @@ const isWord = (item: BraceItem): boolean => item.type === 'word'
 const wordOf = (item: BraceItem): Option.Option<Span> =>
   item.type === 'word' ? Option.some(item.word) : Option.none()
 
-const isKindIn =
-  (kinds: ReadonlyArray<string>) =>
-  (label: string): boolean =>
-    Array.some(kinds, (kind) => kind.toLowerCase() === label.toLowerCase())
-
 const braceTokens = (
   openAt: number,
   closeAt: number,
   line: number,
 ): { open: SpecifierOpenToken; close: SpecifierCloseToken } => ({
-  open: SpecifierOpenTokenSchema.make({
+  open: nodeOf(SpecifierOpenTokenSchema, {
     position: span(line, openAt, openAt + 1),
     source: '{',
     health: okHealth,
     value: '{',
   }),
-  close: SpecifierCloseTokenSchema.make({
+  close: nodeOf(SpecifierCloseTokenSchema, {
     position: span(line, closeAt, closeAt + 1),
     source: '}',
     health: okHealth,
@@ -1413,7 +1385,7 @@ const labelBracesAt = (
 
 ~
 
-What the braces hold reads item by item. A word is a run of letters, digits, hyphens, and underscores. A parameter's key is a name that an equals sign follows, and its value is quoted, bare, or a list. `valueAt` reads a quoted value and undoes its escapes, or it reads a bare value of letters, digits, hyphens, underscores, and full stops. `listAt` reads values in square brackets, separated by commas. An item ends at a space or at the closing brace, so `provides=greet,farewell` is no run of items, and its braces read as a malformed label. A `Span` keeps where each piece starts and ends in the line, beside the value it means. `matchAt` matches a pattern at one place in a line, `skipSpaces` steps past the spaces there, and `endOf` gives the place where an item ends.
+What the braces hold reads item by item. A word is a run of letters, digits, hyphens, and underscores. A parameter's key is a name that an equals sign follows, and its value is quoted, bare, or a list. The function `keyAt` reads a key with its equals sign, and gives the place where the value begins. The function `valueAt` reads a quoted value and undoes its escapes, or it reads a bare value of letters, digits, hyphens, underscores, and full stops. `listAt` reads values in square brackets, separated by commas. An item ends at a space or at the closing brace, so `provides=greet,farewell` is no run of items, and its braces read as a malformed label. A `Span` keeps where each piece starts and ends in the line, beside the value it means. `matchAt` matches a pattern at one place in a line, `skipSpaces` steps past the spaces there, and `endOf` gives the place where an item ends. `listContinued` reads the mark that follows a value: a comma goes on to the next value, a closing bracket ends the list, and anything else is no list.
 
 =>
 
@@ -1428,12 +1400,10 @@ const spanOf = (text: string, start: number, end: number): Span => ({
   value: text.slice(start, end),
 })
 
-const endOf = (item: BraceItem): number =>
-  Match.value(item).pipe(
-    Match.when({ type: 'word' }, ({ word }) => word.end),
-    Match.when({ type: 'parameter' }, ({ whole }) => whole.end),
-    Match.exhaustive,
-  )
+const endOf: (item: BraceItem) => number = byType<BraceItem>()({
+  word: ({ word }) => word.end,
+  parameter: ({ whole }) => whole.end,
+})
 
 const itemsFrom = (
   text: string,
@@ -1475,6 +1445,27 @@ const listAt = (
 ): Option.Option<{ values: ReadonlyArray<Span>; end: number }> =>
   text[at] === '[' ? listFrom(text, skipSpaces(text, at + 1), []) : Option.none()
 
+const listContinued = Match.fn(
+  (
+    _within: {
+      readonly text: string
+      readonly next: number
+      readonly found: ReadonlyArray<Span>
+      readonly value: Span
+    },
+    mark: string | undefined,
+  ) => mark,
+).pipe(
+  Match.withReturnType<Option.Option<{ values: ReadonlyArray<Span>; end: number }>>(),
+  Match.when(',', (_mark, { text, next, found, value }) =>
+    listFrom(text, skipSpaces(text, next + 1), [...found, value]),
+  ),
+  Match.when(']', (_mark, { next, found, value }) =>
+    Option.some({ values: [...found, value], end: next + 1 }),
+  ),
+  Match.orElse(() => Option.none()),
+)
+
 const listFrom = (
   text: string,
   at: number,
@@ -1482,32 +1473,35 @@ const listFrom = (
 ): Option.Option<{ values: ReadonlyArray<Span>; end: number }> =>
   Option.flatMap(valueAt(text, at), (value) => {
     const next = skipSpaces(text, value.end)
-    return Match.value(text[next]).pipe(
-      Match.when(',', () => listFrom(text, skipSpaces(text, next + 1), [...found, value])),
-      Match.when(']', () => Option.some({ values: [...found, value], end: next + 1 })),
-      Match.orElse(() => Option.none()),
-    )
+    return listContinued({ text, next, found, value }, text[next])
   })
 
+const keyAt = (text: string, at: number): Option.Option<{ key: Span; from: number }> =>
+  Option.map(matchAt(/^([A-Za-z_][A-Za-z0-9_-]*)=/, text, at), (match) => ({
+    key: spanOf(text, at, at + match[0].length - 1),
+    from: at + match[0].length,
+  }))
+
 const parameterAt = (text: string, at: number): Option.Option<BraceItem> =>
-  Option.flatMap(matchAt(/^([A-Za-z_][A-Za-z0-9_-]*)=/, text, at), (match) => {
-    const from = at + match[0].length
-    return Option.map(
+  Option.flatMap(keyAt(text, at), ({ key, from }) =>
+    Option.map(
       Option.orElse(listAt(text, from), () =>
         Option.map(valueAt(text, from), (value) => ({ values: [value], end: value.end })),
       ),
       ({ values, end }): BraceItem => ({
         type: 'parameter',
         whole: spanOf(text, at, end),
-        key: spanOf(text, at, from - 1),
+        key,
         values,
       }),
-    )
-  })
+    ),
+  )
 
 ~
 
-Braces whose items are all words hold a label, which `specifierOf` builds through `constructSpecifier`, as a heading's label is built. A label names the kind of its bearer, so `kindChecked` faults a label that is none of the rules' kinds with `UnknownKind`, when the rules hold kinds. `unknownTo` gives the kinds a label is none of, and `isKindIn` compares in any case of letters. Without the fault, braces such as `{x}` on an anchor would leave the tangle without a word. Braces with a parameter among their items hold `Parameters`, which `parametersOf` builds and judges. `parameterToken` judges each parameter. A key written a second time is a `RepeatedKey` fault, and a key the bearer does not take is an `UnknownKey` fault, each on the key itself. A `kind` whose value is none of the kinds is an `UnknownKind` fault on its value. A run of words beside the parameters is a `LabelBesideParameter` fault, whose fix writes the label in full, and `labelFaults` finds each run. `Array.groupWith` gathers consecutive items of one type, so words that a parameter separates form two runs.
+Braces whose items are all words hold a label, which `specifierOf` builds through `constructSpecifier`. Braces with a parameter among their items hold `Parameters`, which `parametersOf` builds, and `parameterToken` builds each parameter.
+
+A label may not stand beside parameters, but an author may write one there. `strayLabels` keeps each run of words beside the parameters as one label on the token, so the pass that expands short forms can fault it where it stands. `Array.groupWith` gathers consecutive items of one type, so words that a parameter separates form two runs.
 
 =>
 
@@ -1517,44 +1511,12 @@ const specifierOf = (
   items: ReadonlyArray<BraceItem>,
   lineText: string,
   linePosition: Position,
-  rules: BraceRules,
 ): Option.Option<Braces> => {
   const { open, close } = braceTokens(openAt, closeAt, linePosition.start.line)
-  return Array.every(items, isWord)
-    ? Option.map(
-        constructSpecifier([open], [close], lineText, linePosition).token,
-        kindChecked(rules),
-      )
-    : Option.some(parametersOf(open, close, items, lineText, linePosition, rules))
+  return items.every(isWord)
+    ? constructSpecifier([open], [close], lineText, linePosition).token
+    : Option.some(parametersOf(open, close, items, lineText, linePosition))
 }
-
-const unknownTo = (rules: BraceRules, kind: string): Option.Option<ReadonlyArray<string>> =>
-  Option.filter(rules.kinds, (kinds) => !isKindIn(kinds)(kind))
-
-const kindChecked =
-  (rules: BraceRules) =>
-  (specifier: SpecifierToken): SpecifierToken =>
-    Option.match(
-      Option.filter(
-        unknownTo(rules, specifier.label.value),
-        () => specifier.label.health.status === 'ok',
-      ),
-      {
-        onNone: () => specifier,
-        onSome: (kinds) =>
-          SpecifierTokenSchema.make({
-            ...specifier,
-            health: { status: 'error', diagnostics: [] },
-            label: SpecifierLabelTokenSchema.make({
-              ...specifier.label,
-              health: faulty(
-                UnknownKind({ kind: specifier.label.value, kinds, on: rules.on }),
-                specifier.label.position,
-              ),
-            }),
-          }),
-      },
-    )
 
 const parametersOf = (
   open: SpecifierOpenToken,
@@ -1562,33 +1524,24 @@ const parametersOf = (
   items: ReadonlyArray<BraceItem>,
   lineText: string,
   linePosition: Position,
-  rules: BraceRules,
 ): ParametersToken => {
   const lineStart = linePosition.start.offset
   const at = (piece: Span): Position =>
     span(linePosition.start.line, lineStart + piece.start, lineStart + piece.end)
-  const written = Array.getSomes(Array.map(items, parameterOf))
-  const parameters = Array.map(written, (parameter, index) =>
-    parameterToken(parameter, Array.take(written, index), lineText, at, rules),
-  )
-  const labels = labelFaults(items, at)
   const position = span(
     linePosition.start.line,
     open.position.start.offset,
     close.position.end.offset,
   )
-  return ParametersTokenSchema.make({
+  return nodeOf(ParametersTokenSchema, {
     position,
     source: lineText.slice(position.start.offset - lineStart, position.end.offset - lineStart),
-    health: {
-      status: aggregateStatus([
-        ...parameters.map((parameter) => parameter.health.status),
-        ...labels.map((label) => label.status),
-      ]),
-      diagnostics: Array.flatMap(labels, (label) => label.diagnostics),
-    },
+    health: okHealth,
     open,
-    parameters,
+    parameters: Array.getSomes(items.map(parameterOf)).map((parameter) =>
+      parameterToken(parameter, lineText, at),
+    ),
+    labels: strayLabels(items, at),
     close,
   })
 }
@@ -1600,49 +1553,21 @@ const parameterOf = (item: BraceItem): Option.Option<WrittenParameter> =>
 
 const parameterToken = (
   parameter: WrittenParameter,
-  earlier: ReadonlyArray<WrittenParameter>,
   lineText: string,
   at: (piece: Span) => Position,
-  rules: BraceRules,
-): ParameterToken => {
-  const key = parameter.key.value
-  const strange = Array.head(
-    Array.getSomes(
-      Array.map(parameter.values, (value) =>
-        Option.map(unknownTo(rules, value.value), (kinds) => ({ value, kinds })),
-      ),
-    ),
-  )
-  const health = Match.value({
-    repeated: Array.some(earlier, (before) => before.key.value === key),
-    known: Array.contains(rules.keys, key),
-    kind: key === 'kind',
-  }).pipe(
-    Match.when({ repeated: true }, () => faulty(RepeatedKey({ key }), at(parameter.key))),
-    Match.when({ known: false }, () =>
-      faulty(UnknownKey({ key, keys: rules.keys, on: rules.on }), at(parameter.key)),
-    ),
-    Match.when({ kind: true }, () =>
-      Option.match(strange, {
-        onNone: () => okHealth,
-        onSome: ({ value, kinds }) =>
-          faulty(UnknownKind({ kind: value.value, kinds, on: rules.on }), at(value)),
-      }),
-    ),
-    Match.orElse(() => okHealth),
-  )
-  return ParameterTokenSchema.make({
+): ParameterToken =>
+  nodeOf(ParameterTokenSchema, {
     position: at(parameter.whole),
     source: parameter.whole.value,
-    health,
-    key: ParameterKeyTokenSchema.make({
+    health: okHealth,
+    key: nodeOf(ParameterKeyTokenSchema, {
       position: at(parameter.key),
-      source: key,
+      source: parameter.key.value,
       health: okHealth,
-      value: key,
+      value: parameter.key.value,
     }),
-    values: Array.map(parameter.values, (value) =>
-      ParameterValueTokenSchema.make({
+    values: parameter.values.map((value) =>
+      nodeOf(ParameterValueTokenSchema, {
         position: at(value),
         source: lineText.slice(value.start, value.end),
         health: okHealth,
@@ -1650,45 +1575,207 @@ const parameterToken = (
       }),
     ),
   })
-}
 
-const labelFaults = (
+const strayLabels = (
   items: ReadonlyArray<BraceItem>,
   at: (piece: Span) => Position,
-): ReadonlyArray<Health> =>
+): ReadonlyArray<SpecifierLabelToken> =>
   Array.match(items, {
-    onEmpty: (): ReadonlyArray<Health> => [],
+    onEmpty: (): ReadonlyArray<SpecifierLabelToken> => [],
     onNonEmpty: (all) =>
-      pipe(
-        Array.groupWith(all, (one, other) => one.type === other.type),
-        Array.map((run) => Array.getSomes(Array.map(run, wordOf))),
-        Array.flatMap((run) =>
+      Array.groupWith(all, (one, other) => one.type === other.type)
+        .map((run) => Array.getSomes(run.map(wordOf)))
+        .flatMap((run) =>
           Array.match(run, {
-            onEmpty: (): ReadonlyArray<Health> => [],
+            onEmpty: (): ReadonlyArray<SpecifierLabelToken> => [],
             onNonEmpty: (words) => [
-              faulty(
-                LabelBesideParameter({
-                  label: Array.join(
-                    words.map((word) => word.value),
-                    ' ',
-                  ),
-                }),
-                {
-                  start: at(Array.headNonEmpty(words)).start,
-                  end: at(Array.lastNonEmpty(words)).end,
-                },
-              ),
+              buildSpecifierLabel(words.map((word) => word.value).join(' '), {
+                start: at(Array.headNonEmpty(words)).start,
+                end: at(Array.lastNonEmpty(words)).end,
+              }),
             ],
           }),
         ),
-      ),
   })
+
+## Braces an author is still writing
+
+An author writes braces one letter at a time, and the editor offers what may stand at the cursor: a label, a key, or a value. The tokens cannot say which. Braces that are half written read as something else, so `{kind=` is a malformed label, and a brace that no closing brace follows forms no token at all after an anchor. So the function `slotAt` reads the text itself, from the brace to the cursor, with the readers of items that `bracesAt` uses. The offer and the tokeniser then agree on what a word, a key, and a value are.
+
+A `BraceSlot` is the place a choice fills. It names the `brace` that opens the braces, the `start` and `end` of the text the choice replaces, and whether a brace closes them. It also carries the `kind` the braces name under their `kind` key, when they name one. A bearer's kind decides which keys it takes, and half-written braces give their bearer no token to read the kind from. Its `wants` field says what stands there, and it holds one of three.
+
+- **A label.** The braces hold words and no parameter, so a label may stand there, or the first key. The slot covers everything between the braces, or runs to the cursor when no brace closes them.
+- **A key.** A parameter stands elsewhere in the braces, so only a key may follow. The slot covers the word under the cursor, and `written` lists the keys the braces hold already, since a key written twice is a fault.
+- **A value.** A key and its equals sign stand before the cursor. The slot covers the value under the cursor, and names its `key`. In a list it covers the one item under the cursor. When a quote opens the value, the slot starts after the quote and is `quoted`, so a choice is written between the quotes as it is.
+
+The function `slotAt` cuts the cursor's line out of the text, and `braceBefore` finds the nearest opening brace before the cursor that no closing brace follows. From that brace, `slotIn` reads the line. First `itemsBefore` reads each item that a space ends before the cursor, so what remains is the piece the author is writing. When that piece opens with a key, `valueSlot` reads the slot of its value, and `wordSlot` reads every other piece as a label or a key. Four small readers find the places a slot names: `closeAfter` the brace that closes the braces, `itemStart` the start of an item in a list, and `runEnd` and `quoteEnd` the end of the text under the cursor. The items around the cursor are the ones before it and the ones `itemsAfter` reads from where the slot ends, up to the closing brace. The function `keysIn` lists the keys those items write, and `kindIn` reads the kind they name. A search gives its index as a number, and `whereFound` turns that number into an `Option`.
+
+=>
+
+export type Wanted =
+  | { readonly type: 'label' }
+  | { readonly type: 'key'; readonly written: ReadonlyArray<string> }
+  | { readonly type: 'value'; readonly key: string; readonly quoted: boolean }
+
+export type BraceSlot = {
+  readonly brace: number
+  readonly start: number
+  readonly end: number
+  readonly closed: boolean
+  readonly kind: Option.Option<string>
+  readonly wants: Wanted
+}
+
+const whereFound = (index: number): Option.Option<number> =>
+  index < 0 ? Option.none() : Option.some(index)
+
+const braceBefore = (line: string, cursor: number): Option.Option<number> =>
+  Option.filter(
+    whereFound(line.slice(0, cursor).lastIndexOf('{')),
+    (brace) => !line.slice(brace, cursor).includes('}'),
+  )
+
+const closeAfter = (line: string, cursor: number): Option.Option<number> =>
+  Option.filter(
+    whereFound(line.indexOf('}', cursor)),
+    (close) => !line.slice(cursor, close).includes('{'),
+  )
+
+type Before = { readonly items: ReadonlyArray<BraceItem>; readonly at: number }
+
+const itemsBefore = (
+  line: string,
+  at: number,
+  cursor: number,
+  found: ReadonlyArray<BraceItem>,
+): Before => {
+  const next = Math.min(skipSpaces(line, at), cursor)
+  return pipe(
+    Option.orElse(parameterAt(line, next), () => wordAt(line, next)),
+    Option.filter((item) => endOf(item) < cursor && line[endOf(item)] === ' '),
+    Option.match({
+      onNone: (): Before => ({ items: found, at: next }),
+      onSome: (item) => itemsBefore(line, endOf(item), cursor, [...found, item]),
+    }),
+  )
+}
+
+const runEnd = (pattern: RegExp, line: string, cursor: number): number =>
+  Option.match(matchAt(pattern, line, cursor), {
+    onNone: () => cursor,
+    onSome: (match) => cursor + match[0].length,
+  })
+
+const quoteEnd = (line: string, cursor: number): number =>
+  Option.getOrElse(whereFound(line.indexOf('"', cursor)), () => cursor)
+
+const itemStart = (line: string, from: number, cursor: number): number => {
+  const typed = line.slice(from, cursor)
+  const item = typed.startsWith('[')
+    ? from + Math.max(typed.lastIndexOf(','), typed.lastIndexOf('[')) + 1
+    : from
+  return Math.min(skipSpaces(line, item), cursor)
+}
+
+type Within = {
+  readonly line: string
+  readonly brace: number
+  readonly cursor: number
+  readonly before: Before
+  readonly close: Option.Option<number>
+}
+
+const itemsAfter = (line: string, end: number): ReadonlyArray<BraceItem> =>
+  Option.match(itemsFrom(line, end, []), {
+    onNone: (): ReadonlyArray<BraceItem> => [],
+    onSome: ({ items }) => items,
+  })
+
+const keysIn = (items: ReadonlyArray<BraceItem>): ReadonlyArray<string> =>
+  Array.getSomes(items.map(parameterOf)).map((parameter) => parameter.key.value)
+
+const kindIn = (items: ReadonlyArray<BraceItem>): Option.Option<string> =>
+  pipe(
+    Array.findFirst(Array.getSomes(items.map(parameterOf)), ({ key }) => key.value === 'kind'),
+    Option.flatMap((parameter) => Array.head(parameter.values)),
+    Option.map((value) => value.value),
+  )
+
+const valueSlot = (
+  { line, brace, cursor, before, close }: Within,
+  key: string,
+  from: number,
+): BraceSlot => {
+  const item = itemStart(line, from, cursor)
+  const quoted = item < cursor && line[item] === '"'
+  const end = quoted ? quoteEnd(line, cursor) : runEnd(/^[A-Za-z0-9_.-]*/, line, cursor)
+  return {
+    brace,
+    start: quoted ? item + 1 : item,
+    end,
+    closed: Option.isSome(close),
+    kind: kindIn([...before.items, ...itemsAfter(line, end)]),
+    wants: { type: 'value', key, quoted },
+  }
+}
+
+const wordSlot = ({ line, brace, cursor, before, close }: Within): BraceSlot => {
+  const end = runEnd(/^[A-Za-z0-9_-]*/, line, cursor)
+  const around = [...before.items, ...itemsAfter(line, end)]
+  const written = keysIn(around)
+  const closed = Option.isSome(close)
+  return written.length === 0
+    ? {
+        brace,
+        start: brace + 1,
+        end: Option.getOrElse(close, () => cursor),
+        closed,
+        kind: Option.none(),
+        wants: { type: 'label' },
+      }
+    : {
+        brace,
+        start: before.at,
+        end,
+        closed,
+        kind: kindIn(around),
+        wants: { type: 'key', written },
+      }
+}
+
+const slotIn = (line: string, brace: number, cursor: number): BraceSlot => {
+  const before = itemsBefore(line, brace + 1, cursor, [])
+  const within: Within = { line, brace, cursor, before, close: closeAfter(line, cursor) }
+  return pipe(
+    keyAt(line, before.at),
+    Option.filter(({ from }) => from <= cursor),
+    Option.match({
+      onNone: () => wordSlot(within),
+      onSome: ({ key, from }) => valueSlot(within, key.value, from),
+    }),
+  )
+}
+
+export const slotAt = (text: string, offset: number): Option.Option<BraceSlot> => {
+  const lineStart = text.slice(0, offset).lastIndexOf('\n') + 1
+  const lineEnd = Option.getOrElse(whereFound(text.indexOf('\n', offset)), () => text.length)
+  const line = text.slice(lineStart, lineEnd)
+  return Option.map(braceBefore(line, offset - lineStart), (brace) => {
+    const slot = slotIn(line, brace, offset - lineStart)
+    return {
+      ...slot,
+      brace: lineStart + slot.brace,
+      start: lineStart + slot.start,
+      end: lineStart + slot.end,
+    }
+  })
+}
 
 ## A box line
 
 A line that the classifier marked as a box line holds no prose, so `tokeniseBoxLine` settles its `Box` token in place of the anchors and warps that a prose line holds. `settledBox` settles the token by its side. A line that closes a box holds nothing past its colons, so its token is whole as it stands.
 
-A line that opens a box may hold a name and braces after its colons. The braces come last, so `trailingBracesAt` finds a pair of braces that ends the line, and `bracesAt` reads what they hold by the rules of a box. Braces anywhere else on the line belong to the name, so `::: Why {x} matters` names a box `Why {x} matters`. The name is the text between the colons and the braces, and `boxNameAt` trims it. A line that holds only colons and braces opens a box with no name, and a line of colons alone opens a note with no name.
+A line that opens a box may hold a name and braces after its colons. The braces come last, so `trailingBracesAt` finds a pair of braces that ends the line, and `bracesAt` reads what they hold. Braces anywhere else on the line belong to the name, so `::: Why {x} matters` names a box `Why {x} matters`. The name is the text between the colons and the braces, and `boxNameAt` trims it. A line that holds only colons and braces opens a box with no name, and a line of colons alone opens a note with no name.
 
 =>
 
@@ -1706,13 +1793,17 @@ const tokeniseBoxLine = <Line extends PreambleWeft | ProseWeft>(
   }
 }
 
-const settledBox = (text: string, linePosition: Position, box: BoxToken): BoxToken =>
-  Match.value(box.side).pipe(
-    Match.when('open', () => openedBox(text, linePosition, box)),
-    Match.when('close', () => BoxTokenSchema.make({ ...box, health: okHealth })),
-    Match.when('stray', () => strayBox(box)),
-    Match.exhaustive,
-  )
+const settledBox = Match.fn(
+  (_text: string, _linePosition: Position, box: BoxToken) => box.side,
+).pipe(
+  Match.withReturnType<BoxToken>(),
+  Match.when('open', (_side, text, linePosition, box) => openedBox(text, linePosition, box)),
+  Match.when('close', (_side, _text, _linePosition, box) =>
+    nodeOf(BoxTokenSchema, { ...box, health: okHealth }),
+  ),
+  Match.when('stray', (_side, _text, _linePosition, box) => strayBox(box)),
+  Match.exhaustive,
+)
 
 const trailingBraces = /\{[^{}]*\}[ \t]*$/
 
@@ -1727,7 +1818,7 @@ const boxNameAt = (raw: string, rawStart: number, line: number): Option.Option<B
   return value === ''
     ? Option.none()
     : Option.some(
-        BoxNameTokenSchema.make({
+        nodeOf(BoxNameTokenSchema, {
           position: span(line, start, end),
           source: value,
           health: okHealth,
@@ -1742,7 +1833,7 @@ const openedBox = (text: string, linePosition: Position, box: BoxToken): BoxToke
   const content = lineText.replace(/\r?\n$/, '')
   const from = box.fence.position.end.offset - lineStart
   const braces = Option.flatMap(trailingBracesAt(content, from), (openAt) =>
-    bracesAt(lineStart + openAt, lineText, linePosition, boxBraces),
+    bracesAt(lineStart + openAt, lineText, linePosition),
   )
   const specifier = Option.map(braces, (held) => held.specifier)
   const nameEnd = Option.match(specifier, {
@@ -1750,7 +1841,7 @@ const openedBox = (text: string, linePosition: Position, box: BoxToken): BoxToke
     onSome: (held) => held.position.start.offset - lineStart,
   })
   const name = boxNameAt(content.slice(from, nameEnd), lineStart + from, linePosition.start.line)
-  return BoxTokenSchema.make({
+  return nodeOf(BoxTokenSchema, {
     ...box,
     health: {
       status: aggregateStatus([
@@ -1775,10 +1866,10 @@ const strayBox = (box: BoxToken): BoxToken => {
     box.fence.source.length > 3 ? ColonRun({ colons: box.fence.source }) : NestedBox(),
     box.fence.position,
   )
-  return BoxTokenSchema.make({
+  return nodeOf(BoxTokenSchema, {
     ...box,
     health: { status: health.status, diagnostics: [] },
-    fence: BoxFenceTokenSchema.make({ ...box.fence, health }),
+    fence: nodeOf(BoxFenceTokenSchema, { ...box.fence, health }),
   })
 }
 
@@ -1819,7 +1910,7 @@ const scanAnchorOpens = (
   const line = linePosition.start.line
   const lineStart = linePosition.start.offset
   return indicesOf(lineText, open).map((i) =>
-    AnchorOpenTokenSchema.make({
+    nodeOf(AnchorOpenTokenSchema, {
       position: span(line, lineStart + i, lineStart + i + open.length),
       source: open,
       health: okHealth,
@@ -1839,13 +1930,13 @@ const anchorClose = (
   const lineEnd = contentEnd(lineText, lineStart)
   const rel = lineText.indexOf(close, open.position.end.offset - lineStart)
   return rel < 0
-    ? AnchorCloseTokenSchema.make({
+    ? nodeOf(AnchorCloseTokenSchema, {
         position: span(line, lineEnd, lineEnd),
         source: '',
         health: missingClosing(line, open.position.start.offset, lineEnd, close),
         value: close,
       })
-    : AnchorCloseTokenSchema.make({
+    : nodeOf(AnchorCloseTokenSchema, {
         position: span(line, lineStart + rel, lineStart + rel + close.length),
         source: close,
         health: okHealth,
@@ -1905,7 +1996,7 @@ const headingTitle = (
   if (start >= end) return Option.none()
 
   return Option.some(
-    HeadingTitleTokenSchema.make({
+    nodeOf(HeadingTitleTokenSchema, {
       position: span(line, start, end),
       source: text.slice(start, end),
       health: okHealth,
@@ -1915,29 +2006,68 @@ const headingTitle = (
 
 ## Scanning a heading
 
-`scanHeading` builds a heading's subnodes — the language specifier, the sink, and the title — from one line, recording the spans they consume so the title knows where to stop.
+`scanHeading` builds a heading's subnodes, the specifier, the sink, and the title, from one line. It records the spans they consume, so the title knows where to stop.
+
+A heading's specifier opens at the first brace on its line. `headingSpecifier` reads it through `bracesAt`, so a heading holds a label or parameters, as an anchor and a box do. Every brace outside the span that `bracesAt` reads stays an unexpected token, which `strayBraces` finds, so `## Greeting {Bash} {Tangle}` faults its second pair of braces. A brace that no closing brace follows reads as a label through `constructSpecifier`, whose missing close reports `expected closing` once.
+
+A heading's sink is a file's path in square brackets, as `## Saying hello [hello.ts]` writes it. A list in the braces stands in square brackets too, as `{kind=Task tags=[walls, paint]}` holds one, and those brackets belong to the list, not to a sink. So the sink reads only the brackets that stand outside the braces, which `outsideBraces` keeps.
 
 =>
 
 type HeadingTokens = {
-  readonly specifier: Option.Option<SpecifierToken>
+  readonly specifier: Option.Option<Braces>
   readonly sink: Option.Option<SinkToken>
   readonly title: Option.Option<HeadingTitleToken>
   readonly unexpected: ReadonlyArray<UnexpectedToken>
 }
 
+const strayBraces = (
+  braces: ReadonlyArray<Positioned>,
+  from: number,
+  to: number,
+): ReadonlyArray<UnexpectedToken> =>
+  braces
+    .filter((brace) => brace.position.start.offset < from || brace.position.start.offset >= to)
+    .map(toUnexpected)
+
+const headingSpecifier = (lineText: string, position: Position): Construction<Braces> => {
+  const opens = scanSpecifierOpen(lineText, position)
+  const closes = scanSpecifierClose(lineText, position)
+  return pipe(
+    Array.head(opens),
+    Option.flatMap((open) =>
+      Option.map(
+        bracesAt(open.position.start.offset, lineText, position),
+        ({ specifier, end }): Construction<Braces> => ({
+          token: Option.some(specifier),
+          unexpected: strayBraces([...opens, ...closes], open.position.start.offset, end),
+        }),
+      ),
+    ),
+    Option.getOrElse((): Construction<Braces> =>
+      constructSpecifier(opens, closes, lineText, position),
+    ),
+  )
+}
+
+const outsideBraces =
+  (braces: Option.Option<Braces>) =>
+  (bracket: { readonly position: Position }): boolean =>
+    !Option.exists(
+      braces,
+      (held) =>
+        bracket.position.start.offset >= held.position.start.offset &&
+        bracket.position.start.offset < held.position.end.offset,
+    )
+
 const scanHeading = (text: string, position: Position, headingStartEnd: number): HeadingTokens => {
   const lineText = text.slice(position.start.offset, position.end.offset)
 
-  const specResult = constructSpecifier(
-    scanSpecifierOpen(lineText, position),
-    scanSpecifierClose(lineText, position),
-    lineText,
-    position,
-  )
+  const specResult = headingSpecifier(lineText, position)
+  const outside = outsideBraces(specResult.token)
   const sinkResult = constructSink(
-    scanSinkOpen(lineText, position),
-    scanSinkClose(lineText, position),
+    scanSinkOpen(lineText, position).filter(outside),
+    scanSinkClose(lineText, position).filter(outside),
     lineText,
     position,
   )
@@ -1987,7 +2117,7 @@ const tokeniseHeading = (text: string, weft: HeadingWeft): LoomWeft => {
     ...unexpected.map(() => 'error' as const),
   ])
 
-  return HeadingWeftSchema.make({
+  return nodeOf(HeadingWeftSchema, {
     position: weft.position,
     source: lineSlice(text, weft.position),
     health: strayHealth(text, status, unexpected),
@@ -2001,23 +2131,30 @@ const tokeniseHeading = (text: string, weft: HeadingWeft): LoomWeft => {
 
 ## What this module draws on
 
-Effect supplies `Stream` and `Match` for the per-weft pass, `Schema` for decoding, and the rest. The token schemas and `getProbe` come from `LoomTokens`, with the keys and kinds that the braces of an anchor and of a box are checked against, the weft schemas and `nextBox` from `Weft`, and the health and `UnexpectedToken` types from the foundation. `LoomFault` gives `faulty` and the fault constructors each diagnostic here is built from.
+Effect supplies `Array.mapAccum` for the fold over the wefts, `Match` for the smaller choices inside a weft, `Schema` for decoding, and the rest. `byType`, from the node foundation, sends each weft to the tokeniser of its kind. The token schemas and `getProbe` come from `LoomTokens`, with the keys and kinds that the braces of an anchor and of a box are checked against, the weft schemas and `nextBox` from `Weft`, and the health and `UnexpectedToken` types from the foundation, with `nodeOf`, which constructs every token, and the `NodeSchema` it constructs one of. `LoomFault` gives `faulty` and the fault constructors each diagnostic here is built from.
 
 =>
 
-import { Array, Context, Effect, Layer, Match, Option, Result, Schema, Stream, pipe } from 'effect'
+import { Array, Context, Effect, Layer, Match, Option, Result, Schema, pipe } from 'effect'
 import {
+  nodeOf,
+  type NodeSchema,
   okHealth,
   type Health,
   type Position,
   type UnexpectedToken,
   UnexpectedTokenSchema,
+  byType,
 } from '@athrio/loom-ast/LoomNode'
 import {
   CodeTokenSchema,
   FrontmatterBookTokenSchema,
   FrontmatterChapterTokenSchema,
   FrontmatterDiscussionTokenSchema,
+  frontmatterFields,
+  frontmatterKeys,
+  type FrontmatterKindToken,
+  FrontmatterKindTokenSchema,
   FrontmatterKeyTokenSchema,
   FrontmatterTropeTokenSchema,
   FrontmatterEntryTokenSchema,
@@ -2039,12 +2176,9 @@ import {
   ParameterTokenSchema,
   ParameterValueTokenSchema,
   ParametersTokenSchema,
-  anchorKeys,
-  anchorKinds,
   BoxFenceTokenSchema,
   BoxNameTokenSchema,
   BoxTokenSchema,
-  boxKeys,
   type BoxNameToken,
   type BoxToken,
   AnchorCloseTokenSchema,
@@ -2089,19 +2223,14 @@ import {
   type WarpToken,
 } from '@athrio/loom-ast/LoomTokens'
 import {
-  type BracesOn,
   ColonRun,
   EmptyLabel,
   faulty,
-  LabelBesideParameter,
   NestedBox,
   MalformedLabel,
   MissingWarpValue,
-  RepeatedKey,
   StrayFragment,
   UnclosedDelimiter,
-  UnknownKey,
-  UnknownKind,
   type EmptyConstruct,
   type MalformedConstruct,
 } from '#ast/LoomFault'
@@ -2155,6 +2284,8 @@ import {
 ::[Building an anchor]
 
 ::[Braces after an anchor]
+
+::[Braces an author is still writing]
 
 ::[A box line]
 

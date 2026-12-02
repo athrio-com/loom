@@ -55,9 +55,8 @@ const loomDiagnostics = (frame: FrameQueryApi): LanguageServicePlugin => ({
         frame,
         loom,
       )
-      return pipe(
-        [...frame.diagnostics(loom), ...missing],
-        Array.map((diagnostic) => toLspDiagnostic(at, diagnostic)),
+      return [...frame.diagnostics(loom), ...missing].map((diagnostic) =>
+        toLspDiagnostic(at, diagnostic),
       )
     },
   }),
@@ -88,7 +87,7 @@ const outermostWithin =
   (symbol: DocumentSymbol): ReadonlyArray<string> =>
     inside(symbol.selectionRange, range)
       ? [symbol.name]
-      : Array.flatMap(symbol.children ?? [], outermostWithin(range))
+      : (symbol.children ?? []).flatMap(outermostWithin(range))
 
 const missingSymbols = async (
   symbolsAt: (uri: URI) => Promise<ReadonlyArray<DocumentSymbol> | undefined>,
@@ -98,24 +97,20 @@ const missingSymbols = async (
   const contracts = frame.contracts(loom)
   const symbols = new Map(
     await Promise.all(
-      Array.map(
-        Array.dedupe(Array.map(contracts, (contract) => contract.target.path)),
+      Array.dedupe(contracts.map((contract) => contract.target.path)).map(
         async (path) => [path, (await symbolsAt(frame.uriOf(path))) ?? []] as const,
       ),
     ),
   )
-  return Array.flatMap(contracts, (contract) => {
+  return contracts.flatMap((contract) => {
     const declared = new Set(
-      Array.flatMap(
-        Option.getOrElse(Option.fromNullishOr(symbols.get(contract.target.path)), () => []),
+      Option.getOrElse(Option.fromNullishOr(symbols.get(contract.target.path)), () => []).flatMap(
         outermostWithin(contract.target.range),
       ),
     )
-    return pipe(
-      contract.expected,
-      Array.filter((expected) => !declared.has(expected.name)),
-      Array.map((expected) => expected.diagnostic),
-    )
+    return contract.expected
+      .filter((expected) => !declared.has(expected.name))
+      .map((expected) => expected.diagnostic)
   })
 }
 
@@ -123,16 +118,16 @@ const missingSymbols = async (
 
 A Loom diagnostic may carry fixes, and `loomFixes` offers them as the editor's quick fixes. The editor asks for code actions over a range of a file, and Volar passes the request on to the root, the same whole-file mirror the diagnostics answer for. `loomFixes` reads that loom's diagnostics from `FrameQuery` again and keeps each one whose span `meets` the range.
 
-`fixActions` turns each fix of a kept diagnostic into a `CodeAction` of the `quickfix` kind. The action names the diagnostic it repairs, and its edit writes the fix's text over the diagnostic's span in the loom, or over the span the fix's `at` names. So an unresolved anchor's fix declares its section further down the loom. So the editor lists one action for each path an ambiguous anchor offers, and choosing one writes that path where the anchor's name stood. A fix that names a `file` writes a new loom instead, and `newLoom` gives its edit: it creates the file, refusing one that already exists, and writes the fix's text into it. So a box that points to a chapter nobody has written offers an action that writes the chapter.
+`fixActions` turns each fix of a kept diagnostic into a `CodeAction` of the `quickfix` kind. The action names the diagnostic it repairs, and its edit writes the fix's text over the diagnostic's span in the loom, or over the span the fix's `at` names. So an unresolved anchor's fix declares its section further down the loom. So the editor lists one action for each path an ambiguous anchor offers, and choosing one writes that path where the anchor's name stood. A fix that names a `file` writes a new loom instead, and `newLoom` gives its edit: it creates the file, refusing one that already exists, and writes the fix's text into it. So a box that points to a chapter nobody has written offers an action that writes the chapter. `writtenFile` gives the edit that writes a file whole, and says whether the file may replace one that exists.
 
 =>
 
 const meets = (diagnostic: Diagnostic, start: number, end: number): boolean =>
   diagnostic.position.start.offset <= end && start <= diagnostic.position.end.offset
 
-const newLoom = (uri: string, text: string): WorkspaceEdit => ({
+const writtenFile = (uri: string, text: string, replaces: boolean): WorkspaceEdit => ({
   documentChanges: [
-    { kind: 'create', uri, options: { overwrite: false, ignoreIfExists: false } },
+    { kind: 'create', uri, options: { overwrite: replaces, ignoreIfExists: false } },
     {
       textDocument: { uri, version: null },
       edits: [
@@ -145,6 +140,8 @@ const newLoom = (uri: string, text: string): WorkspaceEdit => ({
   ],
 })
 
+const newLoom = (uri: string, text: string): WorkspaceEdit => writtenFile(uri, text, false)
+
 const fixActions =
   (
     uri: string,
@@ -153,7 +150,7 @@ const fixActions =
   ) =>
   (diagnostic: Diagnostic): ReadonlyArray<CodeAction> => {
     const repaired = toLspDiagnostic(at, diagnostic)
-    return Array.map(diagnostic.fixes ?? [], (fix): CodeAction => ({
+    return (diagnostic.fixes ?? []).map((fix): CodeAction => ({
       title: fix.title,
       kind: 'quickfix',
       diagnostics: [repaired],
@@ -186,17 +183,16 @@ const loomFixes = (frame: FrameQueryApi): LanguageServicePlugin => ({
       const loom = frame.locationOf(decoded[0])
       const start = document.offsetAt(range.start)
       const end = document.offsetAt(range.end)
-      return pipe(
-        frame.diagnostics(loom),
-        Array.filter((diagnostic) => meets(diagnostic, start, end)),
-        Array.flatMap(
+      return frame
+        .diagnostics(loom)
+        .filter((diagnostic) => meets(diagnostic, start, end))
+        .flatMap(
           fixActions(
             frame.uriOf(loom).toString(),
             (file) => frame.uriOf(file).toString(),
             (offset) => document.positionAt(offset),
           ),
-        ),
-      )
+        )
     },
   }),
 })
@@ -250,13 +246,12 @@ const loomReferences = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideReferences: (document, position) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return pipe(
-        frame.references(frame.locationOf(decoded[0]), document.offsetAt(position)),
-        Array.map((location) => ({
+      return frame
+        .references(frame.locationOf(decoded[0]), document.offsetAt(position))
+        .map((location) => ({
           uri: frame.uriOf(location.path).toString(),
           range: location.range,
-        })),
-      )
+        }))
     },
   }),
 })
@@ -302,7 +297,7 @@ const loomRename = (frame: FrameQueryApi): LanguageServicePlugin => ({
 
 ## A concept's card
 
-A link in prose may name a concept, and a reader resting on the link wants the concept's meaning without leaving the sentence. `loomHover` shows it. It answers for the root alone, like the navigation, and asks `FrameQuery` for the card of the concept under the cursor. The card becomes Volar's `Hover`, its Markdown drawn over the whole link or heading the cursor rests on.
+A link in prose may name a concept, and a reader resting on the link wants the concept's meaning without leaving the sentence. `loomHover` shows it. It answers for the root alone, like the navigation, and asks `FrameQuery` for the card under the cursor. The card becomes Volar's `Hover`, its Markdown drawn over the whole link or heading the cursor rests on. A key in braces has a card too, which says what the key takes and who gave it to the heading, the anchor, or the box that bears the braces.
 
 =>
 
@@ -321,6 +316,129 @@ const loomHover = (frame: FrameQueryApi): LanguageServicePlugin => ({
   }),
 })
 
+## A word two concepts claim
+
+A plain word that one concept claims reads as a link to the concept, and the card and the definition above answer for it too. A word that two concepts claim is recognised as neither, as the chapter "The scope of a concept" describes. `loomLinks` offers the author a link to each concept instead, among the editor's quick fixes, and the author picks the one the sentence means. It answers for the root alone, like `loomFixes`, and asks `FrameQuery` for the links offered over the range the editor names. Each becomes a `CodeAction` of the `quickfix` kind, and `workspaceEditOf` gathers its edits by file into the edit the action applies.
+
+=>
+
+const workspaceEditOf = (frame: FrameQueryApi, fix: FrameFix): WorkspaceEdit => ({
+  changes: groupEdits(frame, fix.edits, ''),
+})
+
+const loomLinks = (frame: FrameQueryApi): LanguageServicePlugin => ({
+  name: 'loom-links',
+  capabilities: { codeActionProvider: { codeActionKinds: ['quickfix'] } },
+  create: (context) => ({
+    provideCodeActions: (document, range) => {
+      const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
+      if (!decoded || decoded[1] !== 'root') return undefined
+      return frame
+        .links(
+          frame.locationOf(decoded[0]),
+          document.offsetAt(range.start),
+          document.offsetAt(range.end),
+        )
+        .map((fix): CodeAction => ({
+          title: fix.title,
+          kind: 'quickfix',
+          edit: workspaceEditOf(frame, fix),
+        }))
+    },
+  }),
+})
+
+## Approving a reference
+
+A reference into another loom may be approved, as the chapter "Fingerprints on relations" describes. A drifted reference is approved again once the author has read what changed, and a reference nobody approved is tracked from then on. `loomApprovals` offers both among the editor's quick fixes, for the references within the range the editor names. It answers for the root alone, like `loomFixes`.
+
+An approval changes no loom. It changes what the workspace keeps of its relations, and a workspace on a disk keeps them in a file. So the action's edit writes that file whole, with the text `FrameQuery` gives, through `writtenFile`. The author sees the edit and can undo it, like any other. A workspace that keeps its relations in no file offers no approval.
+
+=>
+
+const loomApprovals = (frame: FrameQueryApi): LanguageServicePlugin => ({
+  name: 'loom-approvals',
+  capabilities: { codeActionProvider: { codeActionKinds: ['quickfix'] } },
+  create: (context) => ({
+    provideCodeActions: (document, range) => {
+      const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
+      if (!decoded || decoded[1] !== 'root') return undefined
+      return frame
+        .approvals(
+          frame.locationOf(decoded[0]),
+          document.offsetAt(range.start),
+          document.offsetAt(range.end),
+        )
+        .map((approval): CodeAction => ({
+          title: approval.title,
+          kind: 'quickfix',
+          edit: writtenFile(frame.uriOf(approval.file).toString(), approval.text, true),
+        }))
+    },
+  }),
+})
+
+## Moving a concept up
+
+A concept that serves more than its scope moves up, and a quick fix on its heading moves it. Which scope it moves to is the author's choice, and the protocol gives a quick fix no way to ask. So `loomMoves` offers by default the move to the nearest enclosing scope, as an action of the `refactor.move` kind that applies at once.
+
+An editor may offer a picker of its own, a palette that lists choices and applies the one the author picks. It says so when it starts, by listing the `loom.moveConcept` command among the experimental commands of its capabilities, the convention rust-analyzer set for the commands an editor runs itself. `picksTargets` reads that list, decoded through the `ClientCommands` schema. For an editor that picks, `moveActionsOf` offers one action, which runs the command with every target, each with its title and its edit. The editor's picker then applies the target the author picks, as the Loom VS Code extension does with its quick pick.
+
+=>
+
+const moveCommand = 'loom.moveConcept'
+
+const ClientCommands = Schema.Struct({
+  commands: Schema.Struct({ commands: Schema.Array(Schema.String) }),
+})
+
+const picksTargets = (capabilities: ClientCapabilities | undefined): boolean =>
+  Option.exists(Schema.decodeUnknownOption(ClientCommands)(capabilities?.experimental), (listed) =>
+    listed.commands.commands.includes(moveCommand),
+  )
+
+const moveActionsOf =
+  (frame: FrameQueryApi, picker: boolean) =>
+  (move: FrameMove): ReadonlyArray<CodeAction> =>
+    picker
+      ? [
+          {
+            title: `Move \`${move.concept}\` up…`,
+            kind: 'refactor.move',
+            command: {
+              title: `Move \`${move.concept}\` up`,
+              command: moveCommand,
+              arguments: [
+                move.targets.map((target) => ({
+                  title: target.title,
+                  edit: workspaceEditOf(frame, target),
+                })),
+              ],
+            },
+          },
+        ]
+      : Option.toArray(
+          Option.map(Array.head(move.targets), (target): CodeAction => ({
+            title: target.title,
+            kind: 'refactor.move',
+            edit: workspaceEditOf(frame, target),
+          })),
+        )
+
+const loomMoves = (frame: FrameQueryApi): LanguageServicePlugin => ({
+  name: 'loom-moves',
+  capabilities: { codeActionProvider: { codeActionKinds: ['refactor.move'] } },
+  create: (context) => ({
+    provideCodeActions: (document, range) => {
+      const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
+      if (!decoded || decoded[1] !== 'root') return undefined
+      return frame
+        .moves(frame.locationOf(decoded[0]), document.offsetAt(range.start))
+        .flatMap(moveActionsOf(frame, picksTargets(context.env.clientCapabilities)))
+    },
+  }),
+})
+
 ## Concepts in the symbol search
 
 Every concept is a symbol of its workspace, so the editor's search for a symbol finds a concept by any of its forms. `loomSymbols` answers that search. It asks `FrameQuery` for the concepts whose names hold the query, and gives each as Volar's `WorkspaceSymbol`: the concept's name, the chapter that defines it as its container, and where its heading stands. Its kind is 14, the number the protocol gives a constant, since a concept means the same wherever the book uses it.
@@ -332,7 +450,7 @@ const loomSymbols = (frame: FrameQueryApi): LanguageServicePlugin => ({
   capabilities: { workspaceSymbolProvider: {} },
   create: () => ({
     provideWorkspaceSymbols: (query) =>
-      Array.map(frame.symbols(query), (symbol): WorkspaceSymbol => ({
+      frame.symbols(query).map((symbol): WorkspaceSymbol => ({
         name: symbol.name,
         kind: 14,
         containerName: symbol.container,
@@ -357,7 +475,7 @@ const loomHints = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideInlayHints: (document) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return Array.map(frame.hints(frame.locationOf(decoded[0])), (hint): InlayHint => ({
+      return frame.hints(frame.locationOf(decoded[0])).map((hint): InlayHint => ({
         position: hint.position,
         label: hint.label,
         paddingLeft: true,
@@ -366,29 +484,30 @@ const loomHints = (frame: FrameQueryApi): LanguageServicePlugin => ({
   }),
 })
 
-## Labels as they are typed
+## Braces as they are typed
 
-An anchor takes a label in braces, as `::[Greeting function]{To be settled}` does. The `loomCompletions` plugin offers the labels an anchor takes while the author types between the anchor's braces. The Language Server Protocol lets a provider name the characters that trigger it, so an open brace asks for the offer at once. Each letter typed after the brace then narrows the offer. The provider answers for the root alone, like the diagnostics, and asks `FrameQuery` for the labels at the cursor. Each label becomes a `CompletionItem`, the protocol's type for one offer. The item shows the label and writes its text over the range the label replaces, so a closed pair of braces keeps its close and an open brace gains one. Its kind is 14, the number the protocol gives a keyword, since a label is a word of Loom's own.
+A heading, an anchor, and a box take braces, as `::[Greeting function]{To be settled}` does. Braces hold a label, or parameters, each a key with its value. The `loomCompletions` plugin offers what may stand at the cursor while the author types between the braces: the kinds the bearer takes, its keys, or the words a key takes as its value.
+
+The Language Server Protocol lets a provider name the characters that trigger it. An open brace asks for the offer at once, and so does the equals sign that follows a key. Each letter typed after either then narrows the offer. The provider answers for the root alone, like the diagnostics, and asks `FrameQuery` for the offers at the cursor. Each offer becomes a `CompletionItem`, the protocol's type for one offer. The item shows the offer's label and writes its text over the range it replaces, so a closed pair of braces keeps its close and an open brace gains one. Its kind is 14, the number the protocol gives a keyword, since a kind, a key, and a word a key takes are each a word of Loom's own or of a trope's.
 
 =>
 
 const loomCompletions = (frame: FrameQueryApi): LanguageServicePlugin => ({
   name: 'loom-completions',
-  capabilities: { completionProvider: { triggerCharacters: ['{'] } },
+  capabilities: { completionProvider: { triggerCharacters: ['{', '='] } },
   create: (context) => ({
     provideCompletionItems: (document, position) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
       return {
         isIncomplete: false,
-        items: Array.map(
-          frame.completions(frame.locationOf(decoded[0]), document.offsetAt(position)),
-          (completion): CompletionItem => ({
+        items: frame
+          .completions(frame.locationOf(decoded[0]), document.offsetAt(position))
+          .map((completion): CompletionItem => ({
             label: completion.label,
             kind: 14,
             textEdit: { range: completion.range, newText: completion.text },
-          }),
-        ),
+          })),
       }
     },
   }),
@@ -412,13 +531,15 @@ const loomSemanticTokens = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideDocumentSemanticTokens: (document) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return Array.map(frame.semanticTokens(frame.locationOf(decoded[0])), (span): SemanticToken => [
-        span.range.start.line,
-        span.range.start.character,
-        span.range.end.character - span.range.start.character,
-        semanticLegend.tokenTypes.indexOf(span.type),
-        0,
-      ])
+      return frame
+        .semanticTokens(frame.locationOf(decoded[0]))
+        .map((span): SemanticToken => [
+          span.range.start.line,
+          span.range.start.character,
+          span.range.end.character - span.range.start.character,
+          semanticLegend.tokenTypes.indexOf(span.type),
+          0,
+        ])
     },
   }),
 })
@@ -465,7 +586,7 @@ const loomFolding = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideFoldingRanges: (document) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return Array.map(frame.boxes(frame.locationOf(decoded[0])), (box): FoldingRange => ({
+      return frame.boxes(frame.locationOf(decoded[0])).map((box): FoldingRange => ({
         startLine: box.startLine,
         endLine: box.endLine,
         kind: 'region',
@@ -477,7 +598,7 @@ const loomFolding = (frame: FrameQueryApi): LanguageServicePlugin => ({
 
 ## Composing the services
 
-`LoomLanguage` composes its plugins over the `FrameQuery` the host provides: `loomDiagnostics` for Loom's own health, `loomFixes` for the fixes a diagnostic offers, `loomDefinition` and `loomReferences` for its navigation, `loomHover` for a concept's card, `loomSymbols` for the concepts a symbol search finds, `loomRename` for renaming a section, `loomSemanticTokens` for colouring its tokens, `loomHints` for the titles beside numbered references, `loomFolding` for folding each box under its caption, `loomCompletions` for the labels an anchor takes, and `loomFormatting` for formatting the file. Volar registers them all under the `loom` id.
+`LoomLanguage` composes its plugins over the `FrameQuery` the host provides: `loomDiagnostics` for Loom's own health, `loomFixes` for the fixes a diagnostic offers, `loomDefinition` and `loomReferences` for its navigation, `loomHover` for the card of a concept or of a key, `loomLinks` for the links a word two concepts claim may take, `loomApprovals` for approving a reference, `loomMoves` for moving a concept up, `loomSymbols` for the concepts a symbol search finds, `loomRename` for renaming a section, `loomSemanticTokens` for colouring its tokens, `loomHints` for the titles beside numbered references, `loomFolding` for folding each box under its caption, `loomCompletions` for what braces may hold, and `loomFormatting` for formatting the file. Volar registers them all under the `loom` id.
 
 =>
 
@@ -494,6 +615,9 @@ export const LoomLanguage = defineLanguageService({
         loomDefinition(frame),
         loomReferences(frame),
         loomHover(frame),
+        loomLinks(frame),
+        loomApprovals(frame),
+        loomMoves(frame),
         loomSymbols(frame),
         loomRename(frame),
         loomSemanticTokens(frame),
@@ -507,12 +631,13 @@ export const LoomLanguage = defineLanguageService({
 
 ## What this module draws on
 
-From Volar's language service come the `LanguageServicePlugin` contract, the `CodeAction` a fix becomes, the `InlayHint` a title beside a number becomes, the `FoldingRange` a box folds into, the `CompletionItem` a label becomes, the `DocumentSymbol` a language reports for each name a document declares, the `LocationLink` a definition returns, the `Hover` a concept's card becomes, the `WorkspaceSymbol` a concept becomes in a symbol search, the `TextEdit` a rename produces, the `WorkspaceEdit` a fix that writes a new loom becomes, the `SemanticToken` tuple a colourer returns, and the editor's own `Diagnostic` type, aliased `LspDiagnostic` to keep it apart from Loom's. Effect supplies `Array`, `Option`, `pipe`, and the `Effect` the service builds in. `@athrio/loom-ast` types a Loom `Diagnostic` and names the token colours in `SemanticTokenSchema`, `vscode-uri` parses an embedded document's uri, and the `LanguageService` module gives `defineLanguageService` with the `FrameQuery` capability, the `FrameLocation` navigation answers in, and the `FrameEdit` a rename's span is.
+From Volar's language service come the `LanguageServicePlugin` contract, the `ClientCapabilities` an editor states when it starts, the `CodeAction` a fix becomes, the `InlayHint` a title beside a number becomes, the `FoldingRange` a box folds into, the `CompletionItem` an offer in braces becomes, the `DocumentSymbol` a language reports for each name a document declares, the `LocationLink` a definition returns, the `Hover` a card becomes, the `WorkspaceSymbol` a concept becomes in a symbol search, the `TextEdit` a rename produces, the `WorkspaceEdit` a fix that writes a new loom becomes, the `SemanticToken` tuple a colourer returns, and the editor's own `Diagnostic` type, aliased `LspDiagnostic` to keep it apart from Loom's. Effect supplies `Array`, `Option`, `Schema`, which decodes the commands an editor lists, and the `Effect` the service builds in. `@athrio/loom-ast` types a Loom `Diagnostic` and names the token colours in `SemanticTokenSchema`, `vscode-uri` parses an embedded document's uri, and the `LanguageService` module gives `defineLanguageService` with the `FrameQuery` capability, the `FrameLocation` navigation answers in, the `FrameEdit` a rename's span is, and the `FrameFix` and `FrameMove` a link and a move are offered as.
 
 =>
 
-import { Array, Effect, Option, pipe } from 'effect'
+import { Array, Effect, Option, Schema } from 'effect'
 import type {
+  ClientCapabilities,
   CodeAction,
   CompletionItem,
   DocumentSymbol,
@@ -533,7 +658,9 @@ import { SemanticTokenSchema } from '@athrio/loom-ast/LoomSymbol'
 import {
   defineLanguageService,
   type FrameEdit,
+  type FrameFix,
   type FrameLocation,
+  type FrameMove,
   FrameQuery,
   type FrameQueryApi,
 } from './LanguageService'
@@ -556,11 +683,17 @@ import {
 
 ::[A concept's card]
 
+::[A word two concepts claim]
+
+::[Approving a reference]
+
+::[Moving a concept up]
+
 ::[Concepts in the symbol search]
 
 ::[Titles beside numbers]
 
-::[Labels as they are typed]
+::[Braces as they are typed]
 
 ::[Colouring the source]
 

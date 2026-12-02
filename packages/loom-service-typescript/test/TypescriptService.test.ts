@@ -5,7 +5,7 @@ import { URI } from 'vscode-uri'
 import type { ComposedFile } from '@athrio/loom-lang-services/LanguageService'
 import { createProductProgram } from '../src/ProductProgram'
 import type { LanguageServiceContext } from '@volar/language-service'
-import { knownEdit, productPlugin, productTarget } from '../src/TypescriptService'
+import { asShown, knownEdit, productPlugin, productTarget } from '../src/TypescriptService'
 
 const options: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
@@ -165,6 +165,40 @@ describe('productTarget routes a Product to its program', () => {
     const diagnostics = await target!.program.diagnostics(target!.fileName)
     program.dispose()
     expect(diagnostics.some((d) => /not assignable/.test(d.message))).toBe(true)
+  })
+
+  it('shows a loose root as a module, so it clashes with no script the project tangles', async () => {
+    const program = createProductProgram(ts, options)
+    const roots: ReadonlyArray<ComposedFile> = [
+      {
+        path: '/project/doc.ts',
+        content: 'const answer = 1\n',
+        loomPath,
+        rootId: 'main',
+        heading: headOf(loomPath),
+      },
+    ]
+    const target = productTarget(
+      decoded('fresh'),
+      'typescript',
+      'const answer = 2\n',
+      () => program,
+      () => roots,
+      noConfig,
+      'project',
+    )
+    const diagnostics = await target!.program.diagnostics(target!.fileName)
+    program.dispose()
+    expect(diagnostics.some((d) => /redeclare/.test(d.message))).toBe(false)
+  })
+})
+
+describe('asShown shows a TypeScript loose root as a module', () => {
+  it('ends a TypeScript loose root with ;export {}, and leaves every other root as written', () => {
+    const loose = { path: '/w/chapter.loom.aside.ts', text: 'const a = 1', loose: true }
+    expect(asShown(loose).text).toBe('const a = 1\n;export {}\n')
+    expect(asShown({ ...loose, path: '/w/chapter.loom.aside.js' }).text).toBe('const a = 1')
+    expect(asShown({ path: '/w/src/a.ts', text: 'const a = 1' }).text).toBe('const a = 1')
   })
 })
 
@@ -327,7 +361,6 @@ describe('knownEdit keeps only the places the editor can reach', () => {
 import { Result } from 'effect'
 import type { CompletionContext } from '@volar/language-service'
 import {
-  ClassicTypeScriptMissing,
   type PromisedName,
   type TypescriptSdkApi,
 } from '@athrio/loom-lang-services/LanguageService'
@@ -353,7 +386,7 @@ const standInContext = {
 } as unknown as LanguageServiceContext
 
 const lending = (
-  classic: Result.Result<typeof ts, ClassicTypeScriptMissing>,
+  classic: Result.Result<typeof ts, Error>,
   fetch: () => Promise<void> = () => Promise.reject(new Error('the tests fetch nothing')),
 ): TypescriptSdkApi => ({
   classic: () => classic,
@@ -434,11 +467,11 @@ describe('productPlugin answers about the code\'s shape', () => {
 
 describe('productPlugin reports a project that cannot have TypeScript 6', () => {
   it('fails each check with the reason, rather than fall back to another compiler', async () => {
-    const missing = new ClassicTypeScriptMissing({ folder: '/nowhere', tsdk: Option.none() })
-    const instance = pluginWith(lending(Result.fail(missing)))
+    const reason = 'Loom found no TypeScript 6 for /nowhere, in the project or beside Loom.'
+    const instance = pluginWith(lending(Result.fail(new Error(reason))))
     const diagnostics = (await instance.provideDiagnostics!(documentOf(), never)) ?? []
     expect(diagnostics.map((diagnostic) => diagnostic.message)).toEqual([
-      `TypeScript 6 is unavailable: ${missing.message}`,
+      `TypeScript 6 is unavailable: ${reason}`,
     ])
   })
 })

@@ -8,13 +8,15 @@ Language: TypeScript
 
 This module is Loom's adapter to Volar, the editor toolkit the Loom language server is built on. It hands Volar two things for every `.loom` file: a language plugin and a set of service plugins.
 
-The language plugin projects a `.loom` file to a virtual-code tree — the source itself as the de dicto root, where Loom serves its own diagnostics and navigation, and the de re code sections beneath it, each embedded in its own language. Volar maps every diagnostic, hover, and definition back to where the author wrote it.
+The language plugin projects a `.loom` file to a virtual-code tree. The source itself is the root of the tree, where Loom serves its own diagnostics and navigation. The roots the loom composes sit beneath it, each embedded in its own language. Volar maps every diagnostic, hover, and definition back to where the author wrote it.
 
 The service plugins are the editor features themselves: diagnostics, hover, completion. The server resolves the project's active languages, runs each one's `plugins` Effect, and flattens the results into the single list Volar registers.
 
 ## The virtual-code plugin
 
-`loomLanguagePlugin` is the `LanguagePlugin` Volar asks for. It claims every `.loom` path and projects the file to a virtual-code tree. The de dicto root is the source itself, which Loom's own service checks and navigates; the product sections are embedded codes, which each language service checks against a program of its own. It projects through `LoomCompiler`, whose `compile` verb runs the file's composition — discovering the corpus and inlining cross-file `::[…]` transclusions — so the editor resolves a corpus the way the tangler does. `projectIsolated` runs that projection with the compiler and the document source it takes from the runtime, then marks each composition root as its own module. It names the file by the location the `WorkspaceSource` service's `locationOf` method gives its uri, never by the uri's `fsPath`, which would read `memory:/a.loom` and `file:///a.loom` as the same path.
+`loomLanguagePlugin` is the `LanguagePlugin` Volar asks for. It claims every `.loom` path and projects the file to a virtual-code tree. The root of the tree is the source itself, which Loom's own service checks and navigates. Beneath it sit the roots the loom composes, as embedded codes, and each language's service checks its roots against a program of its own. The plugin projects through `LoomCompiler`, whose `compile` verb runs the file's composition — discovering the corpus and inlining cross-file `::[…]` transclusions — so the editor resolves a corpus the way the tangler does. `virtualCodeOf` runs that projection with the compiler and the document source it takes from the runtime. It names the file by the location the `WorkspaceSource` service's `locationOf` method gives its uri, never by the uri's `fsPath`, which would read `memory:/a.loom` and `file:///a.loom` as the same path.
+
+An embedded code holds exactly the code its root composes, and the plugin adds nothing to it. A language's service receives that text as the root's document. For a root that tangles to a file, the compiler's `composition` verb gives the same text. A service may count on the two being equal. The TypeScript service does, as its chapter explains. A root whose text differed between the two would look changed to TypeScript each time the editor asked about another root. Each language's service decides how its compiler is shown a root, as a module or as a script. The plugin never does.
 
 The file's text comes through a passive `Source`. `editorSource` reads the open file from the snapshot Volar hands over. It reads every other loom through the `DocumentSource` service, which answers from the text it holds for an opened workspace, and asks the `WorkspaceSource` service for any other loom. It lists the loom's corpus through the same service, which asks the `WorkspaceSource` service too. So the editor discovers exactly the corpus that `tangle` writes. The source never calls back into Volar, so running the composition cannot re-enter the projector.
 
@@ -52,7 +54,7 @@ const associate = (
     ),
   )
 
-const projectIsolated = (
+const virtualCodeOf = (
   uri: URI,
   snapshot: ts.IScriptSnapshot,
   ctx: CodegenContext<URI>,
@@ -64,20 +66,20 @@ const projectIsolated = (
     const shown = source.locationOf(uri)
     const tree = yield* compiler.compile(editorSource(documents, shown, snapshot), shown)
     yield* associate(compiler, source, ctx, shown)
-    return isolateRoots(tree)
+    return tree
   })
 
 export const loomLanguagePlugin = (
   runtime: ManagedRuntime.ManagedRuntime<
-    LoomCompiler | DocumentSource | WorkspaceSource | LoomConfig,
+    LoomCompiler | DocumentSource | WorkspaceSource,
     never
   >,
 ): LanguagePlugin<URI> => ({
   getLanguageId: (uri) => (uri.path.endsWith('.loom') ? 'loom' : undefined),
   createVirtualCode: (uri, languageId, snapshot, ctx) =>
-    languageId === 'loom' ? runtime.runSync(projectIsolated(uri, snapshot, ctx)) : undefined,
+    languageId === 'loom' ? runtime.runSync(virtualCodeOf(uri, snapshot, ctx)) : undefined,
   updateVirtualCode: (uri, _previous, snapshot, ctx) =>
-    runtime.runSync(projectIsolated(uri, snapshot, ctx)),
+    runtime.runSync(virtualCodeOf(uri, snapshot, ctx)),
   disposeVirtualCode: (uri) =>
     runtime.runSync(
       Effect.all([LoomCompiler, WorkspaceSource]).pipe(
@@ -88,35 +90,17 @@ export const loomLanguagePlugin = (
     ),
 })
 
-## Isolating the roots
-
-A product language service holds each composition root in a program of its own. A root with no import or export of its own is a global script, and two such roots would clash on a shared top-level name once a program holds them both. `isolateRoots` walks the projected tree and appends `moduleMarker`, an empty `export {}`, to every TypeScript-family root, turning each into a module with its own scope. `tsLanguages` names the TypeScript-family languages the marker applies to — every other language isolates itself or has no notion of a module. The marker carries no source mapping, so it stays invisible, and the plugin appends it once at projection, so a root's snapshot stays stable until its own source changes and Volar never re-parses it on a keystroke elsewhere.
-
-=>
-
-const tsLanguages: ReadonlySet<string> = new Set(['typescript', 'tsx', 'javascript', 'jsx'])
-
-const moduleMarker = '\nexport {}\n'
-
-const isolateRoots = (code: VirtualCode): VirtualCode => ({
-  ...code,
-  snapshot: tsLanguages.has(code.languageId)
-    ? stringSnapshot(code.snapshot.getText(0, code.snapshot.getLength()) + moduleMarker)
-    : code.snapshot,
-  embeddedCodes: Array.map(code.embeddedCodes ?? [], (child) => isolateRoots(child)),
-})
-
 ## Collecting the service plugins
 
-`loomServicePlugins` is the collect-and-register pass for one workspace, the one whose root it is handed. The server runs it once for every workspace it meets, so every loom gets the languages its own workspace activates. Before it loads anything, it installs the host runtime on the global: Effect and the service contract. A loaded service then reads the host's instances rather than bundling its own and missing the capabilities the host provides.
+The function `loomServicePlugins` is the collect-and-register pass for one workspace, the one whose root it is handed. The server runs it once for every workspace it meets, so every loom gets the languages its own workspace activates. It reads the workspace's manifest for the languages the workspace activates. A manifest the storage refuses at that point stops the pass. The pass dies with the line the failure catalog has for the failure, so the request that asked for the workspace carries the reason.
 
-The pass reads the workspace's active languages from the manifest the `WorkspaceSettings` service answers, and hands them to `loadActive`. The server reads that manifest once already as it starts, and refuses to start when it cannot, so a failure to read it here is a defect rather than a reason to load no services. The loader always adds `LoomLanguage` and `ProseLanguage`, and loads every other id as a `@athrio/loom-service-<id>` package from the workspace's own store. The pass indexes the loaded services in the `LanguageRegistry` and runs each service's `plugins` Effect with the host's capabilities. A language activated but not installed in the store drops with a warning, and the rest load on.
+The pass reads the workspace's active languages from the manifest the `WorkspaceSettings` service answers, and hands them to the function its host gives it as `servicesOf`. The server reads that manifest once already as it starts, and refuses to start when it cannot, so a failure to read it here is a defect rather than a reason to load no services. A `ServicesOf` function gives the services that serve a workspace's languages, and it always includes `LoomLanguage` and `ProseLanguage`. Where the rest come from depends on the host. A program on a machine loads them from the workspace's store through `servicesFromStore`, as the next section describes. A page serves only the languages it carries, as the chapter "Loom's language server in a page" describes. The pass indexes the services in the `LanguageRegistry` and runs each service's `plugins` Effect with the host's capabilities.
 
-The compiler asks the same packages to write the path a reference names, as the chapter "Referring to modules" describes. It asks inside Volar's synchronous hook, where nothing can wait for a package to load. So when the host keeps the `LanguagePackages` service, as the server does, the pass hands it the workspace's loaded services before any loom of the workspace is projected.
+The compiler asks the same packages to write the path a module anchor names, as the chapter "Referring to modules" describes. It asks inside Volar's synchronous hook, where nothing can wait for a package to load. So when the host keeps the `LanguagePackages` service, as the server does, the pass hands it the workspace's loaded services before any loom of the workspace is projected.
 
 The pass provides three capabilities. The `TypescriptSdk` hands out the TypeScript compilers a project may ask for: the TypeScript 6 a project on TypeScript 6 loads, and the TypeScript 7 Loom fetches for a project with none. The server builds it once, and the pass lends that one to every workspace, so a compiler loaded or fetched for one workspace serves the next. A `FrameQuery`, built over the warm corpus by `frameQueryOver`, lets the frame service read a file's Loom diagnostics. It lends the frame service the `WorkspaceSource` service's `locationOf` and `uriOf` methods too, so the frame service crosses between uris and locations the way the host does. A `Composition`, built by `compositionOver`, hands a product service the corpus as a filesystem — every root as the code it composes, at the path it composes to — so its analyzer resolves a cross-file import against live composition rather than the output on disk. The editor still hands each service its Products directly, a resolved root with its members folded in; `Composition` adds only the rest of the corpus. Each service also gets its slice of the workspace's `settings`, keyed by language id, so it tunes itself from the configuration. A service that fails to build — an external binary that will not start — drops to no plugins rather than taking the others down. The pass dedupes by plugin name, so a plugin two services happen to share registers with Volar once.
 
-`frameQueryOver` builds the one capability from the runtime. Each reader composes a file's corpus and answers from it: `diagnostics` returns the open module's Loom health, `definition` follows an anchor to the section it names, `references` finds every anchor that names the section under the cursor, `hover` gives the card of the concept under the cursor, `symbols` gives the workspace's concepts a symbol search finds, asking for the corpus from a place at the workspace's root, since the search names no loom, `rename` and `renameRange` give the spans a rename rewrites and the one the rename box covers, `semanticTokens` gives each of the file's tokens its colour, `hints` gives the title beside each numbered reference, `boxes` gives each box with its caption, and `completions` gives the labels an anchor takes between its braces. `contracts` gives what each anchor says its section provides, and keeps only the contracts whose section is written in an active language, because a language with no service reports no names, and every name would seem missing. They read synchronously, on the same warm runtime the projection uses, and close over it, so the frame service can call them long after this pass, when the editor asks on a keystroke. `format` is the one reader that answers with a promise. It runs `LoomFormatter` over the text the editor sent, with the workspace's active languages, so each section's code reaches the formatter its own workspace installed. `compositionOver` builds the `Composition` reader the same way, on that same warm runtime. `rootsFor` composes a file's corpus and returns every root as a `ComposedFile`, and `promisedIn` gives the names one root is promised before anyone writes the sections that provide them.
+`frameQueryOver` builds the one capability from the runtime. Each reader composes a file's corpus and answers from it: `diagnostics` returns the open module's Loom health, `definition` follows an anchor to the section it names, `references` finds every anchor that names the section under the cursor, `hover` gives the card of the concept or of the key in braces under the cursor, `links` gives the links offered for a word two concepts claim, `approvals` gives the references within a range that an author may approve, `moves` gives where a concept may move up to, `symbols` gives the workspace's concepts a symbol search finds, asking for the corpus from a place at the workspace's root, since the search names no loom, `rename` and `renameRange` give the spans a rename rewrites and the one the rename box covers, `semanticTokens` gives each of the file's tokens its colour, `hints` gives the title beside each numbered reference, `boxes` gives each box with its caption, and `completions` gives what braces may hold where the cursor stands in them. `contracts` gives what each anchor says its section provides, and keeps only the contracts whose section is written in an active language, because a language with no service reports no names, and every name would seem missing. They read synchronously, on the same warm runtime the projection uses, and close over it, so the frame service can call them long after this pass, when the editor asks on a keystroke. `format` is the one reader that answers with a promise. It runs `LoomFormatter` over the text the editor sent, with the workspace's active languages, so each section's code reaches the formatter its own workspace installed. `compositionOver` builds the `Composition` reader the same way, on that same warm runtime. `rootsFor` composes a file's corpus and returns every root as a `ComposedFile`, and `promisedIn` gives the names one root is promised before anyone writes the sections that provide them.
 
 =>
 
@@ -166,6 +150,16 @@ const frameQueryOver = (
     ),
   hover: (path, offset) =>
     runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.hover(path, offset)))),
+  links: (path, start, end) =>
+    runtime.runSync(
+      LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.links(path, start, end))),
+    ),
+  approvals: (path, start, end) =>
+    runtime.runSync(
+      LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.approvals(path, start, end))),
+    ),
+  moves: (path, offset) =>
+    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.moves(path, offset)))),
   symbols: (query) =>
     runtime.runSync(
       LoomCompiler.pipe(
@@ -193,10 +187,9 @@ const frameQueryOver = (
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.completions(path, offset))),
     ),
   contracts: (path) =>
-    Array.filter(
-      runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.contracts(path)))),
-      (contract) => Array.some(languages, (language) => language.id === contract.language),
-    ),
+    runtime
+      .runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.contracts(path))))
+      .filter((contract) => languages.some((language) => language.id === contract.language)),
   format: (path, text) =>
     runtime.runPromise(
       LoomFormatter.pipe(Effect.flatMap((formatter) => formatter.format(path, text, languages))),
@@ -216,21 +209,29 @@ const compositionOver = (
     ),
 })
 
+export type ServicesOf = (
+  languages: ReadonlyArray<string>,
+  workspace: string,
+) => Effect.Effect<ReadonlyArray<LanguageService>>
+
 export const loomServicePlugins = (
   runtime: ManagedRuntime.ManagedRuntime<LoomCompiler | LoomFormatter, never>,
   sdk: TypescriptSdkApi,
+  servicesOf: ServicesOf,
   workspace: string,
 ): Effect.Effect<ReadonlyArray<LanguageServicePlugin>, never, WorkspaceSettings | WorkspaceSource> =>
   Effect.gen(function* () {
     const workspaceSettings = yield* WorkspaceSettings
     const source = yield* WorkspaceSource
     const manifest = Option.getOrUndefined(
-      yield* Effect.orDie(workspaceSettings.manifest(workspace)),
+      yield* workspaceSettings.manifest(workspace).pipe(
+        Effect.mapError((failure) => new Error(lineOf(describe(failure)))),
+        Effect.orDie,
+      ),
     )
     const languages = Object.keys(manifest?.languages ?? {})
     const settings = manifest?.settings ?? {}
-    yield* Effect.sync(() => installHostRuntime())
-    const active = yield* loadActive(languages, workspace)
+    const active = yield* servicesOf(languages, workspace)
     const packages = yield* Effect.serviceOption(LanguagePackages)
     yield* Option.match(packages, {
       onNone: () => Effect.void,
@@ -247,7 +248,7 @@ export const loomServicePlugins = (
 
 ## What the plugin draws on
 
-The plugin draws on Volar for its contracts — `LanguagePlugin` and `LanguageServicePlugin` — and its `CodegenContext` and `VirtualCode`, which the per-call source and the projection read. Effect captures the runtime and runs the collection pass. From the pipeline it takes `LoomCompiler`, which projects and caches the corpus, `LoomFormatter`, which formats a file, the `Source` seam, the `DocumentSource` service, which reads every loom the editor does not show, the `WorkspaceSource` service, which crosses between the editor's uris and Loom's locations, and the `LanguagePackages` service, which keeps a workspace's loaded packages for the compiler. From `@athrio/loom-lang-services` it takes the `LanguageService` contract, the `TypescriptSdk`, `FrameQuery` and `Composition` capabilities the collect pass provides, the `LanguageRegistry` that indexes the active set, and `loadActive`, which resolves a workspace's active services — `LoomLanguage` and each installed `@athrio/loom-service-<id>` package. `installHostRuntime` lends those loaded services the host's runtime. From `@athrio/loom-config` it reads the workspace's active languages out of the compiled manifest. `URI` keys a script for `getAssociatedScript`.
+The plugin draws on Volar for its contracts — `LanguagePlugin` and `LanguageServicePlugin` — and its `CodegenContext` and `VirtualCode`, which the per-call source and the projection read. Effect captures the runtime and runs the collection pass. From the pipeline it takes `LoomCompiler`, which projects and caches the corpus, `LoomFormatter`, which formats a file, the `Source` seam, the `DocumentSource` service, which reads every loom the editor does not show, the `WorkspaceSource` service, which crosses between the editor's uris and Loom's locations, and the `LanguagePackages` service, which keeps a workspace's loaded packages for the compiler. From `@athrio/loom-lang-services` it takes the `LanguageService` contract, the `TypescriptSdk`, `FrameQuery` and `Composition` capabilities the collect pass provides, and the `LanguageRegistry` that indexes the active set. The class `URI` keys a script for `getAssociatedScript`.
 
 =>
 
@@ -259,12 +260,12 @@ import type * as ts from 'typescript'
 import { join } from 'node:path'
 import { URI } from 'vscode-uri'
 import { type Source } from '#ast/LoomCorpusAstBuilder'
-import { DocumentSource, LoomCompiler, stringSnapshot } from './LoomCompiler'
+import { describe, lineOf } from '#ast/LoomFailure'
+import { DocumentSource, LoomCompiler } from './LoomCompiler'
 import { LoomFormatter } from './LoomFormatter'
 import { WorkspaceSource } from './WorkspaceSource'
 import { WorkspaceSettings } from './WorkspaceSettings'
 import { LanguagePackages } from './LanguagePackages'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   Composition,
   type CompositionApi,
@@ -275,8 +276,6 @@ import {
   type TypescriptSdkApi,
 } from '@athrio/loom-lang-services/LanguageService'
 import { ActiveLanguages, LanguageRegistry } from '@athrio/loom-lang-services/LanguageRegistry'
-import { loadActive } from '@athrio/loom-lang-services/LanguageLoader'
-import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
 
 ## The module [src/LoomLanguagePlugin.ts]
 
@@ -286,36 +285,68 @@ import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
 
 ::[The virtual-code plugin]
 
-::[Isolating the roots]
-
 ::[Collecting the service plugins]
+
+## Services loaded from a workspace's store
+
+A program on a machine serves a workspace's languages from the packages its store holds. The function `servicesFromStore` hands the activated ids to `loadActive`, which always adds `LoomLanguage` and `ProseLanguage`, and loads every other id as a `@athrio/loom-service-<id>` package from the workspace's own store. A language activated but not installed in the store drops with a warning, and the rest load on.
+
+Before it loads anything, it installs the host runtime on the global: Effect and the service contract. A loaded service then reads the host's instances rather than bundling its own and missing the capabilities the host provides.
+
+The function lives in a module of its own, because it reads a store on a disk.
+
+=>
+
+export const servicesFromStore: ServicesOf = (languages, workspace) =>
+  Effect.sync(() => installHostRuntime()).pipe(Effect.andThen(loadActive(languages, workspace)))
+
+## What the store's services draw on
+
+Effect gives the effect type. The loader gives `loadActive`, and the runtime gives `installHostRuntime`. The plugin's module gives the shape of the function, `ServicesOf`.
+
+=>
+
+import { Effect } from 'effect'
+import { loadActive } from '@athrio/loom-lang-services/LanguageLoader'
+import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
+import { type ServicesOf } from './LoomLanguagePlugin'
+
+## The store's module [src/ServicesFromStore.ts]
+
+=>
+
+::[What the store's services draw on]
+
+::[Services loaded from a workspace's store]
 
 ## Testing the plugin
 
 Volar formats a loom through a temporary copy of it, a script at the loom's path with `.tmp` appended. It creates the copy with the loom's text, updates it with each pass's formatted text, and deletes it once the format is done. The next format creates the copy again, from the text the editor holds then.
 
-The case replays that order through Volar's own `createLanguage`, over a runtime built the way the server builds its own. It creates the copy with a loom as written, updates it to the formatted loom, deletes it, and creates it again with the loom as written. The new script's root must hold the text it was created with, not the formatted text the deleted copy held last. The copy sits in a folder of its own, so its build reads no other loom.
+The first case replays that order through Volar's own `createLanguage`, over a runtime built the way the server builds its own. It creates the copy with a loom as written, updates it to the formatted loom, deletes it, and creates it again with the loom as written. The new script's root must hold the text it was created with, not the formatted text the deleted copy held last. The copy sits in a folder of its own, so its build reads no other loom.
+
+The second case checks what a root's embedded code holds. It writes a loom whose one section tangles to a file, projects the loom, and asks the compiler for the composition. The embedded code of the root must hold exactly the text the composition gives the root's file, with nothing after it.
 
 =>
 
 import { describe, expect, it } from 'bun:test'
 import { createLanguage, type VirtualCode } from '@volar/language-core'
-import { Layer, ManagedRuntime } from 'effect'
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { Effect, Layer, ManagedRuntime } from 'effect'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { URI } from 'vscode-uri'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler, stringSnapshot } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { loomLanguagePlugin } from '../src/LoomLanguagePlugin'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(LoomCompiler.layer, LoomConfig.layer).pipe(
     Layer.provideMerge(DocumentSource.layer),
-    Layer.provide(LoomDiskCache.layer),
+    Layer.provide(DiskCache),
     Layer.provideMerge(FileSystemSource),
     Layer.provide(FileSystemSettings),
     Layer.provide(LoomConfig.layer),
@@ -341,6 +372,35 @@ describe('LoomLanguagePlugin — a script Volar deletes', () => {
     language.scripts.delete(copy)
     const again = language.scripts.set(copy, stringSnapshot(written), 'loom')
     expect(textOf(again?.generated?.root)).toBe(written)
+  })
+})
+
+describe('LoomLanguagePlugin — what a root is embedded as', () => {
+  it('embeds a root as exactly the text the composition gives it', () => {
+    const language = createLanguage<URI>([loomLanguagePlugin(runtime)], new Map(), () => {})
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'loom-plugin-')))
+    const loom = join(folder, 'answer.loom')
+    const written = lines(
+      '---',
+      'Language: TypeScript',
+      '---',
+      '',
+      '# Answer [answer.ts]',
+      '',
+      '=>',
+      '',
+      'const answer = 42',
+    )
+    writeFileSync(loom, written)
+    const script = language.scripts.set(URI.file(loom), stringSnapshot(written), 'loom')
+    const embedded = (script?.generated?.root.embeddedCodes ?? []).filter(
+      (code) => code.languageId === 'typescript',
+    )
+    const composed = runtime.runSync(
+      LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.composition(loom))),
+    )
+    expect(embedded.map(textOf)).toEqual(composed.map((file) => file.content))
+    expect(composed).toHaveLength(1)
   })
 })
 
@@ -525,7 +585,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { parseDocument, ParseLayer } from './parse'
 
 const it = effectify(it_)

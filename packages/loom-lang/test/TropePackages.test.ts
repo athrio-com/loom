@@ -8,14 +8,15 @@ import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { serviceVersion, tropeDir, tropesDir } from '@athrio/loom-lang-services/LoomStore'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { TropePackages } from '../src/TropePackages'
-import { FileSystemEnvironment } from '../src/WorkspaceSource'
+import { TropePackagesFromStore } from '../src/TropePackagesFromStore'
+import { FileSystemEnvironment } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
 
 const onDisk = LoomCompiler.layer.pipe(
-  Layer.provideMerge(TropePackages.layer),
+  Layer.provideMerge(TropePackagesFromStore),
   Layer.provideMerge(DocumentSource.layer),
   Layer.provideMerge(FileSystemEnvironment),
   Layer.provideMerge(LoomConfig.layer),
@@ -126,9 +127,10 @@ describe('the tropes a workspace installs, kept', () => {
       const workspace = workspaceWith(installing, { 'cells.loom': cells })
       const installed = yield* TropePackages
       const kinds = yield* installed.kindsFor(join(workspace, 'corpus', 'cells.loom'))
-      expect(kinds.map((declared) => [declared.kind, declared.trope])).toEqual([
+      expect(kinds.box.map((declared) => [declared.kind, declared.trope])).toEqual([
         ['Mermaid', 'Mermaid'],
       ])
+      expect(kinds.section).toEqual([])
     }).pipe(Effect.provide(onDisk)),
   )
 })

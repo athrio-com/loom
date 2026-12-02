@@ -1,39 +1,17 @@
-import { Context, Effect, Layer, Option, pipe, Ref, Schema } from 'effect'
-import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from 'yaml'
+import { Context, Effect, Layer, Option, pipe, Ref, Result, Schema } from 'effect'
+import { parse as parseYaml } from 'yaml'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, resolve as resolvePath } from 'node:path'
-
-const AnchorSchema = Schema.Struct({
-  open: Schema.optional(Schema.String),
-  close: Schema.optional(Schema.String),
-})
-
-const LanguageSchema = Schema.Struct({
-  service: Schema.optional(Schema.String),
-})
-
-const TropeSchema = Schema.Struct({})
-
-const SettingsSchema = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown))
-
-const VariablesSchema = Schema.Record(
-  Schema.String,
-  Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
-)
-
-export const WorkspaceManifestSchema = Schema.Struct({
-  languages: Schema.optional(Schema.Record(Schema.String, LanguageSchema)),
-  tropes: Schema.optional(Schema.Record(Schema.String, TropeSchema)),
-  corpus: Schema.optional(Schema.String),
-  primary: Schema.optional(Schema.String),
-  anchor: Schema.optional(AnchorSchema),
-  settings: Schema.optional(SettingsSchema),
-  variables: Schema.optional(VariablesSchema),
-  ignore: Schema.optional(Schema.Array(Schema.String)),
-  width: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
-})
-
-export type WorkspaceManifest = typeof WorkspaceManifestSchema.Type
+import { basename, dirname } from 'node:path'
+import {
+  defaultWidth,
+  editedSettings,
+  manifestFileOf,
+  manifestText,
+  SettingsNotWritten,
+  SettingsUnread,
+  type WorkspaceManifest,
+  WorkspaceManifestSchema,
+} from './WorkspaceManifest'
 
 export interface ResolvedConfig {
   readonly anchor: { readonly open?: string; readonly close?: string } | undefined
@@ -50,8 +28,6 @@ export interface ResolvedConfig {
   readonly corpusDir: string | undefined
 }
 
-export const defaultWidth = 100
-
 const empty: ResolvedConfig = {
   anchor: undefined,
   primary: undefined,
@@ -65,25 +41,22 @@ const empty: ResolvedConfig = {
   corpusDir: undefined,
 }
 
-const storeDirName = '.loom'
-const manifestName = 'config.yaml'
 export const defaultCorpus = 'corpus'
 
 export const findWorkspace = (dir: string): string | undefined => {
-  if (existsSync(resolvePath(dir, storeDirName, manifestName))) return dir
+  if (existsSync(manifestFileOf(dir))) return dir
   const parent = dirname(dir)
   return parent === dir ? undefined : findWorkspace(parent)
 }
 
-const decodeManifest = Schema.decodeUnknownOption(WorkspaceManifestSchema)
+const decodeManifest = Schema.decodeUnknownResult(WorkspaceManifestSchema)
 
-const readManifest = (file: string): WorkspaceManifest | undefined => {
-  try {
-    return Option.getOrUndefined(decodeManifest(parseYaml(readFileSync(file, 'utf8'))))
-  } catch {
-    return undefined
-  }
-}
+const readManifest = (file: string): Result.Result<WorkspaceManifest, SettingsUnread> =>
+  pipe(
+    Result.try((): unknown => parseYaml(readFileSync(file, 'utf8'))),
+    Result.flatMap(decodeManifest),
+    Result.mapError((cause) => new SettingsUnread({ path: file, cause })),
+  )
 
 interface KeptManifest {
   readonly stamp: string
@@ -91,9 +64,6 @@ interface KeptManifest {
 }
 
 type KeptManifests = Ref.Ref<ReadonlyMap<string, KeptManifest>>
-
-const manifestFileOf = (workspace: string): string =>
-  resolvePath(workspace, storeDirName, manifestName)
 
 const stampOf = (file: string): Option.Option<string> =>
   Option.map(
@@ -115,7 +85,13 @@ const manifestAt = (kept: KeptManifests, file: string): Effect.Effect<WorkspaceM
                 Option.match({
                   onSome: (entry) => Effect.succeed(entry.manifest),
                   onNone: () =>
-                    Effect.sync(() => readManifest(file)).pipe(
+                    Effect.suspend(() =>
+                      Result.match(readManifest(file), {
+                        onSuccess: (manifest) =>
+                          Effect.succeed<WorkspaceManifest | undefined>(manifest),
+                        onFailure: (unread) => Effect.as(Effect.logWarning(unread), undefined),
+                      }),
+                    ).pipe(
                       Effect.tap((manifest) =>
                         Ref.update(kept, (held) => new Map(held).set(file, { stamp, manifest })),
                       ),
@@ -185,6 +161,20 @@ const resolveFromManifest = (
 const isFolder = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
 
+const writingSettings = (
+  workspace: string,
+  write: (file: string) => void,
+): Effect.Effect<void, SettingsNotWritten> => {
+  const file = manifestFileOf(workspace)
+  return Effect.try({
+    try: () => {
+      mkdirSync(dirname(file), { recursive: true })
+      write(file)
+    },
+    catch: (cause) => new SettingsNotWritten({ path: file, cause }),
+  })
+}
+
 export class LoomConfig extends Context.Service<LoomConfig>()('LoomConfig', {
   make: Effect.gen(function* () {
     const kept: KeptManifests = yield* Ref.make<ReadonlyMap<string, KeptManifest>>(new Map())
@@ -208,22 +198,23 @@ export class LoomConfig extends Context.Service<LoomConfig>()('LoomConfig', {
           ),
         ),
 
-      materialize: (workspace: string, manifest: WorkspaceManifest): Effect.Effect<void> =>
-        Effect.sync(() => {
-          const store = resolvePath(workspace, storeDirName)
-          mkdirSync(store, { recursive: true })
-          writeFileSync(resolvePath(store, manifestName), stringifyYaml(manifest))
-        }),
+      materialize: (
+        workspace: string,
+        manifest: WorkspaceManifest,
+      ): Effect.Effect<void, SettingsNotWritten> =>
+        writingSettings(workspace, (file) => writeFileSync(file, manifestText(manifest))),
 
-      edit: (workspace: string, path: ReadonlyArray<string>, value: unknown): Effect.Effect<void> =>
-        Effect.sync(() => {
-          const store = resolvePath(workspace, storeDirName)
-          const file = resolvePath(store, manifestName)
-          mkdirSync(store, { recursive: true })
-          const document = parseDocument(existsSync(file) ? readFileSync(file, 'utf8') : '')
-          document.setIn(path, value)
-          writeFileSync(file, document.toString())
-        }),
+      edit: (
+        workspace: string,
+        path: ReadonlyArray<string>,
+        value: unknown,
+      ): Effect.Effect<void, SettingsNotWritten> =>
+        writingSettings(workspace, (file) =>
+          writeFileSync(
+            file,
+            editedSettings(existsSync(file) ? readFileSync(file, 'utf8') : '', path, value),
+          ),
+        ),
     }
   }),
 }) {

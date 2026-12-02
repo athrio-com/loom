@@ -1,5 +1,5 @@
 import { Match, Option, Schema } from 'effect'
-import { loomNode } from '#ast/LoomNode'
+import { byType, byTypeOr, loomNode } from '#ast/LoomNode'
 import {
   ArrowTokenSchema,
   type BoxToken,
@@ -11,6 +11,7 @@ import {
   FrontmatterBookTokenSchema,
   FrontmatterChapterTokenSchema,
   FrontmatterDiscussionTokenSchema,
+  FrontmatterKindTokenSchema,
   FrontmatterTropeTokenSchema,
   FrontmatterEntryTokenSchema,
   FrontmatterFenceTokenSchema,
@@ -21,9 +22,11 @@ import {
   FrontmatterValueTokenSchema,
   HeadingStartTokenSchema,
   HeadingTitleTokenSchema,
+  ParametersTokenSchema,
   ProseTokenSchema,
   SinkTokenSchema,
   SpecifierTokenSchema,
+  type Standing,
   TildeTokenSchema,
   WarpAnchorTokenSchema,
   WarpTokenSchema,
@@ -32,7 +35,7 @@ import {
 export const HeadingWeftSchema = loomNode('HeadingWeft', {
   headingStart: HeadingStartTokenSchema,
   title: Schema.optional(HeadingTitleTokenSchema),
-  specifier: Schema.optional(SpecifierTokenSchema),
+  specifier: Schema.optional(Schema.Union([SpecifierTokenSchema, ParametersTokenSchema])),
   sink: Schema.optional(SinkTokenSchema),
 })
 export type HeadingWeft = typeof HeadingWeftSchema.Type
@@ -83,6 +86,7 @@ export const FrontmatterWeftSchema = loomNode('FrontmatterWeft', {
   partName: Schema.optional(FrontmatterPartNameTokenSchema),
   chapter: Schema.optional(FrontmatterChapterTokenSchema),
   discussion: Schema.optional(FrontmatterDiscussionTokenSchema),
+  kind: Schema.optional(FrontmatterKindTokenSchema),
   trope: Schema.optional(FrontmatterTropeTokenSchema),
   rootedIn: Schema.optional(FrontmatterTropeTokenSchema),
   entries: Schema.optional(Schema.Array(FrontmatterEntryTokenSchema)),
@@ -120,21 +124,32 @@ export const SectionBodyWeftSchema = Schema.Union([
 ])
 export type SectionBodyWeft = typeof SectionBodyWeftSchema.Type
 
-export const boxOf = (weft: LoomWeft): Option.Option<BoxToken> =>
-  Match.value(weft).pipe(
-    Match.when({ type: 'PreambleWeft' }, (line) => Option.fromNullishOr(line.box)),
-    Match.when({ type: 'ProseWeft' }, (line) => Option.fromNullishOr(line.box)),
-    Match.orElse(() => Option.none<BoxToken>()),
-  )
+export const boxOf: (weft: LoomWeft) => Option.Option<BoxToken> = byTypeOr<LoomWeft>()(
+  {
+    PreambleWeft: (line) => Option.fromNullishOr(line.box),
+    ProseWeft: (line) => Option.fromNullishOr(line.box),
+  },
+  () => Option.none<BoxToken>(),
+)
+
+export const standingOf: (weft: PreambleWeft | SectionBodyWeft) => Standing = byType<PreambleWeft | SectionBodyWeft>()({
+  PreambleWeft: (): Standing => 'prose',
+  TildeWeft: (): Standing => 'prose',
+  ProseWeft: (): Standing => 'prose',
+  ArrowWeft: (): Standing => 'code',
+  CodeWeft: (): Standing => 'code',
+  FenceWeft: (): Standing => 'code',
+})
+
+const openAfter = Match.fn((_inBox: boolean, side: BoxToken['side']) => side).pipe(
+  Match.when('open', () => true),
+  Match.when('close', () => false),
+  Match.when('stray', (_side, inBox) => inBox),
+  Match.exhaustive,
+)
 
 export const nextBox = (inBox: boolean, weft: LoomWeft): boolean =>
   Option.match(boxOf(weft), {
     onNone: () => inBox,
-    onSome: (box) =>
-      Match.value(box.side).pipe(
-        Match.when('open', () => true),
-        Match.when('close', () => false),
-        Match.when('stray', () => inBox),
-        Match.exhaustive,
-      ),
+    onSome: (box) => openAfter(inBox, box.side),
   })

@@ -6,12 +6,12 @@ import type * as ts from 'typescript'
 import { join } from 'node:path'
 import { URI } from 'vscode-uri'
 import { type Source } from '#ast/LoomCorpusAstBuilder'
-import { DocumentSource, LoomCompiler, stringSnapshot } from './LoomCompiler'
+import { describe, lineOf } from '#ast/LoomFailure'
+import { DocumentSource, LoomCompiler } from './LoomCompiler'
 import { LoomFormatter } from './LoomFormatter'
 import { WorkspaceSource } from './WorkspaceSource'
 import { WorkspaceSettings } from './WorkspaceSettings'
 import { LanguagePackages } from './LanguagePackages'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   Composition,
   type CompositionApi,
@@ -22,8 +22,6 @@ import {
   type TypescriptSdkApi,
 } from '@athrio/loom-lang-services/LanguageService'
 import { ActiveLanguages, LanguageRegistry } from '@athrio/loom-lang-services/LanguageRegistry'
-import { loadActive } from '@athrio/loom-lang-services/LanguageLoader'
-import { installHostRuntime } from '@athrio/loom-lang-services/Runtime'
 
 const editorSource = (
   documents: DocumentSource['Service'],
@@ -51,7 +49,7 @@ const associate = (
     ),
   )
 
-const projectIsolated = (
+const virtualCodeOf = (
   uri: URI,
   snapshot: ts.IScriptSnapshot,
   ctx: CodegenContext<URI>,
@@ -63,20 +61,20 @@ const projectIsolated = (
     const shown = source.locationOf(uri)
     const tree = yield* compiler.compile(editorSource(documents, shown, snapshot), shown)
     yield* associate(compiler, source, ctx, shown)
-    return isolateRoots(tree)
+    return tree
   })
 
 export const loomLanguagePlugin = (
   runtime: ManagedRuntime.ManagedRuntime<
-    LoomCompiler | DocumentSource | WorkspaceSource | LoomConfig,
+    LoomCompiler | DocumentSource | WorkspaceSource,
     never
   >,
 ): LanguagePlugin<URI> => ({
   getLanguageId: (uri) => (uri.path.endsWith('.loom') ? 'loom' : undefined),
   createVirtualCode: (uri, languageId, snapshot, ctx) =>
-    languageId === 'loom' ? runtime.runSync(projectIsolated(uri, snapshot, ctx)) : undefined,
+    languageId === 'loom' ? runtime.runSync(virtualCodeOf(uri, snapshot, ctx)) : undefined,
   updateVirtualCode: (uri, _previous, snapshot, ctx) =>
-    runtime.runSync(projectIsolated(uri, snapshot, ctx)),
+    runtime.runSync(virtualCodeOf(uri, snapshot, ctx)),
   disposeVirtualCode: (uri) =>
     runtime.runSync(
       Effect.all([LoomCompiler, WorkspaceSource]).pipe(
@@ -85,18 +83,6 @@ export const loomLanguagePlugin = (
         ),
       ),
     ),
-})
-
-const tsLanguages: ReadonlySet<string> = new Set(['typescript', 'tsx', 'javascript', 'jsx'])
-
-const moduleMarker = '\nexport {}\n'
-
-const isolateRoots = (code: VirtualCode): VirtualCode => ({
-  ...code,
-  snapshot: tsLanguages.has(code.languageId)
-    ? stringSnapshot(code.snapshot.getText(0, code.snapshot.getLength()) + moduleMarker)
-    : code.snapshot,
-  embeddedCodes: Array.map(code.embeddedCodes ?? [], (child) => isolateRoots(child)),
 })
 
 const dedupeByName = (
@@ -145,6 +131,16 @@ const frameQueryOver = (
     ),
   hover: (path, offset) =>
     runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.hover(path, offset)))),
+  links: (path, start, end) =>
+    runtime.runSync(
+      LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.links(path, start, end))),
+    ),
+  approvals: (path, start, end) =>
+    runtime.runSync(
+      LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.approvals(path, start, end))),
+    ),
+  moves: (path, offset) =>
+    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.moves(path, offset)))),
   symbols: (query) =>
     runtime.runSync(
       LoomCompiler.pipe(
@@ -172,10 +168,9 @@ const frameQueryOver = (
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.completions(path, offset))),
     ),
   contracts: (path) =>
-    Array.filter(
-      runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.contracts(path)))),
-      (contract) => Array.some(languages, (language) => language.id === contract.language),
-    ),
+    runtime
+      .runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.contracts(path))))
+      .filter((contract) => languages.some((language) => language.id === contract.language)),
   format: (path, text) =>
     runtime.runPromise(
       LoomFormatter.pipe(Effect.flatMap((formatter) => formatter.format(path, text, languages))),
@@ -195,21 +190,29 @@ const compositionOver = (
     ),
 })
 
+export type ServicesOf = (
+  languages: ReadonlyArray<string>,
+  workspace: string,
+) => Effect.Effect<ReadonlyArray<LanguageService>>
+
 export const loomServicePlugins = (
   runtime: ManagedRuntime.ManagedRuntime<LoomCompiler | LoomFormatter, never>,
   sdk: TypescriptSdkApi,
+  servicesOf: ServicesOf,
   workspace: string,
 ): Effect.Effect<ReadonlyArray<LanguageServicePlugin>, never, WorkspaceSettings | WorkspaceSource> =>
   Effect.gen(function* () {
     const workspaceSettings = yield* WorkspaceSettings
     const source = yield* WorkspaceSource
     const manifest = Option.getOrUndefined(
-      yield* Effect.orDie(workspaceSettings.manifest(workspace)),
+      yield* workspaceSettings.manifest(workspace).pipe(
+        Effect.mapError((failure) => new Error(lineOf(describe(failure)))),
+        Effect.orDie,
+      ),
     )
     const languages = Object.keys(manifest?.languages ?? {})
     const settings = manifest?.settings ?? {}
-    yield* Effect.sync(() => installHostRuntime())
-    const active = yield* loadActive(languages, workspace)
+    const active = yield* servicesOf(languages, workspace)
     const packages = yield* Effect.serviceOption(LanguagePackages)
     yield* Option.match(packages, {
       onNone: () => Effect.void,

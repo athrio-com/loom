@@ -1,28 +1,46 @@
 import { Array, Data, Match, Option, Order, pipe, Schema } from 'effect'
-import { type Diagnostic, type Point, type Position } from '#ast/LoomNode'
+import { memoize } from 'effect/Function'
+import { type Diagnostic, type Point, type Position, shifted } from '#ast/LoomNode'
 import {
   boxKind,
   type BoxNameToken,
   type BoxToken,
   chapterKind,
+  conceptKind,
   conclusionKind,
   discussionKind,
   type FrontmatterBookToken,
   type FrontmatterEntryToken,
+  type FrontmatterKindToken,
   type HeadingTitleToken,
   isLoomKind,
   isPointingKind,
   type LoomKind,
+  type ParameterKeyToken,
+  type ParametersToken,
+  type ParameterToken,
   type ParameterValueToken,
   type PointingKind,
+  valueWords,
+  type SpecifierToken,
   tropeKind,
   type WarpAnchorToken,
   type WarpToken,
+  type Zone,
 } from '#ast/LoomTokens'
-import { boxOf, type LoomWeft, type PreambleWeft, type ProseWeft, type TildeWeft } from '#ast/Weft'
+import {
+  boxOf,
+  type LoomWeft,
+  type PreambleWeft,
+  type ProseWeft,
+  type SectionBodyWeft,
+  standingOf,
+  type TildeWeft,
+} from '#ast/Weft'
 import { ProductSchema, type Provided } from '#ast/ProductAst'
-import { LoomDocumentSchema, type LoomDocument, type LoomSection } from '#ast/LoomAst'
-import { profileOf, symbolAt } from '#ast/LoomSymbol'
+import { type Bearer, LoomDocumentSchema, type LoomDocument, type LoomSection } from '#ast/LoomAst'
+import { profileOf, symbolAt, type SymbolKind } from '#ast/LoomSymbol'
+import { isNode } from '#ast/TreeFold'
 
 export type Location = string
 
@@ -43,10 +61,9 @@ type Modules = ReadonlyMap<Location, LoomModule>
 
 export type SectionRef = { readonly module: Location; readonly section: LoomSection }
 
-const titlesIn = (module: LoomModule): ReadonlyMap<string, SectionRef> =>
+const titlesIn: (module: LoomModule) => ReadonlyMap<string, SectionRef> = memoize((module: LoomModule) =>
   pipe(
-    module.doc.sections,
-    Array.map((section) =>
+    module.doc.sections.map((section) =>
       Option.map(
         Option.fromNullishOr(section.heading.title),
         (title) => [title.source, { module: module.path, section }] as const,
@@ -56,23 +73,24 @@ const titlesIn = (module: LoomModule): ReadonlyMap<string, SectionRef> =>
     Array.reduce(new Map<string, SectionRef>(), (index, [title, ref]) =>
       index.has(title) ? index : new Map(index).set(title, ref),
     ),
-  )
+  ),
+)
 
 export type TitleIndexes = ReadonlyMap<Location, ReadonlyMap<string, SectionRef>>
 
 export const titleIndexes = (modules: Modules): TitleIndexes =>
   new Map(Array.fromIterable(modules.values()).map((m) => [m.path, titlesIn(m)] as const))
 
-type PartRef = {
+export type PartRef = {
   readonly book: Option.Option<string>
   readonly number: Option.Option<string>
   readonly name: Option.Option<string>
 }
 
-type Chapter = {
+export type Chapter = {
   readonly title: string
   readonly number: Option.Option<string>
-  readonly discussion: boolean
+  readonly kind: string
   readonly book: Option.Option<string>
   readonly part: PartRef
   readonly module: LoomModule
@@ -90,7 +108,7 @@ const partKey = (book: Option.Option<string>, number: string): string =>
 const partNamesIn = (modules: Modules): ReadonlyMap<string, string> =>
   new Map(
     Array.getSomes(
-      Array.map(Array.fromIterable(modules.values()), (module) =>
+      Array.fromIterable(modules.values()).map((module) =>
         pipe(
           Option.fromNullishOr(module.doc.frontmatter),
           Option.flatMap((fm) =>
@@ -143,61 +161,137 @@ export const isBookLoom = (module: LoomModule): boolean =>
       fm.partName === undefined,
   )
 
+export const claimedKind = (module: LoomModule): Option.Option<FrontmatterKindToken> =>
+  Option.filter(
+    Option.fromNullishOr(module.doc.frontmatter?.kind),
+    (named) => named.zone !== undefined,
+  )
+
+export const loomKindOf = (module: LoomModule): string =>
+  module.doc.frontmatter?.discussion !== undefined
+    ? discussionKind
+    : Option.getOrElse(
+        Option.map(claimedKind(module), (named) => named.value),
+        () => chapterKind,
+      )
+
+export const zoneOf = (module: LoomModule): Zone =>
+  module.doc.frontmatter?.discussion !== undefined
+    ? 'back'
+    : Option.getOrElse(
+        Option.flatMap(claimedKind(module), (named) => Option.fromNullishOr(named.zone)),
+        (): Zone => 'body',
+      )
+
+export const ordinalOf = (module: LoomModule): Option.Option<string> =>
+  pipe(
+    Option.fromNullishOr(module.doc.frontmatter?.chapter ?? module.doc.frontmatter?.discussion),
+    Option.map((ordinal) => ordinal.value),
+    Option.orElse(() => Option.map(claimedKind(module), (named) => named.number)),
+    Option.filter((ordinal) => ordinal !== ''),
+  )
+
 const chaptersIn = (modules: Modules): ReadonlyArray<Chapter> => {
   const names = partNamesIn(modules)
-  return pipe(
-    Array.fromIterable(modules.values()),
-    Array.filter((module) => !isBookLoom(module)),
-    Array.map((module) =>
-      Option.map(chapterTitleToken(module), (title) => ({
-        title: title.source,
-        number: pipe(
-          Option.fromNullishOr(
-            module.doc.frontmatter?.chapter ?? module.doc.frontmatter?.discussion,
-          ),
-          Option.map((ordinal) => ordinal.value),
-          Option.filter((ordinal) => ordinal !== ''),
-        ),
-        discussion: module.doc.frontmatter?.discussion !== undefined,
-        book: bookOf(module),
-        part: partOf(names, module),
-        module,
-      })),
-    ),
-    Array.getSomes,
+  return Array.getSomes(
+    Array.fromIterable(modules.values())
+      .filter((module) => !isBookLoom(module))
+      .map((module) =>
+        Option.map(chapterTitleToken(module), (title) => ({
+          title: title.source,
+          number: ordinalOf(module),
+          kind: loomKindOf(module),
+          book: bookOf(module),
+          part: partOf(names, module),
+          module,
+        })),
+      ),
   )
 }
 
 const openingSectionOf = (module: LoomModule): Option.Option<LoomSection> =>
   Array.findFirst(module.doc.sections, (section) => section.heading.title !== undefined)
 
+type Filed = ReadonlyMap<string, ReadonlyArray<Chapter>>
+
+type ChapterIndex = {
+  readonly loom: ReadonlyMap<Location, Chapter>
+  readonly title: Filed
+  readonly number: Filed
+  readonly partName: Filed
+  readonly partNumber: Filed
+}
+
+type Entry = readonly [key: string, chapter: Chapter]
+
+const sameKey = (one: Entry, other: Entry): boolean => one[0] === other[0]
+
+const filedOf = (
+  entries: Array.NonEmptyReadonlyArray<Entry>,
+): readonly [string, ReadonlyArray<Chapter>] => [
+  Array.headNonEmpty(entries)[0],
+  entries.map(([, chapter]) => chapter),
+]
+
+const groupedBy = (
+  chapters: ReadonlyArray<Chapter>,
+  keysOf: (chapter: Chapter) => ReadonlyArray<string>,
+): Filed => {
+  const entries = Array.sortWith(
+    chapters.flatMap((chapter) => keysOf(chapter).map((key): Entry => [key, chapter])),
+    (entry: Entry) => entry[0],
+    Order.String,
+  )
+  return new Map(
+    Array.isReadonlyArrayNonEmpty(entries) ? Array.groupWith(entries, sameKey).map(filedOf) : [],
+  )
+}
+
+const chapterIndexOf = (chapters: ReadonlyArray<Chapter>): ChapterIndex => ({
+  loom: new Map(chapters.map((chapter) => [chapter.module.path, chapter] as const)),
+  title: groupedBy(chapters, (chapter) => [chapter.title]),
+  number: groupedBy(chapters, (chapter) => Option.toArray(chapter.number)),
+  partName: groupedBy(chapters, (chapter) => Option.toArray(chapter.part.name)),
+  partNumber: groupedBy(chapters, (chapter) => Option.toArray(chapter.part.number)),
+})
+
+const filedUnder = (filed: Filed, key: string): ReadonlyArray<Chapter> =>
+  Option.getOrElse(Option.fromNullishOr(filed.get(key)), (): ReadonlyArray<Chapter> => [])
+
 export type Catalogue = {
   readonly modules: Modules
   readonly titles: TitleIndexes
   readonly chapters: ReadonlyArray<Chapter>
+  readonly chaptersBy: ChapterIndex
+  readonly kinds: ReadonlyArray<string>
   readonly boxes: ReadonlyMap<Location, ReadonlyArray<BoxRef>>
   readonly concepts: ReadonlyArray<ConceptRef>
   readonly links: ReadonlySet<string>
   readonly books: ReadonlySet<string>
 }
 
-export const catalogueOf = (modules: Modules): Catalogue => ({
-  modules,
-  titles: titleIndexes(modules),
-  chapters: chaptersIn(modules),
-  boxes: new Map(
-    Array.map(Array.fromIterable(modules.values()), (module) => [
-      module.path,
-      pointingBoxesOf(module),
-    ]),
-  ),
-  concepts: Array.flatMap(Array.fromIterable(modules.values()), conceptsOf),
-  links: new Set(
-    Array.flatMap(Array.fromIterable(modules.values()), (module) =>
-      Array.map(linksOf(module), (anchor) => linkKey(module.path, anchor)),
+const kindsAmong = (chapters: ReadonlyArray<Chapter>): ReadonlyArray<string> =>
+  Array.dedupe(chapters.map((chapter) => chapter.kind))
+
+export const catalogueOf: (modules: Modules) => Catalogue = memoize((modules: Modules) => {
+  const chapters = chaptersIn(modules)
+  return {
+    modules,
+    titles: titleIndexes(modules),
+    chapters,
+    chaptersBy: chapterIndexOf(chapters),
+    kinds: kindsAmong(chapters),
+    boxes: new Map(
+      Array.fromIterable(modules.values()).map((module) => [module.path, pointingBoxesOf(module)]),
     ),
-  ),
-  books: new Set(Array.getSomes(Array.map(Array.fromIterable(modules.values()), bookOf))),
+    concepts: Array.fromIterable(modules.values()).flatMap(conceptsOf),
+    links: new Set(
+      Array.fromIterable(modules.values()).flatMap((module) =>
+        linksOf(module).map((anchor) => linkKey(module.path, anchor)),
+      ),
+    ),
+    books: new Set(Array.getSomes(Array.fromIterable(modules.values()).map(bookOf))),
+  }
 })
 
 const bookAt = (catalogue: Catalogue, from: Location): Option.Option<string> =>
@@ -226,19 +320,22 @@ export type Step = {
 
 export type Trail = Array.NonEmptyReadonlyArray<Step>
 
+const numberedName = /^(.*\S)\s+(\S+)$/
+
 const numberIn = (keyword: string, name: string): Option.Option<string> =>
-  Option.fromNullishOr(new RegExp(`^${keyword}\\s+(\\S+)$`).exec(name)?.[1])
+  pipe(
+    Option.fromNullishOr(numberedName.exec(name)),
+    Option.filter((found) => found[1] === keyword),
+    Option.flatMapNullishOr((found) => found[2]),
+  )
 
 const chaptersWithin = (
-  catalogue: Catalogue,
+  chapters: ReadonlyArray<Chapter>,
   book: Option.Option<string>,
   part: Option.Option<PartRef>,
-  test: (chapter: Chapter) => boolean,
 ): ReadonlyArray<Chapter> =>
-  Array.filter(
-    catalogue.chapters,
+  chapters.filter(
     (chapter) =>
-      test(chapter) &&
       sameBook(chapter.book, book) &&
       Option.match(part, {
         onNone: () => true,
@@ -246,17 +343,13 @@ const chaptersWithin = (
       }),
   )
 
-const partsWhere = (
-  catalogue: Catalogue,
+const partAmong = (
+  chapters: ReadonlyArray<Chapter>,
   book: Option.Option<string>,
-  test: (part: PartRef) => boolean,
 ): ReadonlyArray<PartRef> =>
   Option.toArray(
     Option.map(
-      Array.findFirst(
-        catalogue.chapters,
-        (chapter) => sameBook(chapter.book, book) && test(chapter.part),
-      ),
+      Array.findFirst(chapters, (chapter) => sameBook(chapter.book, book)),
       (chapter) => chapter.part,
     ),
   )
@@ -271,23 +364,18 @@ const numberedSteps = (
   catalogue: Catalogue,
   book: Option.Option<string>,
   part: Option.Option<PartRef>,
-  keyword: string,
-  discussion: boolean,
+  kind: string,
   step: (place: Place) => Step,
   segment: Segment,
 ): ReadonlyArray<Step> =>
-  Option.match(numberIn(keyword, segment.text), {
+  Option.match(numberIn(kind, segment.text), {
     onNone: (): ReadonlyArray<Step> => [],
     onSome: (number) =>
-      Array.map(
-        chaptersWithin(
-          catalogue,
-          book,
-          part,
-          (chapter) => chapter.discussion === discussion && Option.contains(chapter.number, number),
-        ),
-        (chapter) => step(Place.Chapter({ chapter })),
-      ),
+      chaptersWithin(
+        filedUnder(catalogue.chaptersBy.number, number).filter((chapter) => chapter.kind === kind),
+        book,
+        part,
+      ).map((chapter) => step(Place.Chapter({ chapter }))),
   })
 
 const stepsNamed = (
@@ -303,24 +391,22 @@ const stepsNamed = (
     book: Option.Option<string>,
     part: Option.Option<PartRef>,
   ): ReadonlyArray<Step> => [
-    ...Array.map(
-      chaptersWithin(catalogue, book, part, (chapter) => chapter.title === segment.text),
+    ...chaptersWithin(filedUnder(catalogue.chaptersBy.title, segment.text), book, part).map(
       (chapter) => step(false)(Place.Chapter({ chapter })),
     ),
-    ...numberedSteps(catalogue, book, part, 'Chapter', false, step(true), segment),
-    ...numberedSteps(catalogue, book, part, 'Discussion', true, step(true), segment),
+    ...catalogue.kinds.flatMap((kind) =>
+      numberedSteps(catalogue, book, part, kind, step(true), segment),
+    ),
   ]
   const bookSteps = (book: Option.Option<string>): ReadonlyArray<Step> => [
-    ...Array.map(
-      partsWhere(catalogue, book, (part) => Option.contains(part.name, segment.text)),
-      (part) => step(false)(Place.Part({ part })),
+    ...partAmong(filedUnder(catalogue.chaptersBy.partName, segment.text), book).map((part) =>
+      step(false)(Place.Part({ part })),
     ),
     ...Option.match(numberIn('Part', segment.text), {
       onNone: (): ReadonlyArray<Step> => [],
       onSome: (number) =>
-        Array.map(
-          partsWhere(catalogue, book, (part) => Option.contains(part.number, number)),
-          (part) => step(true)(Place.Part({ part })),
+        partAmong(filedUnder(catalogue.chaptersBy.partNumber, number), book).map((part) =>
+          step(true)(Place.Part({ part })),
         ),
     }),
     ...chapterSteps(book, Option.none()),
@@ -331,27 +417,32 @@ const stepsNamed = (
       ...bookSteps(own),
     ],
     onSome: (place) =>
-      Match.value(place).pipe(
-        Match.tag('Book', ({ book }) => bookSteps(Option.some(book))),
-        Match.tag('Part', ({ part }) => chapterSteps(part.book, Option.some(part))),
-        Match.tag('Chapter', ({ chapter }) =>
+      Place.$match(place, {
+        Book: ({ book }) => bookSteps(Option.some(book)),
+        Part: ({ part }) => chapterSteps(part.book, Option.some(part)),
+        Chapter: ({ chapter }) =>
           Option.toArray(
-            Option.orElse(
+            pipe(
               Option.map(sectionTitled(catalogue, chapter.module.path, segment.text), (ref) =>
                 step(false)(Place.Section({ ref })),
               ),
-              () =>
+              Option.orElse(() =>
                 Option.map(boxNamed(catalogue, chapter.module.path, segment.text), (ref) => ({
                   ...step(false)(boxPlace(catalogue, ref)),
                   through: throughOf(ref),
                 })),
+              ),
+              Option.orElse(() =>
+                Option.map(
+                  conceptNamedIn(catalogue, chapter.module.path, segment.text),
+                  (concept) => step(false)(Place.Section({ ref: conceptSectionOf(concept) })),
+                ),
+              ),
             ),
           ),
-        ),
-        Match.tag('Section', (): ReadonlyArray<Step> => []),
-        Match.tag('Box', (): ReadonlyArray<Step> => []),
-        Match.exhaustive,
-      ),
+        Section: (): ReadonlyArray<Step> => [],
+        Box: (): ReadonlyArray<Step> => [],
+      }),
   })
 }
 
@@ -371,21 +462,18 @@ const walk = (
   Array.matchLeft(segments, {
     onEmpty: () => finished(trail),
     onNonEmpty: (segment, rest) =>
-      Array.flatMap(
-        stepsNamed(
-          catalogue,
-          own,
-          Option.map(Array.last(trail), (step) => step.place),
-          segment,
-        ),
-        (step) => walk(catalogue, own, Array.append(trail, step), rest),
-      ),
+      stepsNamed(
+        catalogue,
+        own,
+        Option.map(Array.last(trail), (step) => step.place),
+        segment,
+      ).flatMap((step) => walk(catalogue, own, Array.append(trail, step), rest)),
   })
 
 const whole = (name: string): Segment => ({ text: name, start: 0, end: name.length })
 
 const segmentsOf = (name: string): ReadonlyArray<Segment> =>
-  Array.map(Array.fromIterable(name.matchAll(/[^,]+/g)), (match) => {
+  Array.fromIterable(name.matchAll(/[^,]+/g)).map((match) => {
     const text = match[0].trim()
     const start = match.index + match[0].length - match[0].trimStart().length
     return { text, start, end: start + text.length }
@@ -406,7 +494,7 @@ const sectionTrail = (catalogue: Catalogue, module: Location, name: string): Rea
 const nothingFound: ReadonlyArray<Trail> = []
 
 const nearest = (lookups: ReadonlyArray<() => ReadonlyArray<Trail>>): ReadonlyArray<Trail> =>
-  Array.reduce(lookups, nothingFound, (found, lookup) => (found.length > 0 ? found : lookup()))
+  lookups.reduce((found, lookup) => (found.length > 0 ? found : lookup()), nothingFound)
 
 const chapterTrails = (
   catalogue: Catalogue,
@@ -441,20 +529,19 @@ export const anchorTrails = (
 export const sectionOf = (trail: Trail): Option.Option<SectionRef> =>
   placeSectionOf(Array.lastNonEmpty(trail).place)
 
-const placeSectionOf = (place: Place): Option.Option<SectionRef> =>
-  Match.value(place).pipe(
-    Match.tag('Section', ({ ref }) => Option.some(ref)),
-    Match.tag('Chapter', ({ chapter }) =>
-      Option.map(openingSectionOf(chapter.module), (section) => ({
-        module: chapter.module.path,
-        section,
-      })),
-    ),
-    Match.tag('Book', () => Option.none<SectionRef>()),
-    Match.tag('Part', () => Option.none<SectionRef>()),
-    Match.tag('Box', () => Option.none<SectionRef>()),
-    Match.exhaustive,
-  )
+const placeSectionOf: (place: Place) => Option.Option<SectionRef> = Match.type<Place>().pipe(
+  Match.tag('Section', ({ ref }) => Option.some(ref)),
+  Match.tag('Chapter', ({ chapter }) =>
+    Option.map(openingSectionOf(chapter.module), (section) => ({
+      module: chapter.module.path,
+      section,
+    })),
+  ),
+  Match.tag('Book', () => Option.none<SectionRef>()),
+  Match.tag('Part', () => Option.none<SectionRef>()),
+  Match.tag('Box', () => Option.none<SectionRef>()),
+  Match.exhaustive,
+)
 
 const soleTrail = (trails: ReadonlyArray<Trail>): Option.Option<Trail> =>
   trails.length === 1 ? Array.head(trails) : Option.none()
@@ -493,8 +580,8 @@ export const tropeEntryModuleOf = (
 ): Option.Option<LoomModule> =>
   Option.map(tropeEntryChapterOf(catalogue, from, name), (chapter) => chapter.module)
 
-const chapterOf = (catalogue: Catalogue, module: Location): Option.Option<Chapter> =>
-  Array.findFirst(catalogue.chapters, (chapter) => chapter.module.path === module)
+export const chapterOf = (catalogue: Catalogue, module: Location): Option.Option<Chapter> =>
+  Option.fromNullishOr(catalogue.chaptersBy.loom.get(module))
 
 const throughPart = (
   chapter: Chapter,
@@ -511,53 +598,55 @@ const throughBook = (
   ...paths,
   ...Option.match(chapter.book, {
     onNone: (): ReadonlyArray<ReadonlyArray<string>> => [],
-    onSome: (book) => Array.map(paths, (path) => [book, ...path]),
+    onSome: (book) => paths.map((path) => [book, ...path]),
   }),
 ]
 
-const namesFor = (catalogue: Catalogue, place: Place): ReadonlyArray<ReadonlyArray<string>> =>
-  Match.value(place).pipe(
-    Match.tag('Chapter', ({ chapter }) =>
-      throughBook(chapter, throughPart(chapter, [chapter.title])),
-    ),
-    Match.tag('Section', ({ ref }) =>
-      Option.match(
-        Option.all([
-          chapterOf(catalogue, ref.module),
-          Option.fromNullishOr(ref.section.heading.title),
-        ]),
-        {
-          onNone: (): ReadonlyArray<ReadonlyArray<string>> => [],
-          onSome: ([chapter, title]) =>
-            throughBook(chapter, throughPart(chapter, [chapter.title, title.source])),
-        },
-      ),
-    ),
-    Match.tag('Box', ({ ref }) =>
-      Option.match(chapterOf(catalogue, ref.module), {
+const namesFor = Match.fn((_catalogue: Catalogue, place: Place) => place).pipe(
+  Match.withReturnType<ReadonlyArray<ReadonlyArray<string>>>(),
+  Match.tag('Chapter', ({ chapter }) =>
+    throughBook(chapter, throughPart(chapter, [chapter.title])),
+  ),
+  Match.tag('Section', ({ ref }, catalogue) =>
+    Option.match(
+      Option.all([
+        chapterOf(catalogue, ref.module),
+        Option.fromNullishOr(ref.section.heading.title),
+      ]),
+      {
         onNone: (): ReadonlyArray<ReadonlyArray<string>> => [],
-        onSome: (chapter) =>
-          throughBook(chapter, throughPart(chapter, [chapter.title, ref.name.value])),
-      }),
+        onSome: ([chapter, title]) =>
+          throughBook(chapter, throughPart(chapter, [chapter.title, title.source])),
+      },
     ),
-    Match.tag('Book', (): ReadonlyArray<ReadonlyArray<string>> => []),
-    Match.tag('Part', (): ReadonlyArray<ReadonlyArray<string>> => []),
-    Match.exhaustive,
-  )
+  ),
+  Match.tag('Box', ({ ref }, catalogue) =>
+    Option.match(chapterOf(catalogue, ref.module), {
+      onNone: (): ReadonlyArray<ReadonlyArray<string>> => [],
+      onSome: (chapter) =>
+        throughBook(chapter, throughPart(chapter, [chapter.title, ref.name.value])),
+    }),
+  ),
+  Match.tag('Book', (): ReadonlyArray<ReadonlyArray<string>> => []),
+  Match.tag('Part', (): ReadonlyArray<ReadonlyArray<string>> => []),
+  Match.exhaustive,
+)
 
-const samePlace = (place: Place, other: Place): boolean =>
-  Match.value(place).pipe(
-    Match.tag('Book', ({ book }) => other._tag === 'Book' && other.book === book),
-    Match.tag('Part', ({ part }) => other._tag === 'Part' && samePart(part, other.part)),
-    Match.tag(
-      'Chapter',
-      ({ chapter }) =>
-        other._tag === 'Chapter' && other.chapter.module.path === chapter.module.path,
+const samePlace = Match.fn((place: Place, _other: Place) => place).pipe(
+  Match.withReturnType<boolean>(),
+  Match.tag('Book', ({ book }, _place, other) => other._tag === 'Book' && other.book === book),
+  Match.tag('Part', ({ part }, _place, other) =>
+    other._tag === 'Part' && samePart(part, other.part),
+  ),
+  Match.tag(
+    'Chapter',
+    ({ chapter }, _place, other) =>
+      other._tag === 'Chapter' && other.chapter.module.path === chapter.module.path,
     ),
-    Match.tag('Section', ({ ref }) => namesSection(ref)(other)),
-    Match.tag('Box', ({ ref }) => namesBox(ref)(other)),
-    Match.exhaustive,
-  )
+  Match.tag('Section', ({ ref }, _place, other) => namesSection(ref)(other)),
+  Match.tag('Box', ({ ref }, _place, other) => namesBox(ref)(other)),
+  Match.exhaustive,
+)
 
 const leadsTo =
   (catalogue: Catalogue, from: Location, place: Place) =>
@@ -566,26 +655,68 @@ const leadsTo =
       samePlace(Array.lastNonEmpty(trail).place, place),
     )
 
+const formNamesFor = (
+  catalogue: Catalogue,
+  place: Place,
+  said: string,
+): ReadonlyArray<ReadonlyArray<string>> =>
+  place._tag !== 'Section'
+    ? []
+    : pipe(
+        conceptAt(catalogue, place.ref),
+        Option.filter((concept) =>
+          conceptNames(concept).some((name) => foldFirst(name) === foldFirst(said)),
+        ),
+        Option.flatMap((concept) => chapterOf(catalogue, concept.module)),
+        Option.match({
+          onNone: (): ReadonlyArray<ReadonlyArray<string>> => [],
+          onSome: (chapter) => throughBook(chapter, throughPart(chapter, [chapter.title, said])),
+        }),
+      )
+
 export const pathsTo = (
   catalogue: Catalogue,
   from: Location,
   trails: ReadonlyArray<Trail>,
 ): ReadonlyArray<string> =>
   Array.getSomes(
-    Array.map(trails, (trail) => {
-      const place = Array.lastNonEmpty(trail).place
+    trails.map((trail) => {
+      const last = Array.lastNonEmpty(trail)
       return Array.findFirst(
-        Array.map(namesFor(catalogue, place), (names) => Array.join(names, ', ')),
-        leadsTo(catalogue, from, place),
+        [
+          ...formNamesFor(catalogue, last.place, last.segment.text),
+          ...namesFor(catalogue, last.place),
+        ].map((names) => names.join(', ')),
+        leadsTo(catalogue, from, last.place),
       )
     }),
   )
 
-const anchorsOf = (section: LoomSection): ReadonlyArray<WarpAnchorToken> =>
-  pipe(
-    [...section.preamble, ...section.code],
-    Array.flatMap((weft) => weft.anchors),
+export const conceptPathOf = (
+  catalogue: Catalogue,
+  from: Location,
+  concept: ConceptRef,
+  form: string,
+): Option.Option<string> =>
+  Array.head(
+    pathsTo(catalogue, from, [
+      [
+        {
+          segment: whole(form),
+          place: Place.Section({ ref: conceptSectionOf(concept) }),
+          numbered: false,
+          through: Option.none(),
+        },
+      ],
+    ]),
   )
+
+const anchorsOf = (section: LoomSection): ReadonlyArray<WarpAnchorToken> =>
+  [...section.preamble, ...section.code].flatMap((weft) => weft.anchors)
+
+const anchorsIn: (module: LoomModule) => ReadonlyArray<WarpAnchorToken> = memoize(
+  (module: LoomModule) => module.doc.sections.flatMap(anchorsOf),
+)
 
 export type OpenedBox = {
   readonly box: BoxToken
@@ -604,42 +735,49 @@ export type BoxRef = OpenedBox & {
 
 const linesOf = (doc: LoomDocument): ReadonlyArray<LoomWeft> => [
   ...doc.preamble,
-  ...Array.flatMap(doc.sections, (section) => [...section.preamble, ...section.code]),
+  ...doc.sections.flatMap((section) => [...section.preamble, ...section.code]),
 ]
 
-const closesBox = (weft: LoomWeft): boolean =>
-  Option.exists(boxOf(weft), (box) => box.side === 'close')
+type BoxMark = { readonly box: BoxToken; readonly line: LoomWeft; readonly at: number }
 
-const boxFrom = (
-  lines: Array.NonEmptyReadonlyArray<LoomWeft>,
-): readonly [Option.Option<OpenedBox>, ReadonlyArray<LoomWeft>] => {
-  const opener = Array.headNonEmpty(lines)
-  const rest = Array.tailNonEmpty(lines)
-  return Option.match(
-    Option.filter(boxOf(opener), (box) => box.side === 'open'),
-    {
-      onNone: () => [Option.none(), rest],
-      onSome: (box) => {
-        const end = Option.getOrElse(Array.findFirstIndex(rest, closesBox), () => rest.length)
-        return [
-          Option.some({
-            box,
-            opener,
-            body: Array.take(rest, end),
-            closer: Array.get(rest, end),
-          }),
-          Array.drop(rest, end + 1),
-        ]
-      },
-    },
+const marksIn = (lines: ReadonlyArray<LoomWeft>): ReadonlyArray<BoxMark> =>
+  Array.getSomes(
+    lines.map((line, at) => Option.map(boxOf(line), (box): BoxMark => ({ box, line, at }))),
   )
-}
+
+const boxAfter =
+  (lines: ReadonlyArray<LoomWeft>) =>
+  (marks: ReadonlyArray<BoxMark>): Option.Option<readonly [OpenedBox, ReadonlyArray<BoxMark>]> =>
+    Array.matchLeft(
+      Array.dropWhile(marks, (mark) => mark.box.side !== 'open'),
+      {
+        onEmpty: () => Option.none(),
+        onNonEmpty: (opener, later) => {
+          const fromCloser = Array.dropWhile(later, (mark) => mark.box.side !== 'close')
+          const closer = Array.head(fromCloser)
+          const end = Option.match(closer, {
+            onNone: () => lines.length,
+            onSome: (mark) => mark.at,
+          })
+          return Option.some([
+            {
+              box: opener.box,
+              opener: opener.line,
+              body: lines.slice(opener.at + 1, end),
+              closer: Option.map(closer, (mark) => mark.line),
+            },
+            Array.drop(fromCloser, 1),
+          ] as const)
+        },
+      },
+    )
 
 const boxesAmong = (lines: ReadonlyArray<LoomWeft>): ReadonlyArray<OpenedBox> =>
-  Array.getSomes(Array.chop(lines, boxFrom))
+  Array.unfold(marksIn(lines), boxAfter(lines))
 
-export const openedBoxesOf = (doc: LoomDocument): ReadonlyArray<OpenedBox> =>
-  boxesAmong(linesOf(doc))
+export const openedBoxesOf: (doc: LoomDocument) => ReadonlyArray<OpenedBox> = memoize(
+  (doc: LoomDocument) => boxesAmong(linesOf(doc)),
+)
 
 export const captionOf = (opened: OpenedBox): string =>
   Option.getOrElse(
@@ -659,9 +797,9 @@ const parameterValues = (box: BoxToken, key: string): ReadonlyArray<ParameterVal
     Option.getOrElse((): ReadonlyArray<ParameterValueToken> => []),
   )
 
-const pointingBoxesOf = (module: LoomModule): ReadonlyArray<BoxRef> =>
+const pointingBoxesOf: (module: LoomModule) => ReadonlyArray<BoxRef> = memoize((module: LoomModule) =>
   Array.getSomes(
-    Array.map(openedBoxesOf(module.doc), (opened) => {
+    openedBoxesOf(module.doc).map((opened) => {
       const kind = boxKind(opened.box)
       return isPointingKind(kind)
         ? Option.map(Option.fromNullishOr(opened.box.name), (name): BoxRef => ({
@@ -674,24 +812,23 @@ const pointingBoxesOf = (module: LoomModule): ReadonlyArray<BoxRef> =>
           }))
         : Option.none()
     }),
-  )
+  ),
+)
 
 const boxesIn = (catalogue: Catalogue, module: Location): ReadonlyArray<BoxRef> =>
   Option.getOrElse(Option.fromNullishOr(catalogue.boxes.get(module)), () => [])
 
 const boxTarget = (catalogue: Catalogue, ref: BoxRef): Option.Option<Chapter> => {
-  const titled = (chapter: Chapter): boolean =>
-    chapter.discussion === (ref.kind === discussionKind) && chapter.title === ref.name.value
+  const titled = filedUnder(catalogue.chaptersBy.title, ref.name.value).filter(
+    (chapter) => chapter.kind === ref.kind,
+  )
   return ref.kind === tropeKind
     ? Option.none()
     : Option.orElse(
         Option.flatMap(chapterOf(catalogue, ref.module), (own) =>
-          Array.head(chaptersWithin(catalogue, own.book, Option.some(own.part), titled)),
+          Array.head(chaptersWithin(titled, own.book, Option.some(own.part))),
         ),
-        () =>
-          Array.head(
-            chaptersWithin(catalogue, bookAt(catalogue, ref.module), Option.none(), titled),
-          ),
+        () => Array.head(chaptersWithin(titled, bookAt(catalogue, ref.module), Option.none())),
       )
 }
 
@@ -750,22 +887,6 @@ const sameBox =
     other.module === target.module &&
     other.name.position.start.offset === target.name.position.start.offset
 
-const valueLocation = (ref: BoxRef): Option.Option<CorpusLocation> =>
-  pipe(
-    ref.anchors,
-    Option.filter((value) => !value.value.includes(',')),
-    Option.map((value): CorpusLocation => {
-      const quoted = value.source.startsWith('"') ? 1 : 0
-      return {
-        path: ref.module,
-        position: {
-          start: shifted(value.position.start, quoted),
-          end: shifted(value.position.end, -quoted),
-        },
-      }
-    }),
-  )
-
 export const promisedThrough = (
   catalogue: Catalogue,
   from: Location,
@@ -790,41 +911,139 @@ export const tropeContractsIn = (
   catalogue: Catalogue,
   path: Location,
 ): ReadonlyArray<TropeContract> =>
-  pipe(
-    boxesIn(catalogue, path),
-    Array.filter((ref) => ref.kind === tropeKind && Array.isReadonlyArrayNonEmpty(ref.provides)),
-    Array.flatMap((ref) =>
+  boxesIn(catalogue, path)
+    .filter((ref) => ref.kind === tropeKind && Array.isReadonlyArrayNonEmpty(ref.provides))
+    .flatMap((ref) =>
       Option.toArray(
         Option.map(
           Option.flatMap(tropePlaceOf(catalogue, ref), placeSectionOf),
           (entry): TropeContract => ({ trope: ref.name.value, entry, provides: providedOf(ref) }),
         ),
       ),
-    ),
-  )
+    )
 
 const providedOf = (ref: BoxRef): ReadonlyArray<Provided> =>
-  Array.map(ref.provides, (value): Provided => ({ name: value.value, at: value.position }))
-
-const tropeValuesNaming = (
-  catalogue: Catalogue,
-  names: (place: Place) => boolean,
-): ReadonlyArray<CorpusLocation> =>
-  pipe(
-    Array.flatten(Array.fromIterable(catalogue.boxes.values())),
-    Array.filter((ref) => Option.exists(tropePlaceOf(catalogue, ref), names)),
-    Array.flatMap((ref) => Option.toArray(valueLocation(ref))),
-  )
+  ref.provides.map((value): Provided => ({ name: value.value, at: value.position }))
 
 const boxesPointingTo = (catalogue: Catalogue, chapter: Chapter): ReadonlyArray<BoxRef> =>
-  Array.filter(Array.flatten(Array.fromIterable(catalogue.boxes.values())), (ref) =>
-    Option.exists(boxTarget(catalogue, ref), (found) => found.module.path === chapter.module.path),
-  )
+  Array.fromIterable(catalogue.boxes.values())
+    .flat()
+    .filter((ref) =>
+      Option.exists(
+        boxTarget(catalogue, ref),
+        (found) => found.module.path === chapter.module.path,
+      ),
+    )
 
 const boxesNaming = (catalogue: Catalogue, chapter: Chapter): ReadonlyArray<CorpusLocation> => [
-  ...Array.map(boxesPointingTo(catalogue, chapter), boxLocation),
-  ...tropeValuesNaming(catalogue, (place) => namesChapter(chapter)(place)),
+  ...boxesPointingTo(catalogue, chapter).map(boxLocation),
+  ...referencesNaming(
+    catalogue,
+    (step) => !step.numbered && Option.isNone(step.through) && namesChapter(chapter)(step.place),
+  ),
 ]
+
+export type HeldReference = {
+  readonly on: 'heading' | 'anchor' | 'box'
+  readonly key: string
+  readonly value: ParameterValueToken
+  readonly section: Option.Option<LoomSection>
+}
+
+type Braces = SpecifierToken | ParametersToken
+
+const referringIn =
+  (on: HeldReference['on'], section: Option.Option<LoomSection>) =>
+  (braces: Braces | undefined): ReadonlyArray<HeldReference> =>
+    parametersIn(braces)
+      .filter((parameter) => parameter.refers === true)
+      .flatMap((parameter) =>
+        parameter.values.map((value): HeldReference => ({
+          on,
+          key: parameter.key.value,
+          value,
+          section,
+        })),
+      )
+
+const referencesAmong = (
+  section: Option.Option<LoomSection>,
+  lines: ReadonlyArray<PreambleWeft | SectionBodyWeft>,
+): ReadonlyArray<HeldReference> =>
+  lines.flatMap((line) => [
+    ...line.anchors.flatMap((anchor) => referringIn('anchor', section)(anchor.specifier)),
+    ...Option.match(boxOf(line), {
+      onNone: (): ReadonlyArray<HeldReference> => [],
+      onSome: (box) => referringIn('box', section)(box.specifier),
+    }),
+  ])
+
+export const referencesOf: (module: LoomModule) => ReadonlyArray<HeldReference> = memoize(
+  (module: LoomModule) => [
+    ...referencesAmong(Option.none(), module.doc.preamble),
+    ...module.doc.sections.flatMap((section) => [
+      ...referringIn('heading', Option.some(section))(section.heading.specifier),
+      ...referencesAmong(Option.some(section), [...section.preamble, ...section.code]),
+    ]),
+  ],
+)
+
+export const isTropeEntry = (held: HeldReference): boolean =>
+  held.on === 'box' && held.key === 'anchors'
+
+export const referenceTrails = (
+  catalogue: Catalogue,
+  from: Location,
+  held: HeldReference,
+): ReadonlyArray<Trail> =>
+  trailsOf(isTropeEntry(held) ? { ...catalogue, boxes: new Map() } : catalogue, from, held.value.value)
+
+export const resolveReference = (
+  catalogue: Catalogue,
+  from: Location,
+  held: HeldReference,
+): Option.Option<SectionRef> =>
+  Option.flatMap(soleTrail(referenceTrails(catalogue, from, held)), sectionOf)
+
+const valueSpan = (
+  path: Location,
+  value: ParameterValueToken,
+  segment: Segment,
+): Option.Option<CorpusLocation> => {
+  const words = valueWords(value)
+  return textWithin(value) === value.value
+    ? Option.some({
+        path,
+        position: {
+          start: shifted(words.start, segment.start),
+          end: shifted(words.start, segment.end),
+        },
+      })
+    : Option.none()
+}
+
+const textWithin = (value: ParameterValueToken): string => {
+  const words = valueWords(value)
+  return value.source.slice(
+    words.start.offset - value.position.start.offset,
+    value.source.length - (value.position.end.offset - words.end.offset),
+  )
+}
+
+const referencesNaming = (
+  catalogue: Catalogue,
+  names: (step: Step) => boolean,
+): ReadonlyArray<CorpusLocation> =>
+  Array.fromIterable(catalogue.modules.values()).flatMap((module) =>
+    referencesOf(module).flatMap((held) =>
+      Option.match(soleTrail(referenceTrails(catalogue, module.path, held)), {
+        onNone: (): ReadonlyArray<Step> => [],
+        onSome: (trail) => trail,
+      })
+        .filter(names)
+        .flatMap((step) => Option.toArray(valueSpan(module.path, held.value, step.segment))),
+    ),
+  )
 
 export type ConceptForm = { readonly value: string; readonly position: Position }
 
@@ -836,14 +1055,13 @@ export type ConceptRef = {
   readonly definition: string
 }
 
-export const isConceptSection = (section: LoomSection): boolean =>
-  section.heading.specifier?.label.value.toLowerCase() === 'concept'
+export const isConceptSection = (section: LoomSection): boolean => section.kind === conceptKind
 
 const isFormsLine = (line: LoomWeft): boolean => /^Lexical forms:\s*$/.test(line.source.trim())
 
 const formItem = /^[-*]\s+(\S.*?)\s*$/
 
-const formsLineOf = (section: LoomSection): Option.Option<LoomWeft> =>
+const formsLineOf = (section: LoomSection): Option.Option<PreambleWeft> =>
   Array.findFirst(section.preamble, isFormsLine)
 
 export const definitionLinesOf = (section: LoomSection): ReadonlyArray<PreambleWeft> =>
@@ -867,7 +1085,7 @@ const plainSource = (line: PreambleWeft): string =>
   )
 
 const definitionOf = (section: LoomSection): string =>
-  tidy(Array.join(Array.map(definitionLinesOf(section), plainSource), ''))
+  tidy(definitionLinesOf(section).map(plainSource).join(''))
 
 const formOf = (line: LoomWeft): Option.Option<ConceptForm> =>
   Option.map(Option.fromNullishOr(formItem.exec(line.source.trim())?.[1]), (value) => {
@@ -881,25 +1099,28 @@ const formOf = (line: LoomWeft): Option.Option<ConceptForm> =>
     }
   })
 
-const formsOf = (section: LoomSection): ReadonlyArray<ConceptForm> =>
+const formItemsOf = (section: LoomSection): ReadonlyArray<PreambleWeft> =>
   pipe(
     Array.findFirstIndex(section.preamble, isFormsLine),
     Option.map((at) =>
-      Array.getSomes(
-        Array.map(
-          Array.takeWhile(Array.drop(section.preamble, at + 1), (line) =>
-            formItem.test(line.source.trim()),
-          ),
-          formOf,
-        ),
+      Array.takeWhile(Array.drop(section.preamble, at + 1), (line) =>
+        formItem.test(line.source.trim()),
       ),
     ),
-    Option.getOrElse((): ReadonlyArray<ConceptForm> => []),
+    Option.getOrElse((): ReadonlyArray<PreambleWeft> => []),
   )
 
-const conceptsOf = (module: LoomModule): ReadonlyArray<ConceptRef> =>
+const formsOf = (section: LoomSection): ReadonlyArray<ConceptForm> =>
+  Array.getSomes(formItemsOf(section).map(formOf))
+
+export const formLinesOf = (section: LoomSection): ReadonlyArray<PreambleWeft> => [
+  ...Option.toArray(formsLineOf(section)),
+  ...formItemsOf(section),
+]
+
+const conceptsOf: (module: LoomModule) => ReadonlyArray<ConceptRef> = memoize((module: LoomModule) =>
   Array.getSomes(
-    Array.map(module.doc.sections, (section) =>
+    module.doc.sections.map((section) =>
       isConceptSection(section)
         ? Option.map(Option.fromNullishOr(section.heading.title), (title): ConceptRef => ({
             module: module.path,
@@ -910,38 +1131,57 @@ const conceptsOf = (module: LoomModule): ReadonlyArray<ConceptRef> =>
           }))
         : Option.none(),
     ),
-  )
+  ),
+)
 
 const isProseLine = (weft: LoomWeft): weft is PreambleWeft | TildeWeft | ProseWeft =>
   weft.type === 'PreambleWeft' || weft.type === 'TildeWeft' || weft.type === 'ProseWeft'
 
 const proseAnchorsOf = (wefts: ReadonlyArray<LoomWeft>): ReadonlyArray<WarpAnchorToken> =>
-  Array.flatMap(wefts, (weft) => (isProseLine(weft) ? weft.anchors : []))
+  wefts.flatMap((weft) => (isProseLine(weft) ? weft.anchors : []))
 
 export const sectionLinksOf = (section: LoomSection): ReadonlyArray<WarpAnchorToken> =>
   proseAnchorsOf([...section.preamble, ...section.code])
 
-export const linksOf = (module: LoomModule): ReadonlyArray<WarpAnchorToken> => [
-  ...proseAnchorsOf(module.doc.preamble),
-  ...Array.flatMap(module.doc.sections, sectionLinksOf),
-]
+export const linksOf: (module: LoomModule) => ReadonlyArray<WarpAnchorToken> = memoize(
+  (module: LoomModule) => [
+    ...proseAnchorsOf(module.doc.preamble),
+    ...module.doc.sections.flatMap(sectionLinksOf),
+  ],
+)
 
 const linkKey = (path: Location, anchor: WarpAnchorToken): string =>
   `${path}#${anchor.name.position.start.offset}`
 
-const conceptNames = (concept: ConceptRef): ReadonlyArray<string> => [
+export const conceptNames = (concept: ConceptRef): ReadonlyArray<string> => [
   concept.name.source,
-  ...Array.map(concept.forms, (form) => form.value),
+  ...concept.forms.map((form) => form.value),
 ]
 
+export const foldFirst = (name: string): string => name.charAt(0).toLowerCase() + name.slice(1)
+
 export const conceptsCalled = (catalogue: Catalogue, name: string): ReadonlyArray<ConceptRef> =>
-  Array.filter(catalogue.concepts, (concept) => Array.contains(conceptNames(concept), name))
+  catalogue.concepts.filter((concept) =>
+    conceptNames(concept).some((form) => foldFirst(form) === foldFirst(name)),
+  )
+
+export const conceptSectionOf = (concept: ConceptRef): SectionRef => ({
+  module: concept.module,
+  section: concept.section,
+})
+
+const conceptNamedIn = (
+  catalogue: Catalogue,
+  module: Location,
+  name: string,
+): Option.Option<ConceptRef> =>
+  Array.findFirst(conceptsCalled(catalogue, name), (concept) => concept.module === module)
 
 const conceptTrails = (catalogue: Catalogue, name: string): ReadonlyArray<Trail> =>
-  Array.map(conceptsCalled(catalogue, name), (concept): Trail => [
+  conceptsCalled(catalogue, name).map((concept): Trail => [
     {
       segment: whole(name),
-      place: Place.Section({ ref: { module: concept.module, section: concept.section } }),
+      place: Place.Section({ ref: conceptSectionOf(concept) }),
       numbered: false,
       through: Option.none(),
     },
@@ -956,31 +1196,46 @@ export const conceptAt = (catalogue: Catalogue, ref: SectionRef): Option.Option<
     (concept) => concept.module === ref.module && concept.section === ref.section,
   )
 
+type Seen = ReadonlyArray<ReadonlySet<Location>>
+
+const seenIn = (seen: Seen, module: Location): boolean => seen.some((set) => set.has(module))
+
+const withLevel = (seen: Seen, level: ReadonlySet<Location>): Seen =>
+  Option.match(
+    Option.filter(Array.last(seen), (before) => before.size <= level.size),
+    {
+      onNone: () => [...seen, level],
+      onSome: (before) => withLevel(Array.dropRight(seen, 1), new Set([...before, ...level])),
+    },
+  )
+
 export const reach = (
   seeds: ReadonlyArray<Location>,
   step: (module: Location) => ReadonlyArray<Location>,
 ): ReadonlySet<Location> => {
-  const grow = (acc: ReadonlySet<Location>, frontier: ReadonlyArray<Location>): ReadonlySet<Location> => {
-    const next = pipe(
-      frontier,
-      Array.flatMap(step),
-      Array.filter((p) => !acc.has(p)),
-      Array.dedupe,
+  const grow = (seen: Seen, level: ReadonlySet<Location>): Seen => {
+    if (level.size === 0) return seen
+    const reached = withLevel(seen, level)
+    return grow(
+      reached,
+      new Set(
+        Array.fromIterable(level)
+          .flatMap(step)
+          .filter((module) => !seenIn(reached, module)),
+      ),
     )
-    return next.length === 0 ? acc : grow(new Set([...acc, ...next]), next)
   }
-  return grow(new Set(seeds), seeds)
+  return new Set(grow([], new Set(seeds)).flatMap((set) => Array.fromIterable(set)))
 }
 
-const placeModuleOf = (place: Place): Option.Option<Location> =>
-  Match.value(place).pipe(
-    Match.tag('Section', ({ ref }) => Option.some(ref.module)),
-    Match.tag('Chapter', ({ chapter }) => Option.some(chapter.module.path)),
-    Match.tag('Book', () => Option.none<Location>()),
-    Match.tag('Part', () => Option.none<Location>()),
-    Match.tag('Box', () => Option.none<Location>()),
-    Match.exhaustive,
-  )
+const placeModuleOf: (place: Place) => Option.Option<Location> = Match.type<Place>().pipe(
+  Match.tag('Section', ({ ref }) => Option.some(ref.module)),
+  Match.tag('Chapter', ({ chapter }) => Option.some(chapter.module.path)),
+  Match.tag('Book', () => Option.none<Location>()),
+  Match.tag('Part', () => Option.none<Location>()),
+  Match.tag('Box', () => Option.none<Location>()),
+  Match.exhaustive,
+)
 
 const moduleOf = (trail: Trail): Option.Option<Location> =>
   placeModuleOf(Array.lastNonEmpty(trail).place)
@@ -994,46 +1249,58 @@ const boxReachAt = (ref: BoxRef): Position =>
   )
 
 export const reachesOf = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Reach> => [
-  ...pipe(
-    module.doc.sections,
-    Array.flatMap(anchorsOf),
-    Array.flatMap((anchor) =>
-      Array.getSomes(
-        Array.map(anchorTrails(catalogue, module.path, anchor), (trail) =>
-          Option.map(moduleOf(trail), (target): Reach => ({ target, at: anchor.name.position })),
-        ),
+  ...anchorsIn(module).flatMap((anchor) =>
+    Array.getSomes(
+      anchorTrails(catalogue, module.path, anchor).map((trail) =>
+        Option.map(moduleOf(trail), (target): Reach => ({ target, at: anchor.name.position })),
       ),
     ),
   ),
   ...Array.getSomes(
-    Array.map(boxesIn(catalogue, module.path), (ref) =>
+    boxesIn(catalogue, module.path).map((ref) =>
       Option.map(placeModuleOf(boxPlace(catalogue, ref)), (target): Reach => ({
         target,
         at: boxReachAt(ref),
       })),
     ),
   ),
-]
-
-const anchorEdges = (
-  modules: Modules,
-): ReadonlyArray<{ readonly owner: Location; readonly target: Location }> => {
-  const catalogue = catalogueOf(modules)
-  return Array.flatMap(Array.fromIterable(modules.values()), (m) =>
-    Array.map(reachesOf(catalogue, m), ({ target }) => ({ owner: m.path, target })),
-  )
-}
-
-export const reachable = (modules: Modules, entry: Location): ReadonlyArray<Location> => {
-  const edges = anchorEdges(modules)
-  return Array.fromIterable(
-    reach([entry], (module) =>
+  ...referencesOf(module)
+    .filter((held) => !isTropeEntry(held))
+    .flatMap((held) =>
       Array.getSomes(
-        Array.map(edges, (edge) =>
-          edge.owner === module ? Option.some(edge.target) : Option.none(),
+        referenceTrails(catalogue, module.path, held).map((trail) =>
+          Option.map(moduleOf(trail), (target): Reach => ({ target, at: held.value.position })),
         ),
       ),
     ),
+]
+
+type Edge = { readonly owner: Location; readonly target: Location }
+
+type EdgesAt = Record<Location, ReadonlyArray<Edge>>
+
+const anchorEdges: (modules: Modules) => ReadonlyArray<Edge> = memoize((modules: Modules) => {
+  const catalogue = catalogueOf(modules)
+  return Array.fromIterable(modules.values()).flatMap((m) =>
+    reachesOf(catalogue, m).map(({ target }): Edge => ({ owner: m.path, target })),
+  )
+})
+
+const edgesOut: (modules: Modules) => EdgesAt = memoize((modules: Modules) =>
+  Array.groupBy(anchorEdges(modules), (edge) => edge.owner),
+)
+
+const edgesIn: (modules: Modules) => EdgesAt = memoize((modules: Modules) =>
+  Array.groupBy(anchorEdges(modules), (edge) => edge.target),
+)
+
+const edgesAt = (edges: EdgesAt, module: Location): ReadonlyArray<Edge> =>
+  Option.getOrElse(Option.fromNullishOr(edges[module]), (): ReadonlyArray<Edge> => [])
+
+export const reachable = (modules: Modules, entry: Location): ReadonlyArray<Location> => {
+  const out = edgesOut(modules)
+  return Array.fromIterable(
+    reach([entry], (module) => edgesAt(out, module).map((edge) => edge.target)),
   )
 }
 
@@ -1041,20 +1308,11 @@ export const dependentsOf = (
   modules: Modules,
   entries: ReadonlyArray<Location>,
 ): ReadonlyArray<Location> => {
-  const edges = anchorEdges(modules)
+  const into = edgesIn(modules)
   const seeds = new Set(entries)
-  return pipe(
-    Array.fromIterable(
-      reach(entries, (module) =>
-        Array.getSomes(
-          Array.map(edges, (edge) =>
-            edge.target === module ? Option.some(edge.owner) : Option.none(),
-          ),
-        ),
-      ),
-    ),
-    Array.filter((path) => !seeds.has(path)),
-  )
+  return Array.fromIterable(
+    reach(entries, (module) => edgesAt(into, module).map((edge) => edge.owner)),
+  ).filter((path) => !seeds.has(path))
 }
 
 export const transitiveDependents = (modules: Modules, entry: Location): ReadonlyArray<Location> =>
@@ -1067,7 +1325,7 @@ const anchorAt = (modules: Modules, path: Location, offset: number): Option.Opti
     Option.fromNullishOr(modules.get(path)),
     Option.flatMap((m) =>
       Array.findFirst(
-        Array.flatMap(m.doc.sections, anchorsOf),
+        anchorsIn(m),
         (anchor) => anchor.position.start.offset <= offset && offset <= anchor.position.end.offset,
       ),
     ),
@@ -1112,12 +1370,6 @@ const chapterLocation = (chapter: Chapter): Option.Option<CorpusLocation> =>
     position: title.position,
   }))
 
-const shifted = (point: Point, by: number): Point =>
-  Option.match(Option.fromNullishOr(point.column), {
-    onNone: () => ({ ...point, offset: point.offset + by }),
-    onSome: (column) => ({ ...point, offset: point.offset + by, column: column + by }),
-  })
-
 const segmentPosition: SpanOf = (anchor, segment) => ({
   start: shifted(anchor.name.position.start, segment.start),
   end: shifted(anchor.name.position.start, segment.end),
@@ -1143,6 +1395,42 @@ const anchorStepAt = (
     ),
   )
 
+const referenceAt = (module: LoomModule, offset: number): Option.Option<HeldReference> =>
+  Array.findFirst(referencesOf(module), (held) => covers(held.value.position, offset))
+
+const referenceStepAt = (
+  catalogue: Catalogue,
+  modules: Modules,
+  path: Location,
+  offset: number,
+): Option.Option<Step> =>
+  pipe(
+    Option.fromNullishOr(modules.get(path)),
+    Option.flatMap((module) => referenceAt(module, offset)),
+    Option.flatMap((held) =>
+      Option.map(soleTrail(referenceTrails(catalogue, path, held)), (trail) =>
+        Option.getOrElse(
+          Array.findFirst(trail, (step) =>
+            Option.exists(valueSpan(path, held.value, step.segment), (at) =>
+              covers(at.position, offset),
+            ),
+          ),
+          () => Array.lastNonEmpty(trail),
+        ),
+      ),
+    ),
+  )
+
+const nameStepAt = (
+  catalogue: Catalogue,
+  modules: Modules,
+  path: Location,
+  offset: number,
+): Option.Option<Step> =>
+  Option.orElse(anchorStepAt(catalogue, modules, path, offset), () =>
+    referenceStepAt(catalogue, modules, path, offset),
+  )
+
 type Mention = { readonly place: Place; readonly numbered: boolean }
 
 const mentionAt = (
@@ -1156,7 +1444,7 @@ const mentionAt = (
       place: Place.Section({ ref }),
       numbered: false,
     })),
-    () => anchorStepAt(catalogue, modules, path, offset),
+    () => nameStepAt(catalogue, modules, path, offset),
   )
 
 const stepsOf = (
@@ -1175,20 +1463,14 @@ const anchorsNaming = (
   names: (step: Step) => boolean,
   spanOf: SpanOf,
 ): ReadonlyArray<CorpusLocation> =>
-  Array.flatMap(Array.fromIterable(modules.values()), (m) =>
-    pipe(
-      m.doc.sections,
-      Array.flatMap(anchorsOf),
-      Array.flatMap((anchor) =>
-        pipe(
-          stepsOf(catalogue, m.path, anchor),
-          Array.filter(names),
-          Array.map((step): CorpusLocation => ({
-            path: m.path,
-            position: spanOf(anchor, step.segment),
-          })),
-        ),
-      ),
+  Array.fromIterable(modules.values()).flatMap((m) =>
+    anchorsIn(m).flatMap((anchor) =>
+      stepsOf(catalogue, m.path, anchor)
+        .filter(names)
+        .map((step): CorpusLocation => ({
+          path: m.path,
+          position: spanOf(anchor, step.segment),
+        })),
     ),
   )
 
@@ -1210,25 +1492,24 @@ const sectionDefinitionAt = (
   offset: number,
 ): Option.Option<CorpusLocation> =>
   Option.flatMap(
-    anchorStepAt(catalogueOf(corpus.modules), corpus.modules, path, offset),
+    nameStepAt(catalogueOf(corpus.modules), corpus.modules, path, offset),
     ({ place }) => placeLocation(corpus.modules, place),
   )
 
-const placeLocation = (modules: Modules, place: Place): Option.Option<CorpusLocation> =>
-  Match.value(place).pipe(
-    Match.tag('Section', ({ ref }) => titleLocation(ref)),
-    Match.tag('Chapter', ({ chapter }) => chapterLocation(chapter)),
-    Match.tag('Box', ({ ref }) => Option.some(boxLocation(ref))),
-    Match.tag('Book', ({ book }) => bookLoomLocation(modules, book)),
-    Match.tag('Part', () => Option.none<CorpusLocation>()),
-    Match.exhaustive,
-  )
+const placeLocation = Match.fn((_modules: Modules, place: Place) => place).pipe(
+  Match.withReturnType<Option.Option<CorpusLocation>>(),
+  Match.tag('Section', ({ ref }) => titleLocation(ref)),
+  Match.tag('Chapter', ({ chapter }) => chapterLocation(chapter)),
+  Match.tag('Box', ({ ref }) => Option.some(boxLocation(ref))),
+  Match.tag('Book', ({ book }, modules) => bookLoomLocation(modules, book)),
+  Match.tag('Part', () => Option.none<CorpusLocation>()),
+  Match.exhaustive,
+)
 
 const chapterTitledBy = (catalogue: Catalogue, ref: SectionRef): Option.Option<Chapter> =>
-  Array.findFirst(
-    catalogue.chapters,
+  Option.filter(
+    chapterOf(catalogue, ref.module),
     (chapter) =>
-      chapter.module.path === ref.module &&
       chapter.module.doc.frontmatter?.title === undefined &&
       Option.exists(openingSectionOf(chapter.module), (opening) => opening === ref.section),
   )
@@ -1246,7 +1527,10 @@ const sectionNames = (
     (step) => Option.isNone(step.through) && namesSection(ref)(step.place),
     spanOf,
   ),
-  ...tropeValuesNaming(catalogue, (place) => namesSection(ref)(place)),
+  ...referencesNaming(
+    catalogue,
+    (step) => Option.isNone(step.through) && namesSection(ref)(step.place),
+  ),
   ...Option.match(chapterTitledBy(catalogue, ref), {
     onNone: (): ReadonlyArray<CorpusLocation> => [],
     onSome: (chapter) => [
@@ -1264,27 +1548,28 @@ const sectionNames = (
   }),
 ]
 
-const placeNames = (
-  catalogue: Catalogue,
-  modules: Modules,
-  mention: Mention,
-  spanOf: SpanOf,
-): ReadonlyArray<CorpusLocation> =>
-  Match.value(mention.place).pipe(
-    Match.tag('Section', ({ ref }) => sectionNames(catalogue, modules, ref, spanOf)),
-    Match.tag('Chapter', ({ chapter }) =>
-      mention.numbered
-        ? chapterNumbers(catalogue, modules, chapter, spanOf)
-        : chapterNames(catalogue, modules, chapter, spanOf),
+const placeNames = Match.fn(
+  (_catalogue: Catalogue, _modules: Modules, mention: Mention, _spanOf: SpanOf) => mention.place,
+).pipe(
+  Match.withReturnType<ReadonlyArray<CorpusLocation>>(),
+  Match.tag('Section', ({ ref }, catalogue, modules, _mention, spanOf) =>
+    sectionNames(catalogue, modules, ref, spanOf),
+  ),
+  Match.tag('Chapter', ({ chapter }, catalogue, modules, mention, spanOf) =>
+    mention.numbered
+      ? chapterNumbers(catalogue, modules, chapter, spanOf)
+      : chapterNames(catalogue, modules, chapter, spanOf),
     ),
-    Match.tag('Box', ({ ref }) => [
-      boxLocation(ref),
-      ...anchorsNaming(catalogue, modules, (step) => namesBox(ref)(step.place), spanOf),
-    ]),
-    Match.tag('Book', ({ book }) => bookNames(catalogue, modules, book, spanOf)),
-    Match.tag('Part', (): ReadonlyArray<CorpusLocation> => []),
-    Match.exhaustive,
-  )
+  Match.tag('Box', ({ ref }, catalogue, modules, _mention, spanOf) => [
+    boxLocation(ref),
+    ...anchorsNaming(catalogue, modules, (step) => namesBox(ref)(step.place), spanOf),
+  ]),
+  Match.tag('Book', ({ book }, catalogue, modules, _mention, spanOf) =>
+    bookNames(catalogue, modules, book, spanOf),
+  ),
+  Match.tag('Part', (): ReadonlyArray<CorpusLocation> => []),
+  Match.exhaustive,
+)
 
 const placeNamesAt = (
   corpus: LoomCorpusAst,
@@ -1305,19 +1590,16 @@ const covers = (position: Position, offset: number): boolean =>
 const valueWarpsIn = (
   preamble: ReadonlyArray<{ readonly warps: ReadonlyArray<WarpToken> }>,
 ): ReadonlyArray<WarpToken> =>
-  Array.filter(
-    Array.flatMap(preamble, (weft) => weft.warps),
-    (warp) => warp.name.value !== 'lang',
-  )
+  preamble.flatMap((weft) => weft.warps).filter((warp) => warp.name.value !== 'lang')
 
 const allValueWarpsOf = (doc: LoomDocument): ReadonlyArray<WarpToken> => [
   ...valueWarpsIn(doc.preamble),
-  ...Array.flatMap(doc.sections, (section) => valueWarpsIn(section.preamble)),
+  ...doc.sections.flatMap((section) => valueWarpsIn(section.preamble)),
 ]
 
 const allAnchorsOf = (doc: LoomDocument): ReadonlyArray<WarpAnchorToken> => [
-  ...Array.flatMap(doc.preamble, (weft) => weft.anchors),
-  ...Array.flatMap(doc.sections, anchorsOf),
+  ...doc.preamble.flatMap((weft) => weft.anchors),
+  ...doc.sections.flatMap(anchorsOf),
 ]
 
 const sectionCovering = (module: LoomModule, offset: number): Option.Option<LoomSection> =>
@@ -1361,8 +1643,7 @@ const warpBindingAt = (
     Option.flatMap((name) =>
       Option.map(warpDefFor(module, sectionCovering(module, offset), name), (def) => ({
         def,
-        anchors: Array.filter(
-          allAnchorsOf(module.doc),
+        anchors: allAnchorsOf(module.doc).filter(
           (anchor) =>
             anchor.name.value === name &&
             Option.getOrUndefined(
@@ -1393,7 +1674,7 @@ const warpReferences = (
     onNone: () => [],
     onSome: (binding) => [
       { path, position: binding.def.name.position },
-      ...Array.map(binding.anchors, (anchor): CorpusLocation => ({
+      ...binding.anchors.map((anchor): CorpusLocation => ({
         path,
         position: spanOf(anchor),
       })),
@@ -1449,8 +1730,7 @@ const tropeEntriesOf = (module: LoomModule): ReadonlyArray<FrontmatterEntryToken
   Option.getOrElse(Option.fromNullishOr(module.doc.frontmatter?.entries), () => [])
 
 const tropeChapterOf = (catalogue: Catalogue, name: string): Option.Option<Chapter> => {
-  const roots = Array.filter(
-    catalogue.chapters,
+  const roots = catalogue.chapters.filter(
     (chapter) => chapter.module.doc.frontmatter?.trope?.value === name,
   )
   return roots.length === 1 ? Array.head(roots) : Option.none()
@@ -1471,19 +1751,17 @@ const tropeEntriesNaming = (
   modules: Modules,
   chapter: Chapter,
 ): ReadonlyArray<CorpusLocation> =>
-  Array.flatMap(Array.fromIterable(modules.values()), (module) =>
-    pipe(
-      tropeEntriesOf(module),
-      Array.filter(
+  Array.fromIterable(modules.values()).flatMap((module) =>
+    tropeEntriesOf(module)
+      .filter(
         (name) =>
           name.value === chapter.title &&
           Option.exists(
             tropeEntryChapterOf(catalogue, module.path, name.value),
             (found) => found.module.path === chapter.module.path,
           ),
-      ),
-      Array.map((name): CorpusLocation => ({ path: module.path, position: name.position })),
-    ),
+      )
+      .map((name): CorpusLocation => ({ path: module.path, position: name.position })),
   )
 
 const rootedInNaming = (
@@ -1491,7 +1769,7 @@ const rootedInNaming = (
   modules: Modules,
   chapter: Chapter,
 ): ReadonlyArray<CorpusLocation> =>
-  Array.flatMap(Array.fromIterable(modules.values()), (module) =>
+  Array.fromIterable(modules.values()).flatMap((module) =>
     pipe(
       Option.fromNullishOr(module.doc.frontmatter?.rootedIn),
       Option.filter((line) =>
@@ -1578,6 +1856,12 @@ const chapterNamesAt = (
   })
 }
 
+const numberToken = (module: LoomModule): Option.Option<{ readonly position: Position }> =>
+  Option.orElse(
+    Option.fromNullishOr(module.doc.frontmatter?.chapter ?? module.doc.frontmatter?.discussion),
+    () => claimedKind(module),
+  )
+
 const chapterNumbers = (
   catalogue: Catalogue,
   modules: Modules,
@@ -1586,7 +1870,7 @@ const chapterNumbers = (
 ): ReadonlyArray<CorpusLocation> => [
   ...Option.toArray(
     Option.map(
-      Option.fromNullishOr(chapter.module.doc.frontmatter?.chapter),
+      numberToken(chapter.module),
       (number): CorpusLocation => ({ path: chapter.module.path, position: number.position }),
     ),
   ),
@@ -1596,6 +1880,7 @@ const chapterNumbers = (
     (step) => step.numbered && namesChapter(chapter)(step.place),
     spanOf,
   ),
+  ...referencesNaming(catalogue, (step) => step.numbered && namesChapter(chapter)(step.place)),
 ]
 
 const chapterNumbersAt = (
@@ -1612,8 +1897,7 @@ const chapterNumbersAt = (
 
 const partOpenerIndex = (modules: Modules): ReadonlyMap<string, CorpusLocation> =>
   pipe(
-    Array.fromIterable(modules.values()),
-    Array.map((module) =>
+    Array.fromIterable(modules.values()).map((module) =>
       pipe(
         Option.fromNullishOr(module.doc.frontmatter),
         Option.flatMap((fm) =>
@@ -1676,7 +1960,7 @@ const frontmatterPartLocations = (module: LoomModule, key: string): ReadonlyArra
 
 const partGroup = (modules: Modules, key: string): ReadonlyArray<CorpusLocation> => [
   ...Option.toArray(Option.fromNullishOr(partOpenerIndex(modules).get(key))),
-  ...Array.flatMap(Array.fromIterable(modules.values()), (module) => [
+  ...Array.fromIterable(modules.values()).flatMap((module) => [
     ...frontmatterPartLocations(module, key),
   ]),
 ]
@@ -1692,8 +1976,7 @@ const partGroupAt = (
   })
 
 const bookLoomsOf = (modules: Modules, book: string): ReadonlyArray<LoomModule> =>
-  Array.filter(
-    Array.fromIterable(modules.values()),
+  Array.fromIterable(modules.values()).filter(
     (module) => isBookLoom(module) && Option.contains(bookOf(module), book),
   )
 
@@ -1709,7 +1992,7 @@ const bookLoomLocation = (modules: Modules, book: string): Option.Option<CorpusL
   )
 
 const bookLines = (modules: Modules, book: string): ReadonlyArray<CorpusLocation> =>
-  Array.flatMap(Array.fromIterable(modules.values()), (module) =>
+  Array.fromIterable(modules.values()).flatMap((module) =>
     pipe(
       Option.fromNullishOr(module.doc.frontmatter?.book),
       Option.filter((line) => line.value === book),
@@ -1767,6 +2050,40 @@ const bookNamesAt = (
     },
   )
 
+const definitionByKind = Match.fn(
+  (
+    _within: {
+      readonly corpus: LoomCorpusAst
+      readonly module: LoomModule
+      readonly path: Location
+      readonly offset: number
+    },
+    kind: SymbolKind,
+  ) => kind,
+).pipe(
+  Match.withReturnType<Option.Option<CorpusLocation>>(),
+  Match.when('warpAnchor', (_kind, { module, path, offset }) =>
+    warpDefLocation(module, path, offset),
+  ),
+  Match.whenOr('sectionAnchor', 'referenceValue', (_kind, { corpus, path, offset }) =>
+    sectionDefinitionAt(corpus, path, offset),
+  ),
+  Match.when('boxName', (_kind, { corpus, path, offset }) => boxDefinitionAt(corpus, path, offset)),
+  Match.whenOr(
+    'frontmatterTitle',
+    'frontmatterEntry',
+    'frontmatterRootedIn',
+    (_kind, { corpus, path, offset }) => chapterDefinitionAt(corpus, path, offset),
+  ),
+  Match.whenOr('frontmatterPart', 'frontmatterPartName', (_kind, { corpus, path, offset }) =>
+    partDefinitionAt(corpus, path, offset),
+  ),
+  Match.when('frontmatterBook', (_kind, { corpus, path, offset }) =>
+    bookDefinitionAt(corpus, path, offset),
+  ),
+  Match.orElse(() => Option.none<CorpusLocation>()),
+)
+
 export const definitionAt = (
   corpus: LoomCorpusAst,
   path: Location,
@@ -1776,22 +2093,52 @@ export const definitionAt = (
     Option.fromNullishOr(corpus.modules.get(path)),
     Option.flatMap((module) =>
       Option.flatMap(symbolAt(module.doc, offset), (symbol) =>
-        Match.value(symbol.kind).pipe(
-          Match.when('warpAnchor', () => warpDefLocation(module, path, offset)),
-          Match.when('sectionAnchor', () => sectionDefinitionAt(corpus, path, offset)),
-          Match.when('boxName', () => boxDefinitionAt(corpus, path, offset)),
-          Match.whenOr('frontmatterTitle', 'frontmatterEntry', 'frontmatterRootedIn', () =>
-            chapterDefinitionAt(corpus, path, offset),
-          ),
-          Match.whenOr('frontmatterPart', 'frontmatterPartName', () =>
-            partDefinitionAt(corpus, path, offset),
-          ),
-          Match.when('frontmatterBook', () => bookDefinitionAt(corpus, path, offset)),
-          Match.orElse(() => Option.none<CorpusLocation>()),
-        ),
+        definitionByKind({ corpus, module, path, offset }, symbol.kind),
       ),
     ),
   )
+
+const referencesByKind = Match.fn(
+  (
+    _within: {
+      readonly corpus: LoomCorpusAst
+      readonly module: LoomModule
+      readonly path: Location
+      readonly offset: number
+    },
+    kind: SymbolKind,
+  ) => kind,
+).pipe(
+  Match.withReturnType<ReadonlyArray<CorpusLocation>>(),
+  Match.whenOr('warpAnchor', 'warpDef', (_kind, { module, path, offset }) =>
+    warpReferences(module, path, offset, (anchor) => anchor.position),
+  ),
+  Match.whenOr(
+    'headingTitle',
+    'sectionAnchor',
+    'referenceValue',
+    (_kind, { corpus, path, offset }) => placeNamesAt(corpus, path, offset, wholeAnchor),
+  ),
+  Match.when('boxName', (_kind, { corpus, path, offset }) =>
+    boxNamesAt(corpus, path, offset, wholeAnchor),
+  ),
+  Match.whenOr(
+    'frontmatterTitle',
+    'frontmatterEntry',
+    'frontmatterRootedIn',
+    (_kind, { corpus, path, offset }) => chapterNamesAt(corpus, path, offset, wholeAnchor),
+  ),
+  Match.when('frontmatterMembership', (_kind, { corpus, path }) =>
+    chapterNumbersAt(corpus, path, wholeAnchor),
+  ),
+  Match.whenOr('frontmatterPart', 'frontmatterPartName', (_kind, { corpus, path, offset }) =>
+    partGroupAt(corpus, path, offset),
+  ),
+  Match.when('frontmatterBook', (_kind, { corpus, path, offset }) =>
+    bookNamesAt(corpus, path, offset, wholeAnchor),
+  ),
+  Match.orElse((): ReadonlyArray<CorpusLocation> => []),
+)
 
 export const referencesAt = (
   corpus: LoomCorpusAst,
@@ -1808,26 +2155,55 @@ export const referencesAt = (
     {
       onNone: () => [],
       onSome: ({ module, symbol }) =>
-        Match.value(symbol.kind).pipe(
-          Match.whenOr('warpAnchor', 'warpDef', () =>
-            warpReferences(module, path, offset, (anchor) => anchor.position),
-          ),
-          Match.whenOr('headingTitle', 'sectionAnchor', () =>
-            placeNamesAt(corpus, path, offset, wholeAnchor),
-          ),
-          Match.when('boxName', () => boxNamesAt(corpus, path, offset, wholeAnchor)),
-          Match.whenOr('frontmatterTitle', 'frontmatterEntry', 'frontmatterRootedIn', () =>
-            chapterNamesAt(corpus, path, offset, wholeAnchor),
-          ),
-          Match.when('frontmatterMembership', () => chapterNumbersAt(corpus, path, wholeAnchor)),
-          Match.whenOr('frontmatterPart', 'frontmatterPartName', () =>
-            partGroupAt(corpus, path, offset),
-          ),
-          Match.when('frontmatterBook', () => bookNamesAt(corpus, path, offset, wholeAnchor)),
-          Match.orElse((): ReadonlyArray<CorpusLocation> => []),
-        ),
+        referencesByKind({ corpus, module, path, offset }, symbol.kind),
     },
   )
+
+const renamedByKind = Match.fn(
+  (
+    _within: {
+      readonly corpus: LoomCorpusAst
+      readonly module: LoomModule
+      readonly path: Location
+      readonly offset: number
+    },
+    kind: SymbolKind,
+  ) => kind,
+).pipe(
+  Match.withReturnType<ReadonlyArray<CorpusLocation>>(),
+  Match.whenOr('warpAnchor', 'warpDef', (_kind, { module, path, offset }) =>
+    warpReferences(module, path, offset, (anchor) => anchor.name.position),
+  ),
+  Match.whenOr(
+    'headingTitle',
+    'sectionAnchor',
+    'referenceValue',
+    (_kind, { corpus, path, offset }) =>
+      Option.match(conceptRenameAt(corpus, path, offset), {
+        onSome: (rename): ReadonlyArray<CorpusLocation> => [
+          rename.heading,
+          ...rename.chapter,
+        ],
+        onNone: () => placeNamesAt(corpus, path, offset, segmentPosition),
+      }),
+  ),
+  Match.when('boxName', (_kind, { corpus, path, offset }) =>
+    boxNamesAt(corpus, path, offset, segmentPosition),
+  ),
+  Match.whenOr(
+    'frontmatterTitle',
+    'frontmatterEntry',
+    'frontmatterRootedIn',
+    (_kind, { corpus, path, offset }) => chapterNamesAt(corpus, path, offset, segmentPosition),
+  ),
+  Match.when('frontmatterMembership', (_kind, { corpus, path }) =>
+    chapterNumbersAt(corpus, path, segmentPosition),
+  ),
+  Match.when('frontmatterBook', (_kind, { corpus, path, offset }) =>
+    bookNamesAt(corpus, path, offset, segmentPosition),
+  ),
+  Match.orElse((): ReadonlyArray<CorpusLocation> => []),
+)
 
 export const renameAt = (
   corpus: LoomCorpusAst,
@@ -1844,31 +2220,88 @@ export const renameAt = (
     {
       onNone: () => [],
       onSome: ({ module, symbol }) =>
-        Match.value(symbol.kind).pipe(
-          Match.whenOr('warpAnchor', 'warpDef', () =>
-            warpReferences(module, path, offset, (anchor) => anchor.name.position),
-          ),
-          Match.whenOr('headingTitle', 'sectionAnchor', () =>
-            Option.match(conceptRenameAt(corpus, path, offset), {
-              onSome: (rename): ReadonlyArray<CorpusLocation> => [
-                rename.heading,
-                ...rename.chapter,
-              ],
-              onNone: () => placeNamesAt(corpus, path, offset, segmentPosition),
-            }),
-          ),
-          Match.when('boxName', () => boxNamesAt(corpus, path, offset, segmentPosition)),
-          Match.whenOr('frontmatterTitle', 'frontmatterEntry', 'frontmatterRootedIn', () =>
-            chapterNamesAt(corpus, path, offset, segmentPosition),
-          ),
-          Match.when('frontmatterMembership', () =>
-            chapterNumbersAt(corpus, path, segmentPosition),
-          ),
-          Match.when('frontmatterBook', () => bookNamesAt(corpus, path, offset, segmentPosition)),
-          Match.orElse((): ReadonlyArray<CorpusLocation> => []),
-        ),
+        renamedByKind({ corpus, module, path, offset }, symbol.kind),
     },
   )
+
+const namesPart =
+  (part: PartRef, numbered: boolean) =>
+  (step: Step): boolean =>
+    step.numbered === numbered && step.place._tag === 'Part' && samePart(step.place.part, part)
+
+const partSpans = (
+  corpus: LoomCorpusAst,
+  part: PartRef,
+  numbered: boolean,
+): ReadonlyArray<CorpusLocation> => {
+  const catalogue = catalogueOf(corpus.modules)
+  return [
+    ...anchorsNaming(catalogue, corpus.modules, namesPart(part, numbered), segmentPosition),
+    ...referencesNaming(catalogue, namesPart(part, numbered)),
+  ]
+}
+
+export const partNumbersOf = (
+  corpus: LoomCorpusAst,
+  part: PartRef,
+): ReadonlyArray<CorpusLocation> => partSpans(corpus, part, true)
+
+export const partNamesOf = (corpus: LoomCorpusAst, part: PartRef): ReadonlyArray<CorpusLocation> =>
+  partSpans(corpus, part, false)
+
+export const numberNamesOf = (
+  corpus: LoomCorpusAst,
+  path: Location,
+): ReadonlyArray<CorpusLocation> => chapterNumbersAt(corpus, path, segmentPosition)
+
+export type NumberPath = { readonly location: CorpusLocation; readonly book: boolean }
+
+const isBookStep = (step: Step): boolean => step.place._tag === 'Book'
+
+const leadingTo = (chapter: Chapter, steps: ReadonlyArray<Step>): ReadonlyArray<Trail> =>
+  steps.flatMap((step, at) =>
+    step.numbered && namesChapter(chapter)(step.place)
+      ? [Array.append(steps.slice(0, at), step)]
+      : [],
+  )
+
+const pathTo = (run: Trail): Segment => ({
+  text: run.map((step) => step.segment.text).join(', '),
+  start: Array.headNonEmpty(run).segment.start,
+  end: Array.lastNonEmpty(run).segment.end,
+})
+
+export const numberPathsOf = (corpus: LoomCorpusAst, path: Location): ReadonlyArray<NumberPath> => {
+  const catalogue = catalogueOf(corpus.modules)
+  return Option.match(chapterOf(catalogue, path), {
+    onNone: (): ReadonlyArray<NumberPath> => [],
+    onSome: (chapter) =>
+      Array.fromIterable(corpus.modules.values()).flatMap((module) => [
+        ...anchorsIn(module).flatMap((anchor) =>
+          leadingTo(chapter, stepsOf(catalogue, module.path, anchor)).map((run): NumberPath => ({
+            location: { path: module.path, position: segmentPosition(anchor, pathTo(run)) },
+            book: run.some(isBookStep),
+          })),
+        ),
+        ...referencesOf(module).flatMap((held) =>
+          leadingTo(
+            chapter,
+            Option.getOrElse(
+              soleTrail(referenceTrails(catalogue, module.path, held)),
+              (): ReadonlyArray<Step> => [],
+            ),
+          ).flatMap((run) =>
+            Option.toArray(
+              Option.map(
+                valueSpan(module.path, held.value, pathTo(run)),
+                (location): NumberPath => ({ location, book: run.some(isBookStep) }),
+              ),
+            ),
+          ),
+        ),
+      ]),
+  })
+}
 
 export const navigationRangeAt = (
   corpus: LoomCorpusAst,
@@ -1900,7 +2333,7 @@ export type ConceptRename = {
   readonly chapter: ReadonlyArray<CorpusLocation>
 }
 
-const conceptMentionedAt = (
+export const conceptMentionedAt = (
   catalogue: Catalogue,
   modules: Modules,
   path: Location,
@@ -1910,22 +2343,14 @@ const conceptMentionedAt = (
     mention.place._tag === 'Section' ? conceptAt(catalogue, mention.place.ref) : Option.none(),
   )
 
-const cardOf = (concept: ConceptRef): string =>
-  Array.join(
-    [
-      `**${concept.name.source}**`,
-      ...(concept.definition === '' ? [] : [concept.definition]),
-      ...(concept.forms.length === 0
-        ? []
-        : [
-            `Also: ${Array.join(
-              Array.map(concept.forms, (form) => form.value),
-              ', ',
-            )}`,
-          ]),
-    ],
-    '\n\n',
-  )
+export const cardOf = (concept: ConceptRef): string =>
+  [
+    `**${concept.name.source}**`,
+    ...(concept.definition === '' ? [] : [concept.definition]),
+    ...(concept.forms.length === 0
+      ? []
+      : [`Also: ${concept.forms.map((form) => form.value).join(', ')}`]),
+  ].join('\n\n')
 
 export const hoverAt = (
   corpus: LoomCorpusAst,
@@ -1978,18 +2403,16 @@ export const conceptSymbolsIn = (
   query: string,
 ): ReadonlyArray<CorpusSymbol> => {
   const catalogue = catalogueOf(corpus.modules)
-  return pipe(
-    catalogue.concepts,
-    Array.filter((concept) => Array.some(conceptNames(concept), matching(query))),
-    Array.map((concept): CorpusSymbol => ({
+  return catalogue.concepts
+    .filter((concept) => conceptNames(concept).some(matching(query)))
+    .map((concept): CorpusSymbol => ({
       name: concept.name.source,
       container: Option.getOrElse(
         Option.map(chapterOf(catalogue, concept.module), (chapter) => chapter.title),
         () => concept.module,
       ),
       location: { path: concept.module, position: concept.name.position },
-    })),
-  )
+    }))
 }
 
 export const conceptRenameAt = (
@@ -2006,8 +2429,7 @@ export const conceptRenameAt = (
       {
         onNone: (): ReadonlyArray<CorpusLocation> => [],
         onSome: (chapter) =>
-          Array.filter(
-            chapterNames(catalogue, corpus.modules, chapter, segmentPosition),
+          chapterNames(catalogue, corpus.modules, chapter, segmentPosition).filter(
             (location) =>
               location.path !== concept.module ||
               location.position.start.offset !== concept.name.position.start.offset,
@@ -2019,81 +2441,123 @@ export const conceptRenameAt = (
 
 export type CorpusHint = { readonly offset: number; readonly label: string }
 
-const labelOf = (place: Place): Option.Option<string> =>
-  Match.value(place).pipe(
-    Match.tag('Chapter', ({ chapter }) => Option.some(chapter.title)),
-    Match.tag('Part', ({ part }) => part.name),
-    Match.tag('Book', () => Option.none<string>()),
-    Match.tag('Section', () => Option.none<string>()),
-    Match.tag('Box', () => Option.none<string>()),
-    Match.exhaustive,
-  )
+const labelOf: (place: Place) => Option.Option<string> = Match.type<Place>().pipe(
+  Match.tag('Chapter', ({ chapter }) => Option.some(chapter.title)),
+  Match.tag('Part', ({ part }) => part.name),
+  Match.tag('Book', () => Option.none<string>()),
+  Match.tag('Section', () => Option.none<string>()),
+  Match.tag('Box', () => Option.none<string>()),
+  Match.exhaustive,
+)
 
 export const hintsAt = (corpus: LoomCorpusAst, path: Location): ReadonlyArray<CorpusHint> => {
   const catalogue = catalogueOf(corpus.modules)
   return Option.match(Option.fromNullishOr(corpus.modules.get(path)), {
     onNone: (): ReadonlyArray<CorpusHint> => [],
     onSome: (module) =>
-      pipe(
-        module.doc.sections,
-        Array.flatMap(anchorsOf),
-        Array.flatMap((anchor) =>
-          pipe(
-            stepsOf(catalogue, path, anchor),
-            Array.filter((step) => step.numbered),
-            Array.map((step) =>
+      anchorsIn(module).flatMap((anchor) =>
+        Array.getSomes(
+          stepsOf(catalogue, path, anchor)
+            .filter((step) => step.numbered)
+            .map((step) =>
               Option.map(labelOf(step.place), (label) => ({
                 offset: segmentPosition(anchor, step.segment).end.offset,
                 label,
               })),
             ),
-            Array.getSomes,
-          ),
         ),
       ),
   })
 }
 
-export type LabelSlot = {
-  readonly start: number
-  readonly end: number
-  readonly closed: boolean
-}
+const bearersAmong = (
+  lines: ReadonlyArray<PreambleWeft | SectionBodyWeft>,
+): ReadonlyArray<Bearer> =>
+  lines.flatMap((line) => [
+    ...line.anchors.map((anchor): Bearer => ({ on: 'anchor', anchor, standing: standingOf(line) })),
+    ...Option.toArray(boxOf(line)).map((box): Bearer => ({ on: 'box', box })),
+  ])
 
-const openSlot = (text: string, brace: number, offset: number): Option.Option<LabelSlot> =>
-  text[brace] === '{' && brace < offset && !text.slice(brace, offset).includes('\n')
-    ? Option.some({ start: brace + 1, end: offset, closed: false })
-    : Option.none()
+const bearersOf: (doc: LoomDocument) => ReadonlyArray<Bearer> = memoize((doc: LoomDocument) => [
+  ...bearersAmong(doc.preamble),
+  ...doc.sections.flatMap((section): ReadonlyArray<Bearer> => [
+    { on: 'heading', section },
+    ...bearersAmong([...section.preamble, ...section.code]),
+  ]),
+])
 
-const slotOf =
-  (text: string, offset: number) =>
-  (anchor: WarpAnchorToken): Option.Option<LabelSlot> =>
+const bracesOf = Match.type<Bearer>().pipe(
+  Match.withReturnType<Braces | undefined>(),
+  Match.when({ on: 'heading' }, ({ section }) => section.heading.specifier),
+  Match.when({ on: 'anchor' }, ({ anchor }) => anchor.specifier),
+  Match.when({ on: 'box' }, ({ box }) => box.specifier),
+  Match.exhaustive,
+)
+
+const bearsOpened = Match.type<Bearer>().pipe(
+  Match.withReturnType<(brace: number) => boolean>(),
+  Match.when({ on: 'heading' }, () => () => false),
+  Match.when(
+    { on: 'anchor' },
+    ({ anchor }) =>
+      (brace) =>
+        anchor.position.end.offset === brace,
+  ),
+  Match.when(
+    { on: 'box' },
+    ({ box }) =>
+      (brace) =>
+        box.side === 'open' && covers(box.position, brace),
+  ),
+  Match.exhaustive,
+)
+
+const bears =
+  (brace: number) =>
+  (bearer: Bearer): boolean =>
+    Option.match(Option.fromNullishOr(bracesOf(bearer)), {
+      onSome: (braces) => braces.open.position.start.offset === brace,
+      onNone: () => bearsOpened(bearer)(brace),
+    })
+
+export const bearerAt = (
+  corpus: LoomCorpusAst,
+  path: Location,
+  brace: number,
+): Option.Option<Bearer> =>
+  Option.flatMap(Option.fromNullishOr(corpus.modules.get(path)), (module) =>
+    Array.findFirst(bearersOf(module.doc), bears(brace)),
+  )
+
+export type KeyUnder = { readonly bearer: Bearer; readonly key: ParameterKeyToken }
+
+const parametersIn = (braces: Braces | undefined): ReadonlyArray<ParameterToken> =>
+  pipe(
+    Option.fromNullishOr(braces),
+    Option.flatMap((held) =>
+      held.type === 'Parameters' ? Option.some(held.parameters) : Option.none(),
+    ),
+    Option.getOrElse((): ReadonlyArray<ParameterToken> => []),
+  )
+
+const keyUnder =
+  (offset: number) =>
+  (bearer: Bearer): Option.Option<KeyUnder> =>
     pipe(
-      Match.value(anchor.specifier).pipe(
-        Match.when({ type: 'Specifier' }, ({ open, close }) =>
-          Option.some({
-            start: open.position.end.offset,
-            end: close.position.start.offset,
-            closed: true,
-          }),
-        ),
-        Match.when({ type: 'Parameters' }, () => Option.none<LabelSlot>()),
-        Match.when(Match.undefined, () => openSlot(text, anchor.position.end.offset, offset)),
-        Match.exhaustive,
+      Array.findFirst(
+        parametersIn(bracesOf(bearer)),
+        (parameter) => parameter.key.source !== '' && covers(parameter.key.position, offset),
       ),
-      Option.filter((slot) => slot.start <= offset && offset <= slot.end),
+      Option.map((parameter) => ({ bearer, key: parameter.key })),
     )
 
-export const labelSlotAt = (
+export const keyAt = (
   corpus: LoomCorpusAst,
   path: Location,
   offset: number,
-): Option.Option<LabelSlot> =>
-  pipe(
-    Option.fromNullishOr(corpus.modules.get(path)),
-    Option.flatMap((module) =>
-      Array.findFirst(allAnchorsOf(module.doc), slotOf(module.text, offset)),
-    ),
+): Option.Option<KeyUnder> =>
+  Option.flatMap(Option.fromNullishOr(corpus.modules.get(path)), (module) =>
+    Array.findFirst(bearersOf(module.doc), keyUnder(offset)),
   )
 
 const tidy = (text: string): string =>
@@ -2103,20 +2567,15 @@ const tidy = (text: string): string =>
     .trim()
 
 const textOf = (lines: ReadonlyArray<LoomWeft>): string =>
-  tidy(
-    Array.join(
-      Array.map(lines, (line) => line.source),
-      '',
-    ),
-  )
+  tidy(lines.map((line) => line.source).join(''))
 
-const stillInBox = (inBox: boolean, box: BoxToken): boolean =>
-  Match.value(box.side).pipe(
-    Match.when('open', () => true),
-    Match.when('close', () => false),
-    Match.when('stray', () => inBox),
-    Match.exhaustive,
-  )
+const stillInBox = Match.fn((_inBox: boolean, box: BoxToken) => box.side).pipe(
+  Match.withReturnType<boolean>(),
+  Match.when('open', () => true),
+  Match.when('close', () => false),
+  Match.when('stray', (_side, inBox) => inBox),
+  Match.exhaustive,
+)
 
 const outsideBoxes = <Line extends LoomWeft>(lines: ReadonlyArray<Line>): ReadonlyArray<Line> =>
   Array.getSomes(
@@ -2155,7 +2614,7 @@ const discussionOpeningOf = (module: LoomModule): string =>
   })
 
 const topicsOf = (module: LoomModule): ReadonlyArray<LoomSection> =>
-  Array.filter(module.doc.sections, (section) => section.heading.marker.type === 'Divider')
+  module.doc.sections.filter((section) => section.heading.marker.type === 'Divider')
 
 const conclusionOf = (topic: LoomSection): Option.Option<string> =>
   pipe(
@@ -2165,13 +2624,9 @@ const conclusionOf = (topic: LoomSection): Option.Option<string> =>
   )
 
 const discussionSummaryOf = (module: LoomModule): string =>
-  Array.join(
-    Array.filter(
-      [discussionOpeningOf(module), ...Array.getSomes(Array.map(topicsOf(module), conclusionOf))],
-      (paragraph) => paragraph !== '',
-    ),
-    '\n\n',
-  )
+  [discussionOpeningOf(module), ...Array.getSomes(topicsOf(module).map(conclusionOf))]
+    .filter((paragraph) => paragraph !== '')
+    .join('\n\n')
 
 const summaryOf = (module: LoomModule): string =>
   isDiscussion(module) ? discussionSummaryOf(module) : openingProseOf(module)
@@ -2211,15 +2666,11 @@ const nextNumber = (catalogue: Catalogue, part: PartRef, kind: LoomKind): Option
       1 +
       Math.max(
         0,
-        ...Array.map(
-          chaptersWithin(
-            catalogue,
-            part.book,
-            Option.some(part),
-            (chapter) => chapter.discussion === (kind === discussionKind),
-          ),
-          numberOf,
-        ),
+        ...chaptersWithin(
+          catalogue.chapters.filter((chapter) => chapter.kind === kind),
+          part.book,
+          Option.some(part),
+        ).map(numberOf),
       ),
   )
 
@@ -2237,21 +2688,46 @@ const membership = (
     ],
   })
 
-const fileOf = (ref: BoxRef, kind: LoomKind, number: Option.Option<number>): string =>
-  Match.value(kind).pipe(
-    Match.when(chapterKind, () => {
-      const numbered = Option.match(number, {
-        onNone: () => '',
-        onSome: (next) => `${String(next).padStart(2, '0')}-`,
-      })
-      return `${folderOf(ref.module)}${numbered}${slugOf(ref.name.value)}.loom`
-    }),
-    Match.when(
-      discussionKind,
-      () => `${discussionsFolderOf(ref.module)}${slugOf(ref.name.value)}.loom`,
+const fileOf = Match.fn(
+  (_ref: BoxRef, kind: LoomKind, _number: Option.Option<number>) => kind,
+).pipe(
+  Match.withReturnType<string>(),
+  Match.when(chapterKind, (_matched, ref, _kind, number) => {
+    const numbered = Option.match(number, {
+      onNone: () => '',
+      onSome: (next) => `${String(next).padStart(2, '0')}-`,
+    })
+    return `${folderOf(ref.module)}${numbered}${slugOf(ref.name.value)}.loom`
+  }),
+  Match.when(
+    discussionKind,
+    (_kind, ref) => `${discussionsFolderOf(ref.module)}${slugOf(ref.name.value)}.loom`,
+  ),
+  Match.exhaustive,
+)
+
+const kindFields = Match.fn(
+  (
+    _within: {
+      readonly own: Option.Option<Chapter>
+    },
+    kind: LoomKind,
+  ) => kind,
+).pipe(
+  Match.withReturnType<ReadonlyArray<string>>(),
+  Match.when(chapterKind, (_kind, { own }) =>
+    Option.toArray(
+      Option.map(
+        Option.flatMap(own, (chapter) =>
+          Option.fromNullishOr(chapter.module.doc.frontmatter?.language),
+        ),
+        (written) => `Language: ${written.value}`,
+      ),
     ),
-    Match.exhaustive,
-  )
+  ),
+  Match.when(discussionKind, (): ReadonlyArray<string> => []),
+  Match.exhaustive,
+)
 
 const fieldsOf = (
   kind: LoomKind,
@@ -2259,21 +2735,7 @@ const fieldsOf = (
   own: Option.Option<Chapter>,
 ): ReadonlyArray<string> => [
   ...Option.toArray(Option.map(book, (name) => `Book: ${name}`)),
-  ...Match.value(kind).pipe(
-    Match.when(chapterKind, () => [
-      'Status: Canvas',
-      ...Option.toArray(
-        Option.map(
-          Option.flatMap(own, (chapter) =>
-            Option.fromNullishOr(chapter.module.doc.frontmatter?.language),
-          ),
-          (written) => `Language: ${written.value}`,
-        ),
-      ),
-    ]),
-    Match.when(discussionKind, (): ReadonlyArray<string> => []),
-    Match.exhaustive,
-  ),
+  ...kindFields({ own }, kind),
 ]
 
 const openingOf = (catalogue: Catalogue, ref: BoxRef, kind: LoomKind): Opening => {
@@ -2288,19 +2750,16 @@ const openingOf = (catalogue: Catalogue, ref: BoxRef, kind: LoomKind): Opening =
   const body = textOf(ref.body)
   return {
     file: fileOf(ref, kind, number),
-    text: Array.join(
-      [
-        '---',
-        ...membership(part, number, title, kind),
-        ...fieldsOf(kind, book, own),
-        '---',
-        '',
-        `# ${title}`,
-        '',
-        ...(body === '' ? [] : [body, '']),
-      ],
-      '\n',
-    ),
+    text: [
+      '---',
+      ...membership(part, number, title, kind),
+      ...fieldsOf(kind, book, own),
+      '---',
+      '',
+      `# ${title}`,
+      '',
+      ...(body === '' ? [] : [body, '']),
+    ].join('\n'),
   }
 }
 
@@ -2333,23 +2792,22 @@ const sectionOpeningOf = (section: LoomSection): string =>
   textOf(outsideBoxes(openingLinesOf(section)))
 
 const copiedFromChapter = (chapter: Chapter): Copied => ({
-  of: chapter.discussion ? 'discussion' : 'chapter',
+  of: chapter.kind === discussionKind ? 'discussion' : 'chapter',
   title: chapter.title,
   summary: summaryOf(chapter.module),
 })
 
-const copiedFromPlace = (place: Place): Option.Option<Copied> =>
-  Match.value(place).pipe(
-    Match.tag('Section', ({ ref }) =>
-      Option.some<Copied>({
-        of: 'section',
-        title: ref.section.heading.title?.source ?? '',
-        summary: sectionOpeningOf(ref.section),
-      }),
-    ),
-    Match.tag('Chapter', ({ chapter }) => Option.some(copiedFromChapter(chapter))),
-    Match.orElse(() => Option.none<Copied>()),
-  )
+const copiedFromPlace: (place: Place) => Option.Option<Copied> = Match.type<Place>().pipe(
+  Match.tag('Section', ({ ref }) =>
+    Option.some<Copied>({
+      of: 'section',
+      title: ref.section.heading.title?.source ?? '',
+      summary: sectionOpeningOf(ref.section),
+    }),
+  ),
+  Match.tag('Chapter', ({ chapter }) => Option.some(copiedFromChapter(chapter))),
+  Match.orElse(() => Option.none<Copied>()),
+)
 
 const staleOf = (ref: BoxRef, copied: Copied): Option.Option<BoxNotice> =>
   pipe(
@@ -2397,38 +2855,35 @@ const noticeOf = (catalogue: Catalogue, ref: BoxRef): Option.Option<BoxNotice> =
 }
 
 const noticesOf = (catalogue: Catalogue, module: Location): ReadonlyArray<BoxNotice> =>
-  Array.getSomes(Array.map(boxesIn(catalogue, module), (ref) => noticeOf(catalogue, ref)))
+  Array.getSomes(boxesIn(catalogue, module).map((ref) => noticeOf(catalogue, ref)))
 
 export const boxNoticesIn = (corpus: LoomCorpusAst, module: LoomModule): ReadonlyArray<BoxNotice> =>
   noticesOf(catalogueOf(corpus.modules), module.path)
 
 const withSummaries = (text: string, stale: ReadonlyArray<StaleBox>): string =>
-  Array.reduce(
-    Array.sort(
-      stale,
-      Order.mapInput(Order.Number, (box: StaleBox) => -box.body.start.offset),
-    ),
-    text,
+  Array.sort(
+    stale,
+    Order.mapInput(Order.Number, (box: StaleBox) => -box.body.start.offset),
+  ).reduce(
     (written, box) =>
       written.slice(0, box.body.start.offset) + box.summary + written.slice(box.body.end.offset),
+    text,
   )
 
 export const refreshedSummaries = (
   corpus: LoomCorpusAst,
 ): ReadonlyArray<{ readonly path: Location; readonly text: string }> => {
   const catalogue = catalogueOf(corpus.modules)
-  return pipe(
-    Array.fromIterable(corpus.modules.values()),
-    Array.map((module) => ({
+  return Array.fromIterable(corpus.modules.values())
+    .map((module) => ({
       module,
-      stale: Array.filter(noticesOf(catalogue, module.path), BoxNotice.$is('Stale')),
-    })),
-    Array.filter(({ stale }) => stale.length > 0),
-    Array.map(({ module, stale }) => ({
+      stale: noticesOf(catalogue, module.path).filter(BoxNotice.$is('Stale')),
+    }))
+    .filter(({ stale }) => stale.length > 0)
+    .map(({ module, stale }) => ({
       path: module.path,
       text: withSummaries(module.text, stale),
-    })),
-  )
+    }))
 }
 
 export type CorpusEdit = { readonly path: Location; readonly at: Position; readonly text: string }
@@ -2443,8 +2898,8 @@ const openingEditOf = (
   body: string,
 ): Option.Option<{ readonly at: Position; readonly text: string }> => {
   const lines = openingLinesOf(section)
-  const written = Array.filter(lines, (line) => line.source.trim() !== '')
-  return Array.some(lines, (line) => Option.isSome(boxOf(line)))
+  const written = lines.filter((line) => line.source.trim() !== '')
+  return lines.some((line) => Option.isSome(boxOf(line)))
     ? Option.none()
     : Option.some(
         Array.match(written, {
@@ -2468,28 +2923,30 @@ type Copy = { readonly module: LoomModule; readonly section: LoomSection }
 const chapterCopy = (chapter: Chapter): Option.Option<Copy> =>
   Option.map(openingSectionOf(chapter.module), (section) => ({ module: chapter.module, section }))
 
-const copyOf = (catalogue: Catalogue, modules: Modules, ref: BoxRef): Option.Option<Copy> =>
-  Match.value(ref.kind).pipe(
-    Match.when(chapterKind, () => Option.flatMap(boxTarget(catalogue, ref), chapterCopy)),
-    Match.when(discussionKind, () => Option.none<Copy>()),
-    Match.when(tropeKind, () =>
-      Option.flatMap(tropePlaceOf(catalogue, ref), (place) =>
-        Match.value(place).pipe(
-          Match.tag('Section', ({ ref: at }) =>
-            Option.map(Option.fromNullishOr(modules.get(at.module)), (module) => ({
-              module,
-              section: at.section,
-            })),
-          ),
-          Match.tag('Chapter', ({ chapter }) =>
-            chapter.discussion ? Option.none<Copy>() : chapterCopy(chapter),
-          ),
-          Match.orElse(() => Option.none<Copy>()),
-        ),
-      ),
+const copyOf = Match.fn((_catalogue: Catalogue, _modules: Modules, ref: BoxRef) => ref.kind).pipe(
+  Match.withReturnType<Option.Option<Copy>>(),
+  Match.when(chapterKind, (_kind, catalogue, _modules, ref) =>
+    Option.flatMap(boxTarget(catalogue, ref), chapterCopy),
+  ),
+  Match.when(discussionKind, () => Option.none<Copy>()),
+  Match.when(tropeKind, (_kind, catalogue, modules, ref) =>
+    Option.flatMap(tropePlaceOf(catalogue, ref), (place) =>
+      Place.$match(place, {
+        Section: ({ ref: at }) =>
+          Option.map(Option.fromNullishOr(modules.get(at.module)), (module) => ({
+            module,
+            section: at.section,
+          })),
+        Chapter: ({ chapter }) =>
+          chapter.kind === discussionKind ? Option.none<Copy>() : chapterCopy(chapter),
+        Box: () => Option.none<Copy>(),
+        Book: () => Option.none<Copy>(),
+        Part: () => Option.none<Copy>(),
+      }),
     ),
-    Match.exhaustive,
-  )
+  ),
+  Match.exhaustive,
+)
 
 const boxToTarget = (
   catalogue: Catalogue,
@@ -2534,50 +2991,46 @@ const loomToBoxes = (
   const after = summaryOf(now)
   return before === after
     ? []
-    : pipe(
-        Option.toArray(chapterOf(catalogue, now.path)),
-        Array.flatMap((chapter) => boxesPointingTo(catalogue, chapter)),
-        Array.filter((ref) => ref.module !== now.path && textOf(ref.body) === before),
-        Array.map((ref) =>
-          Option.map(ref.closer, (closer) => ({
-            path: ref.module,
-            at: bodySpan(ref, closer),
-            text: after === '' ? '' : `${after}\n`,
-          })),
-        ),
-        Array.getSomes,
+    : Array.getSomes(
+        Option.toArray(chapterOf(catalogue, now.path))
+          .flatMap((chapter) => boxesPointingTo(catalogue, chapter))
+          .filter((ref) => ref.module !== now.path && textOf(ref.body) === before)
+          .map((ref) =>
+            Option.map(ref.closer, (closer) => ({
+              path: ref.module,
+              at: bodySpan(ref, closer),
+              text: after === '' ? '' : `${after}\n`,
+            })),
+          ),
       )
 }
 
-const openingsOf = (
-  place: Place,
-  was: LoomModule,
-): Option.Option<{ readonly before: string; readonly after: string }> =>
-  Match.value(place).pipe(
-    Match.tag('Section', ({ ref }) =>
-      Option.map(
-        Array.findFirst(
-          was.doc.sections,
-          (old) => old.heading.title?.source === ref.section.heading.title?.source,
-        ),
-        (old) => ({ before: sectionOpeningOf(old), after: sectionOpeningOf(ref.section) }),
+const openingsOf = Match.fn((place: Place, _was: LoomModule) => place).pipe(
+  Match.withReturnType<Option.Option<{ readonly before: string; readonly after: string }>>(),
+  Match.tag('Section', ({ ref }, _place, was) =>
+    Option.map(
+      Array.findFirst(
+        was.doc.sections,
+        (old) => old.heading.title?.source === ref.section.heading.title?.source,
       ),
+      (old) => ({ before: sectionOpeningOf(old), after: sectionOpeningOf(ref.section) }),
     ),
-    Match.tag('Chapter', ({ chapter }) =>
-      Option.some({ before: summaryOf(was), after: summaryOf(chapter.module) }),
-    ),
-    Match.orElse(() => Option.none()),
-  )
+  ),
+  Match.tag('Chapter', ({ chapter }, _place, was) =>
+    Option.some({ before: summaryOf(was), after: summaryOf(chapter.module) }),
+  ),
+  Match.orElse(() => Option.none()),
+)
 
 const tropesToBoxes = (
   catalogue: Catalogue,
   was: LoomModule,
   now: LoomModule,
 ): ReadonlyArray<CorpusEdit> =>
-  pipe(
-    Array.flatten(Array.fromIterable(catalogue.boxes.values())),
-    Array.filter((ref) => ref.kind === tropeKind && ref.module !== now.path),
-    Array.flatMap((ref) =>
+  Array.fromIterable(catalogue.boxes.values())
+    .flat()
+    .filter((ref) => ref.kind === tropeKind && ref.module !== now.path)
+    .flatMap((ref) =>
       pipe(
         tropePlaceOf(catalogue, ref),
         Option.filter((place) => Option.contains(placeModuleOf(place), now.path)),
@@ -2592,8 +3045,7 @@ const tropesToBoxes = (
         ),
         Option.toArray,
       ),
-    ),
-  )
+    )
 
 export const syncedSummaries = (
   corpus: LoomCorpusAst,
@@ -2604,25 +3056,23 @@ export const syncedSummaries = (
   const catalogue = catalogueOf(modules)
   return [
     ...Array.getSomes(
-      Array.map(boxesIn(catalogue, now.path), (ref) => boxToTarget(catalogue, modules, was, ref)),
+      boxesIn(catalogue, now.path).map((ref) => boxToTarget(catalogue, modules, was, ref)),
     ),
     ...loomToBoxes(catalogue, was, now),
     ...tropesToBoxes(catalogue, was, now),
   ]
 }
 
-const diagnosticsIn = (node: unknown): ReadonlyArray<Diagnostic> => {
-  if (Array.isArray(node)) return node.flatMap(diagnosticsIn)
-  if (node === null || typeof node !== 'object') return []
-  const self =
-    'health' in node
-      ? (node as { health: { diagnostics: ReadonlyArray<Diagnostic> } }).health.diagnostics
-      : []
-  const nested = Object.entries(node).flatMap(([key, value]) =>
-    key === 'health' ? [] : diagnosticsIn(value),
-  )
-  return [...self, ...nested]
+type Judged = { readonly health: { readonly diagnostics: ReadonlyArray<Diagnostic> } }
+
+const foundIn = (found: ReadonlyArray<Diagnostic>, value: unknown): ReadonlyArray<Diagnostic> => {
+  if (Array.isArray(value)) return value.reduce(foundIn, found)
+  if (!isNode(value)) return found
+  const own = 'health' in value ? (value as unknown as Judged).health.diagnostics : []
+  return Object.values(value).reduce(foundIn, own.length === 0 ? found : [...found, ...own])
 }
+
+const diagnosticsIn = (node: unknown): ReadonlyArray<Diagnostic> => foundIn([], node)
 
 export const moduleDiagnostics = (module: LoomModule): ReadonlyArray<Diagnostic> => [
   ...diagnosticsIn(module.doc),
@@ -2636,13 +3086,11 @@ export const corpusErrors = (
   readonly path: Location
   readonly diagnostics: ReadonlyArray<Diagnostic>
 }> =>
-  pipe(
-    Array.fromIterable(corpus.modules.values()),
-    Array.map((m) => {
-      const diagnostics = Array.filter(diagnosticsOf(m), (d) => d.severity === 'error')
+  Array.getSomes(
+    Array.fromIterable(corpus.modules.values()).map((m) => {
+      const diagnostics = diagnosticsOf(m).filter((d) => d.severity === 'error')
       return diagnostics.length === 0 ? Option.none() : Option.some({ path: m.path, diagnostics })
     }),
-    Array.getSomes,
   )
 
 export type Namesakes = {
@@ -2655,14 +3103,11 @@ export const namesakesOf = (catalogue: Catalogue, module: LoomModule): Option.Op
     Option.all({ chapter: chapterOf(catalogue, module.path), title: chapterTitleToken(module) }),
     Option.flatMap(({ chapter, title }) =>
       pipe(
-        catalogue.chapters,
-        Array.filter(
-          (other) =>
-            other.module.path !== module.path &&
-            other.title === chapter.title &&
-            samePart(chapter.part, other.part),
-        ),
-        Array.map((other) => other.module.path),
+        filedUnder(catalogue.chaptersBy.title, chapter.title)
+          .filter(
+            (other) => other.module.path !== module.path && samePart(chapter.part, other.part),
+          )
+          .map((other) => other.module.path),
         Option.liftPredicate(Array.isReadonlyArrayNonEmpty),
         Option.map((looms) => ({ title, looms })),
       ),
@@ -2675,9 +3120,9 @@ export const bookTwinsOf = (catalogue: Catalogue, module: LoomModule): Option.Op
     Option.filter(() => isBookLoom(module)),
     Option.flatMap((line) =>
       pipe(
-        bookLoomsOf(catalogue.modules, line.value),
-        Array.filter((other) => other.path !== module.path),
-        Array.map((other) => other.path),
+        bookLoomsOf(catalogue.modules, line.value)
+          .filter((other) => other.path !== module.path)
+          .map((other) => other.path),
         Option.liftPredicate(Array.isReadonlyArrayNonEmpty),
         Option.map((looms): Namesakes => ({
           title: { source: line.value, position: line.position },

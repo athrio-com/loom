@@ -1,16 +1,18 @@
 ---
 Part V, Chapter 3: A project's configuration
-Package: packages/loom-config/src/LoomConfig.ts
+Package: packages/loom-config/
 Language: TypeScript
 ---
 
 # A project's configuration
 
-`@athrio/loom-config` reads a Loom project's configuration. A project keeps it in one file, `.loom/config.yaml`, under the workspace's generated store, and the activation commands write it. This package reads that file and answers, for any `.loom` file, the configuration that applies to it.
+The package `@athrio/loom-config` reads a Loom project's configuration. A project keeps it in one file, `.loom/config.yaml`, under the workspace's generated store, and the activation commands write it. This package reads that file and answers, for any `.loom` file, the configuration that applies to it.
 
 The package reads a plain YAML file, never a `.loom` source. Reading a `.loom` file would mean parsing it, and parsing pulls in the language compiler, which already depends on this package. Reading the YAML keeps the dependency pointing one way: the command-line tool writes `.loom/config.yaml`, and this package only reads it.
 
 The read is synchronous. The editor resolves a file's configuration inside Volar's synchronous projection hook, which cannot wait for a promise, so the resolver reads through Bun's synchronous filesystem. A missing or malformed file resolves to the empty configuration rather than failing, so a project still opens when its configuration is absent or broken.
+
+The package holds two modules. The `WorkspaceManifest` module holds what a configuration is: its shape, where its file sits, how a failure to read or write it is named, and how one value in its text changes. It touches no disk, so a language server that runs in a browser page uses it too, as the chapter "Loom's language server in a page" describes. The `LoomConfig` module reads the file from a disk and resolves it for one file.
 
 ## The pieces a configuration is built from
 
@@ -42,9 +44,9 @@ A project has one configuration, kept in `.loom/config.yaml`. It names the langu
 
 The configuration also lists, under `ignore`, the looms the project leaves out. Each entry is a pattern written like a line of a `.gitignore`. A loom that matches one is not part of the project, and no walk over the workspace gathers it. The patterns add to what Loom leaves out already: whatever Git ignores, and the fixtures named `*.fixture.loom`. The chapter on the looms in a project gives the whole rule.
 
-The `width` is the column a loom's lines keep to, a hundred when the configuration names none. The formatter breaks a code section's lines to fit it, and an editor soft-wraps the prose at it, so the prose and the code of a loom share one right edge. It is a whole number of columns, at least one.
+The `width` is the column a loom's lines keep to. The formatter breaks a code section's lines to fit it, and an editor soft-wraps the prose at it, so the prose and the code of a loom share one right edge. It is a whole number of columns, at least one. A configuration that names no width keeps `defaultWidth`, a hundred columns.
 
-`WorkspaceManifestSchema` validates that file. Every field is optional, because a project that has activated no language yet still has a configuration, an empty one.
+The schema `WorkspaceManifestSchema` validates that file. Every field is optional, because a project that has activated no language yet still has a configuration, an empty one.
 
 =>
 
@@ -62,9 +64,69 @@ export const WorkspaceManifestSchema = Schema.Struct({
 
 export type WorkspaceManifest = typeof WorkspaceManifestSchema.Type
 
+export const defaultWidth = 100
+
+## Where the configuration is kept
+
+A workspace keeps its configuration in the file `config.yaml`, inside the folder `.loom` at the workspace's root. The function `manifestFileOf` names that file for a workspace. A workspace on a disk is named by its absolute path, and the file's path joins it through the path module. A workspace that remote storage keeps is named by a URL instead, and the file's path follows it after a slash, since the path module would fold the URL's two slashes into one. So the compiler can name the configuration of any workspace it reads.
+
+=>
+
+const storeDirName = '.loom'
+const manifestName = 'config.yaml'
+
+export const manifestFileOf = (workspace: string): string =>
+  isAbsolute(workspace)
+    ? resolvePath(workspace, storeDirName, manifestName)
+    : `${workspace.replace(/\/+$/, '')}/${storeDirName}/${manifestName}`
+
+## A configuration that fails
+
+Two errors name what can go wrong with the file. The error `SettingsUnread` says that the file could not be read, that its YAML does not parse, or that the schema rejects what it holds. The error `SettingsNotWritten` says that a disk refused the file. Each holds the file's path and the cause. Neither writes words of its own, since the chapter "The failure catalog" words both.
+
+=>
+
+export class SettingsUnread extends Data.TaggedError('SettingsUnread')<{
+  readonly path: string
+  readonly cause: unknown
+}> {}
+
+export class SettingsNotWritten extends Data.TaggedError('SettingsNotWritten')<{
+  readonly path: string
+  readonly cause: unknown
+}> {}
+
+## A configuration's text, edited in place
+
+The function `manifestText` writes a whole manifest as the text of the file, its keys in the order the manifest holds them. The command `loom init` writes a new file that way.
+
+The function `editedSettings` changes one value in the file's text and leaves the rest as it was written. It takes the text, the path to the value, such as `variables` and then `version`, and the value to put there, and it gives the new text. It edits the parsed YAML document, not the decoded manifest, because decoding keeps only the keys this Loom knows. So a key that a newer Loom added survives the edit, and so do the order of the keys and the comments between them. This matters at every release. The published Loom that writes the next version into the file is always a release older than the file it edits.
+
+A variable's name is a plain word of letters, digits, and underscores that does not open on a digit, since a value warp names it in a loom, as `isVariableName` tells. A name that is not one is the error `NotAVariableName`, which holds the name. Both `loom set` and an application's edit refuse such a name with it.
+
+=>
+
+export const manifestText = (manifest: WorkspaceManifest): string => stringifyYaml(manifest)
+
+export const editedSettings = (
+  text: string,
+  path: ReadonlyArray<string>,
+  value: unknown,
+): string => {
+  const document = parseDocument(text)
+  document.setIn(path, value)
+  return document.toString()
+}
+
+export const isVariableName = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+
+export class NotAVariableName extends Data.TaggedError('NotAVariableName')<{
+  readonly name: string
+}> {}
+
 ## What a reader receives
 
-`ResolvedConfig` is the resolved shape every reader works with: the workspace defaults that apply to one file. Its `anchor`, `primary`, `languages`, `tropes`, `settings`, `variables`, and `ignore` come straight from the manifest, and so does its `width`, which falls back to `defaultWidth`, a hundred columns, when the manifest names none. Each of `tropes` and `ignore` is left out when the manifest names none, and a reader takes a missing one as an empty list. Three fields complete it. The `services` map names, for each activated language, the package that serves it — the one the language declared, or the conventional `@athrio/loom-service-<id>` when it declared none. The `packageRoot` is the absolute path the resolved file's package tangles under — the directory above the corpus folder its loom sits in — or `undefined` when the file sits in no corpus folder. The `workspaceRoot` is the absolute path of the workspace itself, the directory a book's higher-order sink resolves its directories against; it is `undefined` only when the file belongs to no workspace.
+The interface `ResolvedConfig` is the resolved shape every reader works with: the workspace defaults that apply to one file. Its `anchor`, `primary`, `languages`, `tropes`, `settings`, `variables`, and `ignore` come straight from the manifest, and so does its `width`, which falls back to `defaultWidth` when the manifest names none. Each of `tropes` and `ignore` is left out when the manifest names none, and a reader takes a missing one as an empty list. Three fields complete it. The `services` map names, for each activated language, the package that serves it — the one the language declared, or the conventional `@athrio/loom-service-<id>` when it declared none. The `packageRoot` is the absolute path the resolved file's package tangles under — the directory above the corpus folder its loom sits in — or `undefined` when the file sits in no corpus folder. The `workspaceRoot` is the absolute path of the workspace itself, the directory a book's higher-order sink resolves its directories against; it is `undefined` only when the file belongs to no workspace.
 
 A file that resolves to nothing — no workspace, no configuration — receives the empty configuration: no anchor, no primary, no languages, no tropes, no services, no root, and the default width.
 
@@ -85,8 +147,6 @@ export interface ResolvedConfig {
   readonly corpusDir: string | undefined
 }
 
-export const defaultWidth = 100
-
 const empty: ResolvedConfig = {
   anchor: undefined,
   primary: undefined,
@@ -102,7 +162,7 @@ const empty: ResolvedConfig = {
 
 ## Finding the workspace
 
-A workspace is the directory that holds a configuration, the `.loom/config.yaml` file. `findWorkspace` walks up from a starting directory to the first ancestor that holds one, the same ancestor search a package manager runs for a project's lockfile. It stops at the filesystem root and returns nothing when no ancestor holds a configuration, so a path outside any Loom project resolves to the empty configuration.
+A workspace is the directory that holds a configuration, the `.loom/config.yaml` file. The function `findWorkspace` walks up from a starting directory to the first ancestor that holds one, the same ancestor search a package manager runs for a project's lockfile. It stops at the filesystem root and returns nothing when no ancestor holds a configuration, so a path outside any Loom project resolves to the empty configuration.
 
 A `.loom` folder without a configuration makes no workspace. The install script puts the standalone executable in `~/.loom/bin`, and that folder must not turn the home folder into a project that every loose loom below it joins. The language store finds a workspace by the same rule, so the configuration and the store always agree on which workspace a path belongs to.
 
@@ -110,37 +170,34 @@ The file-system source, which the chapter "Where a workspace is kept" describes,
 
 =>
 
-const storeDirName = '.loom'
-const manifestName = 'config.yaml'
 export const defaultCorpus = 'corpus'
 
 export const findWorkspace = (dir: string): string | undefined => {
-  if (existsSync(resolvePath(dir, storeDirName, manifestName))) return dir
+  if (existsSync(manifestFileOf(dir))) return dir
   const parent = dirname(dir)
   return parent === dir ? undefined : findWorkspace(parent)
 }
 
 ## Reading the manifest
 
-`readManifest` reads the compiled `.loom/config.yaml` and decodes it. It parses the file as YAML and validates the result against `WorkspaceManifestSchema`, yielding the manifest on success. A read failure, a parse failure, or YAML the schema rejects all yield nothing — the resolver then falls back, and the editor never crashes on a broken manifest.
+The function `readManifest` reads the compiled `.loom/config.yaml` and decodes it. It parses the file as YAML and validates the result against `WorkspaceManifestSchema`, yielding the manifest on success. A file that cannot be read, YAML that does not parse, and YAML the schema rejects all fail with the error `SettingsUnread`.
 
 =>
 
-const decodeManifest = Schema.decodeUnknownOption(WorkspaceManifestSchema)
+const decodeManifest = Schema.decodeUnknownResult(WorkspaceManifestSchema)
 
-const readManifest = (file: string): WorkspaceManifest | undefined => {
-  try {
-    return Option.getOrUndefined(decodeManifest(parseYaml(readFileSync(file, 'utf8'))))
-  } catch {
-    return undefined
-  }
-}
+const readManifest = (file: string): Result.Result<WorkspaceManifest, SettingsUnread> =>
+  pipe(
+    Result.try((): unknown => parseYaml(readFileSync(file, 'utf8'))),
+    Result.flatMap(decodeManifest),
+    Result.mapError((cause) => new SettingsUnread({ path: file, cause })),
+  )
 
 ## Reading a manifest once
 
 A workspace's manifest changes rarely, but it is asked for constantly. The compiler resolves every chapter of a corpus each time it builds one, and the editor builds one on nearly every request. Read and parsed afresh each time, the manifest would be the costliest step in answering a hover.
 
-So `LoomConfig` keeps each manifest it reads, together with a stamp of the file it read. The stamp is the file's modification time and size, which `stampOf` takes from one `stat` of the file. `manifestAt` stats the file again on every request. While the stamp matches the kept one, it returns the kept manifest without reading the file. When the stamp differs, because `loom add`, `loom set` or an editor rewrote the file, it reads and decodes the file afresh and keeps the new manifest in place of the old. A file that no longer exists yields no manifest and keeps nothing.
+So `LoomConfig` keeps each manifest it reads, together with a stamp of the file it read. The stamp is the file's modification time and size, which `stampOf` takes from one `stat` of the file. The function `manifestAt` stats the file again on every request. While the stamp matches the kept one, it returns the kept manifest without reading the file. When the stamp differs, because `loom add`, `loom set` or an editor rewrote the file, it reads and decodes the file afresh and keeps the new manifest in place of the old. A file that does not read is no reason to stop, so `manifestAt` logs the error `SettingsUnread` as a warning and goes on with no manifest. The resolver then falls back to its defaults, and neither a command nor the editor stops on a broken manifest. It keeps that answer with the stamp too, so one broken file is reported once and not on every request. A file that no longer exists yields no manifest and keeps nothing.
 
 The stamp makes the cache correct wherever Loom runs. The CLI, the tangler's watch and the language server all see a rewritten file at once, and none of them has to be told the file changed.
 
@@ -152,9 +209,6 @@ interface KeptManifest {
 }
 
 type KeptManifests = Ref.Ref<ReadonlyMap<string, KeptManifest>>
-
-const manifestFileOf = (workspace: string): string =>
-  resolvePath(workspace, storeDirName, manifestName)
 
 const stampOf = (file: string): Option.Option<string> =>
   Option.map(
@@ -176,7 +230,13 @@ const manifestAt = (kept: KeptManifests, file: string): Effect.Effect<WorkspaceM
                 Option.match({
                   onSome: (entry) => Effect.succeed(entry.manifest),
                   onNone: () =>
-                    Effect.sync(() => readManifest(file)).pipe(
+                    Effect.suspend(() =>
+                      Result.match(readManifest(file), {
+                        onSuccess: (manifest) =>
+                          Effect.succeed<WorkspaceManifest | undefined>(manifest),
+                        onFailure: (unread) => Effect.as(Effect.logWarning(unread), undefined),
+                      }),
+                    ).pipe(
                       Effect.tap((manifest) =>
                         Ref.update(kept, (held) => new Map(held).set(file, { stamp, manifest })),
                       ),
@@ -207,7 +267,7 @@ const servicesOf = (
 
 ## Resolving the variables
 
-`variablesOf` shapes the manifest's variables into the strings a warp interpolates. It coerces each declared value to a string, so a number or a boolean a project wrote reaches a warp as its text.
+The function `variablesOf` shapes the manifest's variables into the strings a warp interpolates. It coerces each declared value to a string, so a number or a boolean a project wrote reaches a warp as its text.
 
 =>
 
@@ -220,9 +280,9 @@ const variablesOf = (
 
 Resolving a file gives it the workspace defaults and the root its sinks tangle under. The anchor, primary, settings, width, and ignore patterns are the workspace's; the languages are its activated set; the services resolve from those languages.
 
-`containerRoot` derives the package root by convention. It walks up from the file to the nearest directory named like the corpus — `corpus` by default — and takes the directory above it, so a loom in `pkg/corpus/` tangles into `pkg/`. A file inside no corpus directory carries no root and tangles beside itself. The file-system source names the corpus folder by the same convention, so it shares `defaultCorpus` rather than repeating it.
+The function `containerRoot` derives the package root by convention. It walks up from the file to the nearest directory named like the corpus — `corpus` by default — and takes the directory above it, so a loom in `pkg/corpus/` tangles into `pkg/`. A file inside no corpus directory carries no root and tangles beside itself. The file-system source names the corpus folder by the same convention, so it shares `defaultCorpus` rather than repeating it.
 
-`corpusDir` is the other half of that walk: the corpus directory the file lives in, the one Loom enumerates to discover its sibling looms. It is the same nearest ancestor `containerRoot` finds, returned whole rather than stepped above. A file in no corpus directory — a workspace whose `corpus` is `.`, or a loose file — discovers from its own directory, never climbing out to scan a whole workspace.
+The field `corpusDir` is the other half of that walk: the corpus directory the file lives in, the one Loom enumerates to discover its sibling looms. It is the same nearest ancestor `containerRoot` finds, returned whole rather than stepped above. A file in no corpus directory — a workspace whose `corpus` is `.`, or a loose file — discovers from its own directory, never climbing out to scan a whole workspace.
 
 =>
 
@@ -267,18 +327,32 @@ const resolveFromManifest = (
 
 ## The service
 
-`LoomConfig` is the service the rest of Loom calls. Its `resolve` takes any path inside a project and returns the configuration that applies to it. The path is usually a `.loom` file, and then `resolve` starts from the folder the file sits in. The path can also be a folder, as when the tangler walks one, and then `resolve` starts from that folder itself. So a workspace's own root resolves to that workspace rather than to whatever lies above it. `isFolder` tells the two apart, and a path that names nothing on disk, such as an in-memory document's, counts as a file. From its starting folder `resolve` finds the workspace, takes the compiled manifest from `manifestAt`, and resolves against it. A path with no workspace, no manifest, or no name at all resolves to the empty configuration.
+The `LoomConfig` service is what the rest of Loom calls. Its `resolve` takes any path inside a project and returns the configuration that applies to it. The path is usually a `.loom` file, and then `resolve` starts from the folder the file sits in. The path can also be a folder, as when the tangler walks one, and then `resolve` starts from that folder itself. So a workspace's own root resolves to that workspace rather than to whatever lies above it. The function `isFolder` tells the two apart, and a path that names nothing on disk, such as an in-memory document's, counts as a file. From its starting folder `resolve` finds the workspace, takes the compiled manifest from `manifestAt`, and resolves against it. A path with no workspace, no manifest, or no name at all resolves to the empty configuration.
 
-Its `manifest` method gives a workspace's whole manifest, found by walking up from a directory, and takes it from `manifestAt` too. The activation commands and the editor's service loader share that read. Its `materialize` method writes a whole manifest to the workspace's `.loom/config.yaml`, creating the store directory if it is absent. `loom init` uses it, since it writes the file from nothing.
+Its `manifest` method gives a workspace's whole manifest, found by walking up from a directory, and takes it from `manifestAt` too. The activation commands and the editor's service loader share that read. Its `materialize` method writes a whole manifest to the workspace's `.loom/config.yaml` as `manifestText` writes it, creating the store directory if it is absent. The command `loom init` uses it, since it writes the file from nothing. A disk that refuses the file fails `materialize`, and the `edit` method after it, with the error `SettingsNotWritten`. The function `writingSettings` runs one such write and raises the error.
 
 The service holds the kept manifests in a `Ref`, created once when its layer is built, so every caller of one `LoomConfig` shares them.
 
-Its `edit` method changes one value in the file and leaves the rest of the file as it was written. It takes the path to the value, such as `variables` and then `version`, and the value to put there. It edits the parsed YAML document, not the decoded manifest, because decoding keeps only the keys this Loom knows. So a key that a newer Loom added survives the edit, and so do the order of the keys and the comments between them. This matters at every release. The published Loom that writes the next version into the file is always a release older than the file it edits.
+Its `edit` method changes one value in the file through `editedSettings`, and writes the text it gives back. An application that keeps a workspace's configuration itself, rather than on a disk, asks the language server for the same change through the request `loom/edit`, and the compiler makes it with `editedSettings` too, as the chapter "Edits an application asks for" describes.
 
 =>
 
 const isFolder = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
+
+const writingSettings = (
+  workspace: string,
+  write: (file: string) => void,
+): Effect.Effect<void, SettingsNotWritten> => {
+  const file = manifestFileOf(workspace)
+  return Effect.try({
+    try: () => {
+      mkdirSync(dirname(file), { recursive: true })
+      write(file)
+    },
+    catch: (cause) => new SettingsNotWritten({ path: file, cause }),
+  })
+}
 
 export class LoomConfig extends Context.Service<LoomConfig>()('LoomConfig', {
   make: Effect.gen(function* () {
@@ -303,48 +377,81 @@ export class LoomConfig extends Context.Service<LoomConfig>()('LoomConfig', {
           ),
         ),
 
-      materialize: (workspace: string, manifest: WorkspaceManifest): Effect.Effect<void> =>
-        Effect.sync(() => {
-          const store = resolvePath(workspace, storeDirName)
-          mkdirSync(store, { recursive: true })
-          writeFileSync(resolvePath(store, manifestName), stringifyYaml(manifest))
-        }),
+      materialize: (
+        workspace: string,
+        manifest: WorkspaceManifest,
+      ): Effect.Effect<void, SettingsNotWritten> =>
+        writingSettings(workspace, (file) => writeFileSync(file, manifestText(manifest))),
 
-      edit: (workspace: string, path: ReadonlyArray<string>, value: unknown): Effect.Effect<void> =>
-        Effect.sync(() => {
-          const store = resolvePath(workspace, storeDirName)
-          const file = resolvePath(store, manifestName)
-          mkdirSync(store, { recursive: true })
-          const document = parseDocument(existsSync(file) ? readFileSync(file, 'utf8') : '')
-          document.setIn(path, value)
-          writeFileSync(file, document.toString())
-        }),
+      edit: (
+        workspace: string,
+        path: ReadonlyArray<string>,
+        value: unknown,
+      ): Effect.Effect<void, SettingsNotWritten> =>
+        writingSettings(workspace, (file) =>
+          writeFileSync(
+            file,
+            editedSettings(existsSync(file) ? readFileSync(file, 'utf8') : '', path, value),
+          ),
+        ),
     }
   }),
 }) {
   static readonly layer = Layer.effect(this, this.make)
 }
 
-## What the module draws on
+## What the manifest's module draws on
 
-Effect supplies `Schema` for every shape, `Option` for a decode that may yield nothing, the `Effect` type its methods return, `Ref` for the manifests the service keeps, `pipe` to thread a value through steps, and `Context` and `Layer` for the service and its layer. The `yaml` package parses and serialises the manifest, and parses the file as a document that `edit` can change in place. Bun's synchronous filesystem reads, writes, and creates directories, and tells a folder from a file; its path module resolves paths, walks to parent directories, and names the platform separator.
-
-=>
-
-import { Context, Effect, Layer, Option, pipe, Ref, Schema } from 'effect'
-import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from 'yaml'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, resolve as resolvePath } from 'node:path'
-
-## The module {Tangle}
+Effect supplies `Schema` for every shape, and `Data` for the errors. The `yaml` package writes a manifest as text, and parses a file as a document that `editedSettings` changes in place. The path module tells an absolute path from a URL and joins a folder's path. A bundle for a page hands it a copy of that module written for any platform, as the chapter "Loom's language server in a page" describes.
 
 =>
 
-::[What the module draws on]
+import { Data, Schema } from 'effect'
+import { parseDocument, stringify as stringifyYaml } from 'yaml'
+import { isAbsolute, resolve as resolvePath } from 'node:path'
+
+## The manifest's module [src/WorkspaceManifest.ts]
+
+=>
+
+::[What the manifest's module draws on]
 
 ::[The pieces a configuration is built from]
 
 ::[What a configuration declares]
+
+::[Where the configuration is kept]
+
+::[A configuration that fails]
+
+::[A configuration's text, edited in place]
+
+## What the reader's module draws on
+
+Effect supplies `Schema` to decode a manifest, `Option` for a value that may be absent, the `Effect` type its methods return, `Result` for a read that may fail, `Ref` for the manifests the service keeps, `pipe` to thread a value through steps, and `Context` and `Layer` for the service and its layer. The `yaml` package parses the file. Bun's synchronous filesystem reads, writes, and creates directories, and tells a folder from a file. The path module walks to parent directories and names a folder. The manifest's module gives the shape, the default width, where the file sits, the errors, and the text a write puts in the file.
+
+=>
+
+import { Context, Effect, Layer, Option, pipe, Ref, Result, Schema } from 'effect'
+import { parse as parseYaml } from 'yaml'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname } from 'node:path'
+import {
+  defaultWidth,
+  editedSettings,
+  manifestFileOf,
+  manifestText,
+  SettingsNotWritten,
+  SettingsUnread,
+  type WorkspaceManifest,
+  WorkspaceManifestSchema,
+} from './WorkspaceManifest'
+
+## The reader's module [src/LoomConfig.ts]
+
+=>
+
+::[What the reader's module draws on]
 
 ::[What a reader receives]
 

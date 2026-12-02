@@ -14,7 +14,7 @@ Besides the questions a type checker answers, the service answers three about th
 
 The service also formats TypeScript. It lays a composed root out with Prettier, and Loom's formatter maps the result back to the sections the root was composed from.
 
-And it writes the path a reference names, as the chapter "Referring to modules" describes, from the file the import stands in to the file the reference names.
+And it writes the path a module anchor names, as the chapter "Referring to modules" describes, from the file the import stands in to the file the module anchor names.
 
 ## Finding a root's project
 
@@ -87,9 +87,15 @@ export const configNear = (): ((path: string) => Option.Option<string>) => {
 
 ## Choosing a program for a section
 
-A request arrives on an embedded document — one Product of a `.loom`, a composition root with its members already folded in. `productTarget` decodes that document's URI back to the `.loom` path and the Product's id, and serves only a TypeScript-family document — `typescript`, `tsx`, `javascript`, or `jsx`. It declines the rest, so a JSON or CSS Product the `.loom` also holds falls to its own service. It then reads the file's composition — every root in the corpus that tangles to a file, at the path it tangles to — and looks for the one this document edits.
+A request arrives on an embedded document — one Product of a `.loom`, a composition root with its members already folded in. `productTarget` decodes that document's URI back to the `.loom` path and the Product's id, and serves only a TypeScript-family document — `typescript`, `tsx`, `javascript`, or `jsx`. `tsExtension` holds those four languages, each with the extension its files carry. It declines the rest, so a JSON or CSS Product the `.loom` also holds falls to its own service. It then reads the file's composition — every root in the corpus that tangles to a file, at the path it tangles to — and looks for the one this document edits.
 
 A root that tangles to a file is checked at that path, the live buffer overriding what is on disk. A root that tangles nowhere — a section with no file sink — has no path of its own, so `productTarget` checks it beside its `.loom` under a synthetic name, and marks it `loose`, so the program knows the root belongs to its loom alone rather than to a file the project wrote. Either way it hands the program the whole composition, so one root's `import` of another resolves against the other's composition. It returns the edited root's path for the caller to query.
+
+A root that tangles to a file reaches the program exactly as it is composed, because the project's own compiler reads that file as it is written. A loose root is a file Loom makes up, not one the project wrote, so Loom chooses how TypeScript is shown it. Such roots are often fragments with no `import` and no `export`, which TypeScript takes as scripts, and the scripts of one program share a global scope. As a script, a loose root would see the top-level names of every script the project tangles, and clash with any script that declares one of the same names. So `asShown` makes every TypeScript loose root a module, by ending the text the program receives with `;export {}`. A module keeps its top-level names to itself. The semicolon closes whatever the person left open on the last line, such as `o.` typed a moment ago, so the ending never becomes part of the person's code. The ending comes after everything the person wrote, so no position in the root moves.
+
+A loose root is therefore checked as a module, and TypeScript reads a module differently from a script. A top-level name that nothing uses is reported as unused, as a faint hint by default and as a warning under `noUnusedLocals`. A `declare module` block in a fragment augments a module rather than declaring one, and fails when there is none to augment. A top-level `await` is allowed. These are TypeScript's own rules for a module, and Loom leaves them as TypeScript states them. A JavaScript loose root stays a script, because a fragment written for CommonJS, with `module.exports`, would lose `module` and `exports` as a module.
+
+The text a root reaches the program with never depends on which root the editor asks about. After each keystroke the editor asks about every root of a loom, one root after another, and each question hands the program the whole composition. The root a question is about comes with the text of its document, and every other root with the text the composition holds. For one root the two are the same text, since the language plugin embeds a root exactly as it is composed. Were they to differ, each question would change two roots in the program, the root asked about before and the root asked about now. TypeScript would then check every root again on every keystroke, although the person had changed none of them.
 
 `productTarget` hands the composition to the program of the edited root's project. A `ProductProject` names that program by its `key`. The key is the path of the `tsconfig.json` that governs the file the root tangles to, so every loom that tangles into one package shares that package's program. When no `tsconfig.json` governs the file, the key is the root's own `.loom`, and the loom keeps a program of its own. Nothing says that two looms outside every project belong together. A TypeScript 6 program checks the roots it lists as one, and two scripts checked as one share a global scope, so a top-level name declared in each would clash although each runs alone.
 
@@ -131,6 +137,13 @@ const tsExtension: ReadonlyMap<string, string> = new Map([
   ['jsx', '.jsx'],
 ])
 
+const typeScriptFile = /\.(ts|tsx|mts|cts)$/
+
+export const asShown = (file: ProductFile): ProductFile =>
+  file.loose === true && typeScriptFile.test(file.path)
+    ? { ...file, text: `${file.text}\n;export {}\n` }
+    : file
+
 export const productTarget = (
   decoded: readonly [URI, string] | undefined,
   languageId: string,
@@ -169,19 +182,14 @@ export const productTarget = (
   const program = programFor(
     reach === 'corpus' ? { ...project, key: `corpus of ${project.key}` } : project,
   )
-  const asFile = (file: ComposedFile): ProductFile => ({
-    path: file.path,
-    text: file === edited ? text : file.content,
-    loose: file === edited && Option.isNone(sink),
-    loom: file.loomPath,
-  })
-  program.sync(
-    Array.map(Array.filter(roots, listed), asFile),
-    Array.map(
-      Array.filter(roots, (file) => !listed(file)),
-      asFile,
-    ),
-  )
+  const asFile = (file: ComposedFile): ProductFile =>
+    asShown({
+      path: file.path,
+      text: file === edited ? text : file.content,
+      loose: file === edited && Option.isNone(sink),
+      loom: file.loomPath,
+    })
+  program.sync(roots.filter(listed).map(asFile), roots.filter((file) => !listed(file)).map(asFile))
   return { program, fileName: edited.path, roots }
 }
 
@@ -244,11 +252,11 @@ export const known =
   (roots: ReadonlyArray<ComposedFile>, created: ReadonlySet<string> = new Set()) =>
   (uri: string): boolean => {
     const path = URI.parse(uri).fsPath
-    return created.has(path) || Array.some(roots, (file) => file.path === path) || existsSync(path)
+    return created.has(path) || roots.some((file) => file.path === path) || existsSync(path)
   }
 
-const createdBy = (change: DocumentChange): ReadonlyArray<string> =>
-  Match.value(change).pipe(
+const createdBy: (change: DocumentChange) => ReadonlyArray<string> =
+  Match.type<DocumentChange>().pipe(
     Match.when(
       (each): each is CreateFile => 'kind' in each && each.kind === 'create',
       (each) => [URI.parse(each.uri).fsPath],
@@ -261,17 +269,18 @@ const createdBy = (change: DocumentChange): ReadonlyArray<string> =>
   )
 
 export const knownEdit = (roots: ReadonlyArray<ComposedFile>, edit: WorkspaceEdit): WorkspaceEdit => {
-  const isKnown = known(roots, new Set(Array.flatMap(edit.documentChanges ?? [], createdBy)))
+  const isKnown = known(roots, new Set((edit.documentChanges ?? []).flatMap(createdBy)))
   return {
     ...edit,
     changes: Option.match(Option.fromNullishOr(edit.changes), {
       onNone: () => undefined,
-      onSome: (changes) => Object.fromEntries(Array.filter(Object.entries(changes), ([uri]) => isKnown(uri))),
+      onSome: (changes) =>
+        Object.fromEntries(Object.entries(changes).filter(([uri]) => isKnown(uri))),
     }),
     documentChanges: Option.match(Option.fromNullishOr(edit.documentChanges), {
       onNone: () => undefined,
       onSome: (changes) =>
-        Array.filter(changes, (change) => !('textDocument' in change) || isKnown(change.textDocument.uri)),
+        changes.filter((change) => !('textDocument' in change) || isKnown(change.textDocument.uri)),
     }),
   }
 }
@@ -327,7 +336,7 @@ export const productPlugin = (
     const classicProgramFor = (project: ProductProject): ProductProgram =>
       Result.match(sdk.classic(projectFolder(project)), {
         onSuccess: (ts) => createProductProgram(ts, consumerOptions(ts, project.config)),
-        onFailure: (missing) => createUnavailableProgram('TypeScript 6', missing.message),
+        onFailure: (reason) => createUnavailableProgram('TypeScript 6', reason.message),
       })
     const nativeProgramFor = (
       executable: string,
@@ -398,13 +407,15 @@ export const productPlugin = (
           onNone: () => undefined,
           onSome: (changes) =>
             Object.fromEntries(
-              Array.map(Object.entries(changes), ([uri, edits]) => [embeddedUriOf(roots, uri), edits] as const),
+              Object.entries(changes).map(
+                ([uri, edits]) => [embeddedUriOf(roots, uri), edits] as const,
+              ),
             ),
         }),
         documentChanges: Option.match(Option.fromNullishOr(kept.documentChanges), {
           onNone: () => undefined,
           onSome: (changes) =>
-            Array.map(changes, (change) =>
+            changes.map((change) =>
               'textDocument' in change
                 ? {
                     ...change,
@@ -632,7 +643,7 @@ export const lowerPromised = (
   promised: ReadonlyArray<PromisedName>,
 ): Diagnostic[] => {
   const lines = text.split('\n')
-  return Array.map(diagnostics, (diagnostic) =>
+  return diagnostics.map((diagnostic) =>
     pipe(
       Option.liftPredicate(
         diagnostic,
@@ -655,7 +666,7 @@ export const lowerPromised = (
 
 ## Writing a module's path
 
-Once Loom knows the file a reference names, the service writes the specifier from the file the import stands in. `moduleSpecifier` answers for the TypeScript family of languages, the ones `tsExtension` names, and declines every other. It writes a quoted path, relative to the importing file's folder, opening with `./` when it does not climb out of it, as `'./room.js'` and `'../lib/format.js'` do.
+Once Loom knows the file a module anchor names, the service writes the specifier from the file the import stands in. `moduleSpecifier` answers for the TypeScript family of languages, the ones `tsExtension` names, and declines every other. It writes a quoted path, relative to the importing file's folder, opening with `./` when it does not climb out of it, as `'./room.js'` and `'../lib/format.js'` do.
 
 The extension follows the project's own settings for the importing file, the options its `tsconfig.json` sets, before Loom forces anything for the editor. A project that allows importing a `.ts` file, with `allowImportingTsExtensions` or `rewriteRelativeImportExtensions`, keeps the file's own extension. Any other project imports the JavaScript the compiler emits, so `emittedExtension` turns `.ts` and `.tsx` into `.js`, `.mts` into `.mjs`, and `.cts` into `.cjs`. A module in another language, such as a `.json` file, keeps its extension. A file that no `tsconfig.json` governs follows the compiler's defaults, which import the emitted JavaScript. `specifierConfig` finds each importing file's `tsconfig.json` the way the editor plugin does, once per folder.
 
@@ -787,7 +798,7 @@ const keepsTsExtension = (config: string): boolean =>
 
 ## The service
 
-`TypescriptService` is the `LanguageService` the host activates for `typescript`. Its `plugins` Effect takes the compilers a project may ask for from `TypescriptSdk`, loading none of them, and the composed corpus from `Composition`, then builds the one plugin. It reads the `nativeCompiler` setting from the settings the workspace gives the language and hands it on as written. The frame runs no TypeScript, so every TypeScript program the editor holds is one this service owns. Its `format` is `formatProduct`, and its `moduleSpecifier` writes the path a reference names.
+`TypescriptService` is the `LanguageService` the host activates for `typescript`. Its `plugins` Effect takes the compilers a project may ask for from `TypescriptSdk`, loading none of them, and the composed corpus from `Composition`, then builds the one plugin. It reads the `nativeCompiler` setting from the settings the workspace gives the language and hands it on as written. The frame runs no TypeScript, so every TypeScript program the editor holds is one this service owns. Its `extensions` are the four that `tsExtension` holds, so Loom counts a JavaScript section as served wherever TypeScript is on. Its `format` is `formatProduct`, and its `moduleSpecifier` writes the path a module anchor names.
 
 The package exports the service as its default. That default is the entry the dynamic loader reads: `LanguageLoader` imports the built package and takes `default`, expecting a value that satisfies the `LanguageService` contract under the id `typescript`.
 
@@ -796,7 +807,7 @@ The package exports the service as its default. That default is the entry the dy
 export const TypescriptService = defineLanguageService({
   id: 'typescript',
   displayName: 'TypeScript',
-  extensions: ['.ts', '.tsx'],
+  extensions: Array.fromIterable(tsExtension.values()),
   plugins: ({ settings }) =>
     Effect.gen(function* () {
       const sdk = yield* TypescriptSdk
@@ -892,7 +903,7 @@ import { URI } from 'vscode-uri'
 import type { ComposedFile } from '@athrio/loom-lang-services/LanguageService'
 import { createProductProgram } from '../src/ProductProgram'
 import type { LanguageServiceContext } from '@volar/language-service'
-import { knownEdit, productPlugin, productTarget } from '../src/TypescriptService'
+import { asShown, knownEdit, productPlugin, productTarget } from '../src/TypescriptService'
 
 const options: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
@@ -915,7 +926,7 @@ const headOf = (path: string): ComposedFile['heading'] => ({
 
 ~
 
-A TypeScript Product is checked at the path it tangles to, with the live buffer as its text rather than what is on disk. An `import` from one root to another resolves against the other's composition, even when the other root belongs to another loom, and so to another project. The edited root's program holds that root without listing it. A `tsx` Product keeps its extension. A JSON document and a uri that names no embedded document are declined. A root that tangles nowhere is checked beside its `.loom` under a synthetic name.
+A TypeScript Product is checked at the path it tangles to, with the live buffer as its text rather than what is on disk. An `import` from one root to another resolves against the other's composition, even when the other root belongs to another loom, and so to another project. The edited root's program holds that root without listing it. A `tsx` Product keeps its extension. A JSON document and a uri that names no embedded document are declined. A root that tangles nowhere is checked beside its `.loom` under a synthetic name. It is shown to TypeScript as a module, so a top-level name it shares with a script the project tangles is no clash. `asShown` ends a TypeScript loose root with `;export {}`, and leaves a JavaScript loose root and a root with a sink as written.
 
 =>
 
@@ -1058,6 +1069,40 @@ describe('productTarget routes a Product to its program', () => {
     const diagnostics = await target!.program.diagnostics(target!.fileName)
     program.dispose()
     expect(diagnostics.some((d) => /not assignable/.test(d.message))).toBe(true)
+  })
+
+  it('shows a loose root as a module, so it clashes with no script the project tangles', async () => {
+    const program = createProductProgram(ts, options)
+    const roots: ReadonlyArray<ComposedFile> = [
+      {
+        path: '/project/doc.ts',
+        content: 'const answer = 1\n',
+        loomPath,
+        rootId: 'main',
+        heading: headOf(loomPath),
+      },
+    ]
+    const target = productTarget(
+      decoded('fresh'),
+      'typescript',
+      'const answer = 2\n',
+      () => program,
+      () => roots,
+      noConfig,
+      'project',
+    )
+    const diagnostics = await target!.program.diagnostics(target!.fileName)
+    program.dispose()
+    expect(diagnostics.some((d) => /redeclare/.test(d.message))).toBe(false)
+  })
+})
+
+describe('asShown shows a TypeScript loose root as a module', () => {
+  it('ends a TypeScript loose root with ;export {}, and leaves every other root as written', () => {
+    const loose = { path: '/w/chapter.loom.aside.ts', text: 'const a = 1', loose: true }
+    expect(asShown(loose).text).toBe('const a = 1\n;export {}\n')
+    expect(asShown({ ...loose, path: '/w/chapter.loom.aside.js' }).text).toBe('const a = 1')
+    expect(asShown({ path: '/w/src/a.ts', text: 'const a = 1' }).text).toBe('const a = 1')
   })
 })
 
@@ -1246,7 +1291,6 @@ The plugin takes its compilers from the capability, and `lending` stands in for 
 import { Result } from 'effect'
 import type { CompletionContext } from '@volar/language-service'
 import {
-  ClassicTypeScriptMissing,
   type PromisedName,
   type TypescriptSdkApi,
 } from '@athrio/loom-lang-services/LanguageService'
@@ -1272,7 +1316,7 @@ const standInContext = {
 } as unknown as LanguageServiceContext
 
 const lending = (
-  classic: Result.Result<typeof ts, ClassicTypeScriptMissing>,
+  classic: Result.Result<typeof ts, Error>,
   fetch: () => Promise<void> = () => Promise.reject(new Error('the tests fetch nothing')),
 ): TypescriptSdkApi => ({
   classic: () => classic,
@@ -1371,11 +1415,11 @@ describe('productPlugin answers about the code\'s shape', () => {
 
 describe('productPlugin reports a project that cannot have TypeScript 6', () => {
   it('fails each check with the reason, rather than fall back to another compiler', async () => {
-    const missing = new ClassicTypeScriptMissing({ folder: '/nowhere', tsdk: Option.none() })
-    const instance = pluginWith(lending(Result.fail(missing)))
+    const reason = 'Loom found no TypeScript 6 for /nowhere, in the project or beside Loom.'
+    const instance = pluginWith(lending(Result.fail(new Error(reason))))
     const diagnostics = (await instance.provideDiagnostics!(documentOf(), never)) ?? []
     expect(diagnostics.map((diagnostic) => diagnostic.message)).toEqual([
-      `TypeScript 6 is unavailable: ${missing.message}`,
+      `TypeScript 6 is unavailable: ${reason}`,
     ])
   })
 })

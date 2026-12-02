@@ -2,9 +2,11 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Array, Effect, Layer, Option } from 'effect'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
+import { refusedBy } from '#ast/LoomFailure'
+import { LanguagePackages } from '../src/LanguagePackages'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -71,7 +73,7 @@ const tangled = (files: Record<string, string>, entry: string) =>
 const refusal = (files: Record<string, string>, entry: string) =>
   tangled(files, entry).pipe(
     Effect.flip,
-    Effect.map((error) => error.message),
+    Effect.map((error) => refusedBy(error).join('\n')),
   )
 
 describe('a code anchor composes a section from another loom', () => {
@@ -96,7 +98,7 @@ describe('a code anchor composes a section from another loom', () => {
         '/corpus/hello.loom': helloAnchoring(`${anchor('Saying hello')}(greeting.loom)`),
       }
       expect(yield* refusal(files, '/corpus/hello.loom')).toContain(
-        '/corpus/hello.loom:6: Only a reference names a file, and this anchor composes code. Remove `(greeting.loom)`.',
+        '/corpus/hello.loom:6: Only an anchor of the `Module` kind names a file, and this anchor composes code. Remove `(greeting.loom)`.',
       )
       const [diagnostic] = yield* LoomCompiler.pipe(
         Effect.flatMap((c) => c.diagnose('/corpus/hello.loom')),
@@ -578,20 +580,48 @@ const at = (from: number, to: number) => ({
   end: { line: 5, character: to },
 })
 
-describe("completing an anchor's label", () => {
-  it.effect('offers the label between the braces, and closes braces left open', () =>
+describe("completing what an anchor's braces hold", () => {
+  it.effect('offers the kinds and the keys between the braces, and closes braces left open', () =>
     Effect.gen(function* () {
       const closed = helloAnchoring(`${anchor('Greeting')}{To b}`)
       expect(yield* complete(closed, closed.indexOf('To b') + 4)).toEqual([
         { label: 'To be settled', range: at(13, 17), text: 'To be settled' },
-        { label: 'Reference', range: at(13, 17), text: 'Reference' },
+        { label: 'Module', range: at(13, 17), text: 'Module' },
+        { label: 'kind', range: at(13, 17), text: 'kind=' },
+        { label: 'provides', range: at(13, 17), text: 'provides=' },
       ])
       const open = helloAnchoring(`${anchor('Greeting')}{`)
       expect(yield* complete(open, open.indexOf('{') + 1)).toEqual([
         { label: 'To be settled', range: at(13, 13), text: 'To be settled}' },
-        { label: 'Reference', range: at(13, 13), text: 'Reference}' },
+        { label: 'Module', range: at(13, 13), text: 'Module}' },
+        { label: 'kind', range: at(13, 13), text: 'kind=' },
+        { label: 'provides', range: at(13, 13), text: 'provides=' },
       ])
       expect(yield* complete(closed, closed.indexOf('Greeting') + 2)).toEqual([])
+    }),
+  )
+
+  it.effect('offers only the keys the braces do not hold yet', () =>
+    Effect.gen(function* () {
+      const held = helloAnchoring(`${anchor('Greeting')}{provides=greet }`)
+      expect(yield* complete(held, held.indexOf('greet ') + 6)).toEqual([
+        { label: 'kind', range: at(28, 28), text: 'kind=' },
+      ])
+    }),
+  )
+
+  it.effect('offers the kinds under the kind key, in quotes where a value needs them', () =>
+    Effect.gen(function* () {
+      const bare = helloAnchoring(`${anchor('Greeting')}{kind=}`)
+      expect(yield* complete(bare, bare.indexOf('kind=') + 5)).toEqual([
+        { label: 'To be settled', range: at(18, 18), text: '"To be settled"' },
+        { label: 'Module', range: at(18, 18), text: 'Module' },
+      ])
+      const quoted = helloAnchoring(`${anchor('Greeting')}{kind="To"}`)
+      expect(yield* complete(quoted, quoted.indexOf('"To') + 3)).toEqual([
+        { label: 'To be settled', range: at(19, 21), text: 'To be settled' },
+        { label: 'Module', range: at(19, 21), text: 'Module' },
+      ])
     }),
   )
 })
@@ -782,13 +812,13 @@ describe('a section composed into itself', () => {
           '# Main [main.ts]',
           '',
           '=>',
-          `${anchor('Helper')}{Reference}`,
+          `${anchor('Helper')}{Module}`,
           'const main = 1',
           '',
           '## Helper [helper.ts]',
           '',
           '=>',
-          `${anchor('Main')}{Reference}`,
+          `${anchor('Main')}{Module}`,
           'const helper = 1',
         ),
       }
@@ -843,7 +873,7 @@ describe('code that no file includes', () => {
     Effect.gen(function* () {
       const files = {
         '/corpus/main.loom': lines('# Main [main.ts]', '', '=>', 'const main = 1'),
-        '/corpus/sketch.loom': withHelper(['---', 'Status: Canvas', '---', '', '# Sketch']),
+        '/corpus/sketch.loom': withHelper(['---', 'Status: Planned', '---', '', '# Sketch']),
       }
       expect(yield* unused(files, '/corpus/sketch.loom')).toEqual([])
     }),
@@ -936,6 +966,247 @@ describe('code in prose', () => {
         ),
       }
       expect(yield* inProse(files, '/corpus/notes.loom')).toEqual([])
+    }),
+  )
+})
+
+const servingLayer = (
+  files: Record<string, string>,
+  served: Option.Option<ReadonlyArray<string>>,
+) =>
+  Layer.provide(
+    layerOf(files),
+    Layer.succeed(LanguagePackages, {
+      hold: () => Effect.void,
+      moduleSpecifier: () => Effect.succeed(Option.none()),
+      languagesFor: () => Effect.succeed(served),
+    }),
+  )
+
+const unservedFault = (language: string): string =>
+  `No language service of this workspace serves \`${language}\`, so the editor checks none of its code. The code tangles all the same. Turn the language on with \`loom add ${language}\`.`
+
+const unserved = (
+  files: Record<string, string>,
+  entry: string,
+  served: Option.Option<ReadonlyArray<string>> = Option.some(['typescript', 'javascript']),
+) =>
+  LoomCompiler.pipe(
+    Effect.flatMap((c) => c.diagnose(entry)),
+    Effect.provide(servingLayer(files, served)),
+    Effect.map((found) =>
+      found
+        .filter((d) => d.message.startsWith('No language service'))
+        .map((d) => ({ line: d.position.start.line, severity: d.severity, message: d.message })),
+    ),
+  )
+
+const recipe = lines(
+  '---',
+  'Language: Lua',
+  '---',
+  '',
+  '# A recipe [recipe.lua]',
+  '',
+  '=>',
+  'print("stir")',
+  '',
+  '## Installing it {Bash}',
+  '',
+  '=>',
+  'bun install',
+  '',
+  '## The same, in full {lang=sh}',
+  '',
+  '=>',
+  'bun install',
+)
+
+describe('a language no service serves', () => {
+  it.effect('warns of the chapter language and of each language a heading names', () =>
+    Effect.gen(function* () {
+      expect(yield* unserved({ '/corpus/recipe.loom': recipe }, '/corpus/recipe.loom')).toEqual([
+        { line: 2, severity: 'warning', message: unservedFault('lua') },
+        { line: 10, severity: 'warning', message: unservedFault('bash') },
+        { line: 15, severity: 'warning', message: unservedFault('sh') },
+      ])
+    }),
+  )
+
+  it.effect('tangles the code all the same', () =>
+    Effect.gen(function* () {
+      const files = yield* LoomCompiler.pipe(
+        Effect.flatMap((c) => c.tangle('/corpus/recipe.loom')),
+        Effect.provide(servingLayer({ '/corpus/recipe.loom': recipe }, Option.some([]))),
+      )
+      expect(files.length).toBe(1)
+      expect(files[0]!.content).toContain('print("stir")')
+    }),
+  )
+
+  it.effect('warns of the language a sink\'s extension belongs to, once for the loom', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/packaging.loom': lines(
+          '# The program [main.ts]',
+          '',
+          '=>',
+          'const main = 1',
+          '',
+          '## The manifest [package.json]',
+          '',
+          '=>',
+          '{ "name": "main" }',
+          '',
+          '## The compiler\'s settings [tsconfig.json]',
+          '',
+          '=>',
+          '{ "strict": true }',
+          '',
+          '## The read-me [README.md]',
+          '',
+          '=>',
+          'Programs written to be read.',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/packaging.loom')).toEqual([
+        { line: 6, severity: 'warning', message: unservedFault('json') },
+        { line: 16, severity: 'warning', message: unservedFault('markdown') },
+      ])
+    }),
+  )
+
+  it.effect('reads the language of the file a chapter\'s Package names', () =>
+    Effect.gen(function* () {
+      const chapterInto = (file: string) => ({
+        '/corpus/room.loom': lines(
+          '---',
+          `Package: ${file}`,
+          '---',
+          '',
+          '# A room {Tangle}',
+          '',
+          '=>',
+          'room = {}',
+        ),
+      })
+      expect(yield* unserved(chapterInto('src/room.lua'), '/corpus/room.loom')).toEqual([
+        { line: 2, severity: 'warning', message: unservedFault('lua') },
+      ])
+      expect(yield* unserved(chapterInto('src/room.ts'), '/corpus/room.loom')).toEqual([])
+      expect(yield* unserved(chapterInto('src/'), '/corpus/room.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('reads one language from every ignore file, and none from plain text', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/shipping.loom': lines(
+          '# The licence [LICENSE]',
+          '',
+          '=>',
+          'MIT',
+          '',
+          '## What git ignores [.gitignore]',
+          '',
+          '=>',
+          'node_modules',
+          '',
+          '## The image [docker/Dockerfile]',
+          '',
+          '=>',
+          'FROM oven/bun',
+          '',
+          '## The notes [notes.txt]',
+          '',
+          '=>',
+          'Shipped on a Friday.',
+          '',
+          '## What the image leaves out [.dockerignore]',
+          '',
+          '=>',
+          'node_modules',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/shipping.loom')).toEqual([
+        { line: 6, severity: 'warning', message: unservedFault('ignore') },
+        { line: 11, severity: 'warning', message: unservedFault('dockerfile') },
+      ])
+    }),
+  )
+
+  it.effect('reads a heading\'s own language before its sink\'s', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/notes.loom': lines('# Notes {TypeScript} [notes.txt]', '', '=>', 'const notes = 1'),
+      }
+      expect(yield* unserved(files, '/corpus/notes.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('keeps quiet about a language a service serves beside its own', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/script.loom': lines(
+          '---',
+          'Language: JavaScript',
+          '---',
+          '',
+          '# A script [script.mjs]',
+          '',
+          '=>',
+          'const main = 1',
+          '',
+          '## Typed {TypeScript}',
+          '',
+          '=>',
+          'const typed: number = 1',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/script.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('keeps quiet about prose, a kind, and code in no language', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/notes.loom': lines(
+          '---',
+          'Language: Prose',
+          'Package: notes.ts',
+          '---',
+          '',
+          '# Notes',
+          '',
+          '## The module {Tangle}',
+          '',
+          '=>',
+          'const notes = 1',
+          '',
+          '## Plain {plaintext}',
+          '',
+          '=>',
+          'no language at all',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/notes.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('judges nothing while the packages of the workspace are not known', () =>
+    Effect.gen(function* () {
+      const files = { '/corpus/recipe.loom': recipe }
+      expect(yield* unserved(files, '/corpus/recipe.loom', Option.none())).toEqual([])
+    }),
+  )
+
+  it.effect('judges nothing where the environment provides no packages', () =>
+    Effect.gen(function* () {
+      const found = yield* LoomCompiler.pipe(
+        Effect.flatMap((c) => c.diagnose('/corpus/recipe.loom')),
+        Effect.provide(layerOf({ '/corpus/recipe.loom': recipe })),
+      )
+      expect(found.filter((d) => d.message.startsWith('No language service'))).toEqual([])
     }),
   )
 })

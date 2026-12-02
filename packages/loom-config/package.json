@@ -1,17 +1,21 @@
 {
   "name": "@athrio/loom-config",
-  "version": "0.0.20",
+  "version": "0.0.21",
   "description": "The loom.config.json model and reader for Loom projects.",
   "license": "MIT",
   "type": "module",
   "exports": {
-    "./LoomConfig": "./src/LoomConfig.ts"
+    "./LoomConfig": "./src/LoomConfig.ts",
+    "./WorkspaceManifest": "./src/WorkspaceManifest.ts"
   },
+  "files": [
+    "src"
+  ],
   "peerDependencies": {
-    "effect": "4.0.5"
+    "effect": "4.1.4"
   },
   "devDependencies": {
-    "effect": "4.0.5"
+    "effect": "4.1.4"
   },
   "dependencies": {
     "yaml": "^2.9.0"

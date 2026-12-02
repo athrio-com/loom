@@ -217,7 +217,7 @@ The rest follow from that. The `build` command writes the bundle to `dist`, then
   "dependencies": {
     "@effect/platform-browser": "::[effect]",
     "effect": "::[effect]",
-    "foldkit": "0.168.0",
+    "foldkit": "0.171.0",
     "marked": "^18.0.5",
     "shiki": "^4.3.1"
   },
@@ -312,7 +312,7 @@ interface ImportMetaEnv {
 
 ## The build [vite.config.ts]
 
-The build is Vite with the page as its input, targeting a runtime recent enough that the Effect and Foldkit output needs no down-levelling. It writes the page and its assets to `dist`, where the server reads them.
+The build is Vite with the page as its input. Vite transforms each module with Oxc and bundles the modules with Rolldown, and both aim at a runtime recent enough that the Effect and Foldkit output needs no down-levelling. The build writes the page and its assets to `dist`, where the server reads them.
 
 Vite never serves this site. It compiles the client and stops there, so nothing in this file configures a server, a port, or a socket — the site has a server of its own, and it reads what Vite wrote. Watching is the same build left running, which is why development needs no second arrangement.
 
@@ -326,7 +326,7 @@ import { defineConfig } from 'vite'
 import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
-  esbuild: { target: 'es2022' },
+  oxc: { target: 'es2022' },
   build: {
     target: 'es2022',
     outDir: 'dist',
@@ -347,7 +347,7 @@ Each watcher is a child process the program runs until the child exits. The `wat
 
 =>
 
-import { Array, Data, Effect, FileSystem, Layer, Option, PubSub, Schedule, Stream } from 'effect'
+import { Data, Effect, FileSystem, Layer, Option, PubSub, Schedule, Stream } from 'effect'
 import { HttpServer, HttpServerResponse } from 'effect/http'
 import { ChildProcess } from 'effect/process'
 import { BunHttpServer, BunRuntime, BunServices } from '@effect/platform-bun'
@@ -471,13 +471,13 @@ The rest follows from what the weave rewrites. A coloured book rewritten restart
 
 =>
 
-const sourceDirs = Array.map(['corpus', 'docs'], (dir) => join(siteDir, '..', dir))
+const sourceDirs = ['corpus', 'docs'].map((dir) => join(siteDir, '..', dir))
 
 const loomChanges = Stream.unwrap(
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     return Stream.mergeAll(
-      Array.map(sourceDirs, (dir) =>
+      sourceDirs.map((dir) =>
         fs.watch(dir, { recursive: true }).pipe(Stream.catch(() => Stream.never)),
       ),
       { concurrency: 'unbounded' },

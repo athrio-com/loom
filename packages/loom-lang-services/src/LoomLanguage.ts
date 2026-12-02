@@ -1,5 +1,6 @@
-import { Array, Effect, Option, pipe } from 'effect'
+import { Array, Effect, Option, Schema } from 'effect'
 import type {
+  ClientCapabilities,
   CodeAction,
   CompletionItem,
   DocumentSymbol,
@@ -20,7 +21,9 @@ import { SemanticTokenSchema } from '@athrio/loom-ast/LoomSymbol'
 import {
   defineLanguageService,
   type FrameEdit,
+  type FrameFix,
   type FrameLocation,
+  type FrameMove,
   FrameQuery,
   type FrameQueryApi,
 } from './LanguageService'
@@ -60,9 +63,8 @@ const loomDiagnostics = (frame: FrameQueryApi): LanguageServicePlugin => ({
         frame,
         loom,
       )
-      return pipe(
-        [...frame.diagnostics(loom), ...missing],
-        Array.map((diagnostic) => toLspDiagnostic(at, diagnostic)),
+      return [...frame.diagnostics(loom), ...missing].map((diagnostic) =>
+        toLspDiagnostic(at, diagnostic),
       )
     },
   }),
@@ -83,7 +85,7 @@ const outermostWithin =
   (symbol: DocumentSymbol): ReadonlyArray<string> =>
     inside(symbol.selectionRange, range)
       ? [symbol.name]
-      : Array.flatMap(symbol.children ?? [], outermostWithin(range))
+      : (symbol.children ?? []).flatMap(outermostWithin(range))
 
 const missingSymbols = async (
   symbolsAt: (uri: URI) => Promise<ReadonlyArray<DocumentSymbol> | undefined>,
@@ -93,33 +95,29 @@ const missingSymbols = async (
   const contracts = frame.contracts(loom)
   const symbols = new Map(
     await Promise.all(
-      Array.map(
-        Array.dedupe(Array.map(contracts, (contract) => contract.target.path)),
+      Array.dedupe(contracts.map((contract) => contract.target.path)).map(
         async (path) => [path, (await symbolsAt(frame.uriOf(path))) ?? []] as const,
       ),
     ),
   )
-  return Array.flatMap(contracts, (contract) => {
+  return contracts.flatMap((contract) => {
     const declared = new Set(
-      Array.flatMap(
-        Option.getOrElse(Option.fromNullishOr(symbols.get(contract.target.path)), () => []),
+      Option.getOrElse(Option.fromNullishOr(symbols.get(contract.target.path)), () => []).flatMap(
         outermostWithin(contract.target.range),
       ),
     )
-    return pipe(
-      contract.expected,
-      Array.filter((expected) => !declared.has(expected.name)),
-      Array.map((expected) => expected.diagnostic),
-    )
+    return contract.expected
+      .filter((expected) => !declared.has(expected.name))
+      .map((expected) => expected.diagnostic)
   })
 }
 
 const meets = (diagnostic: Diagnostic, start: number, end: number): boolean =>
   diagnostic.position.start.offset <= end && start <= diagnostic.position.end.offset
 
-const newLoom = (uri: string, text: string): WorkspaceEdit => ({
+const writtenFile = (uri: string, text: string, replaces: boolean): WorkspaceEdit => ({
   documentChanges: [
-    { kind: 'create', uri, options: { overwrite: false, ignoreIfExists: false } },
+    { kind: 'create', uri, options: { overwrite: replaces, ignoreIfExists: false } },
     {
       textDocument: { uri, version: null },
       edits: [
@@ -132,6 +130,8 @@ const newLoom = (uri: string, text: string): WorkspaceEdit => ({
   ],
 })
 
+const newLoom = (uri: string, text: string): WorkspaceEdit => writtenFile(uri, text, false)
+
 const fixActions =
   (
     uri: string,
@@ -140,7 +140,7 @@ const fixActions =
   ) =>
   (diagnostic: Diagnostic): ReadonlyArray<CodeAction> => {
     const repaired = toLspDiagnostic(at, diagnostic)
-    return Array.map(diagnostic.fixes ?? [], (fix): CodeAction => ({
+    return (diagnostic.fixes ?? []).map((fix): CodeAction => ({
       title: fix.title,
       kind: 'quickfix',
       diagnostics: [repaired],
@@ -173,17 +173,16 @@ const loomFixes = (frame: FrameQueryApi): LanguageServicePlugin => ({
       const loom = frame.locationOf(decoded[0])
       const start = document.offsetAt(range.start)
       const end = document.offsetAt(range.end)
-      return pipe(
-        frame.diagnostics(loom),
-        Array.filter((diagnostic) => meets(diagnostic, start, end)),
-        Array.flatMap(
+      return frame
+        .diagnostics(loom)
+        .filter((diagnostic) => meets(diagnostic, start, end))
+        .flatMap(
           fixActions(
             frame.uriOf(loom).toString(),
             (file) => frame.uriOf(file).toString(),
             (offset) => document.positionAt(offset),
           ),
-        ),
-      )
+        )
     },
   }),
 })
@@ -223,13 +222,12 @@ const loomReferences = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideReferences: (document, position) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return pipe(
-        frame.references(frame.locationOf(decoded[0]), document.offsetAt(position)),
-        Array.map((location) => ({
+      return frame
+        .references(frame.locationOf(decoded[0]), document.offsetAt(position))
+        .map((location) => ({
           uri: frame.uriOf(location.path).toString(),
           range: location.range,
-        })),
-      )
+        }))
     },
   }),
 })
@@ -282,12 +280,113 @@ const loomHover = (frame: FrameQueryApi): LanguageServicePlugin => ({
   }),
 })
 
+const workspaceEditOf = (frame: FrameQueryApi, fix: FrameFix): WorkspaceEdit => ({
+  changes: groupEdits(frame, fix.edits, ''),
+})
+
+const loomLinks = (frame: FrameQueryApi): LanguageServicePlugin => ({
+  name: 'loom-links',
+  capabilities: { codeActionProvider: { codeActionKinds: ['quickfix'] } },
+  create: (context) => ({
+    provideCodeActions: (document, range) => {
+      const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
+      if (!decoded || decoded[1] !== 'root') return undefined
+      return frame
+        .links(
+          frame.locationOf(decoded[0]),
+          document.offsetAt(range.start),
+          document.offsetAt(range.end),
+        )
+        .map((fix): CodeAction => ({
+          title: fix.title,
+          kind: 'quickfix',
+          edit: workspaceEditOf(frame, fix),
+        }))
+    },
+  }),
+})
+
+const loomApprovals = (frame: FrameQueryApi): LanguageServicePlugin => ({
+  name: 'loom-approvals',
+  capabilities: { codeActionProvider: { codeActionKinds: ['quickfix'] } },
+  create: (context) => ({
+    provideCodeActions: (document, range) => {
+      const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
+      if (!decoded || decoded[1] !== 'root') return undefined
+      return frame
+        .approvals(
+          frame.locationOf(decoded[0]),
+          document.offsetAt(range.start),
+          document.offsetAt(range.end),
+        )
+        .map((approval): CodeAction => ({
+          title: approval.title,
+          kind: 'quickfix',
+          edit: writtenFile(frame.uriOf(approval.file).toString(), approval.text, true),
+        }))
+    },
+  }),
+})
+
+const moveCommand = 'loom.moveConcept'
+
+const ClientCommands = Schema.Struct({
+  commands: Schema.Struct({ commands: Schema.Array(Schema.String) }),
+})
+
+const picksTargets = (capabilities: ClientCapabilities | undefined): boolean =>
+  Option.exists(Schema.decodeUnknownOption(ClientCommands)(capabilities?.experimental), (listed) =>
+    listed.commands.commands.includes(moveCommand),
+  )
+
+const moveActionsOf =
+  (frame: FrameQueryApi, picker: boolean) =>
+  (move: FrameMove): ReadonlyArray<CodeAction> =>
+    picker
+      ? [
+          {
+            title: `Move \`${move.concept}\` up…`,
+            kind: 'refactor.move',
+            command: {
+              title: `Move \`${move.concept}\` up`,
+              command: moveCommand,
+              arguments: [
+                move.targets.map((target) => ({
+                  title: target.title,
+                  edit: workspaceEditOf(frame, target),
+                })),
+              ],
+            },
+          },
+        ]
+      : Option.toArray(
+          Option.map(Array.head(move.targets), (target): CodeAction => ({
+            title: target.title,
+            kind: 'refactor.move',
+            edit: workspaceEditOf(frame, target),
+          })),
+        )
+
+const loomMoves = (frame: FrameQueryApi): LanguageServicePlugin => ({
+  name: 'loom-moves',
+  capabilities: { codeActionProvider: { codeActionKinds: ['refactor.move'] } },
+  create: (context) => ({
+    provideCodeActions: (document, range) => {
+      const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
+      if (!decoded || decoded[1] !== 'root') return undefined
+      return frame
+        .moves(frame.locationOf(decoded[0]), document.offsetAt(range.start))
+        .flatMap(moveActionsOf(frame, picksTargets(context.env.clientCapabilities)))
+    },
+  }),
+})
+
 const loomSymbols = (frame: FrameQueryApi): LanguageServicePlugin => ({
   name: 'loom-symbols',
   capabilities: { workspaceSymbolProvider: {} },
   create: () => ({
     provideWorkspaceSymbols: (query) =>
-      Array.map(frame.symbols(query), (symbol): WorkspaceSymbol => ({
+      frame.symbols(query).map((symbol): WorkspaceSymbol => ({
         name: symbol.name,
         kind: 14,
         containerName: symbol.container,
@@ -306,7 +405,7 @@ const loomHints = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideInlayHints: (document) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return Array.map(frame.hints(frame.locationOf(decoded[0])), (hint): InlayHint => ({
+      return frame.hints(frame.locationOf(decoded[0])).map((hint): InlayHint => ({
         position: hint.position,
         label: hint.label,
         paddingLeft: true,
@@ -317,21 +416,20 @@ const loomHints = (frame: FrameQueryApi): LanguageServicePlugin => ({
 
 const loomCompletions = (frame: FrameQueryApi): LanguageServicePlugin => ({
   name: 'loom-completions',
-  capabilities: { completionProvider: { triggerCharacters: ['{'] } },
+  capabilities: { completionProvider: { triggerCharacters: ['{', '='] } },
   create: (context) => ({
     provideCompletionItems: (document, position) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
       return {
         isIncomplete: false,
-        items: Array.map(
-          frame.completions(frame.locationOf(decoded[0]), document.offsetAt(position)),
-          (completion): CompletionItem => ({
+        items: frame
+          .completions(frame.locationOf(decoded[0]), document.offsetAt(position))
+          .map((completion): CompletionItem => ({
             label: completion.label,
             kind: 14,
             textEdit: { range: completion.range, newText: completion.text },
-          }),
-        ),
+          })),
       }
     },
   }),
@@ -349,13 +447,15 @@ const loomSemanticTokens = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideDocumentSemanticTokens: (document) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return Array.map(frame.semanticTokens(frame.locationOf(decoded[0])), (span): SemanticToken => [
-        span.range.start.line,
-        span.range.start.character,
-        span.range.end.character - span.range.start.character,
-        semanticLegend.tokenTypes.indexOf(span.type),
-        0,
-      ])
+      return frame
+        .semanticTokens(frame.locationOf(decoded[0]))
+        .map((span): SemanticToken => [
+          span.range.start.line,
+          span.range.start.character,
+          span.range.end.character - span.range.start.character,
+          semanticLegend.tokenTypes.indexOf(span.type),
+          0,
+        ])
     },
   }),
 })
@@ -388,7 +488,7 @@ const loomFolding = (frame: FrameQueryApi): LanguageServicePlugin => ({
     provideFoldingRanges: (document) => {
       const decoded = context.decodeEmbeddedDocumentUri(URI.parse(document.uri))
       if (!decoded || decoded[1] !== 'root') return undefined
-      return Array.map(frame.boxes(frame.locationOf(decoded[0])), (box): FoldingRange => ({
+      return frame.boxes(frame.locationOf(decoded[0])).map((box): FoldingRange => ({
         startLine: box.startLine,
         endLine: box.endLine,
         kind: 'region',
@@ -411,6 +511,9 @@ export const LoomLanguage = defineLanguageService({
         loomDefinition(frame),
         loomReferences(frame),
         loomHover(frame),
+        loomLinks(frame),
+        loomApprovals(frame),
+        loomMoves(frame),
         loomSymbols(frame),
         loomRename(frame),
         loomSemanticTokens(frame),

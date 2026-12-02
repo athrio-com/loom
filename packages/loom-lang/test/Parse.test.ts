@@ -1,16 +1,16 @@
 import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 const it = effectify(it_)
-import { Effect, Schema, Stream, pipe } from 'effect'
+import { Effect, Schema, pipe } from 'effect'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { LoomSourceRanges } from '#ast/LineRanges'
 import {
-  LoomDocumentSchema,
-  type LoomDocument,
-  type LoomHeading,
+  ParsedDocumentSchema,
+  type ParsedDocument,
+  type ParsedHeading,
 } from '@athrio/loom-ast/LoomAst'
-import { parseDocument, ParseLayer } from './parse'
+import { parsedDocument, ParseLayer } from './parse'
 import { WeftClassifier } from '#ast/WeftClassifier'
 import { WeftTokeniser } from '#ast/WeftTokeniser'
 import { LoomWeftSchema, type LoomWeft } from '@athrio/loom-ast/Weft'
@@ -23,7 +23,7 @@ import { LoomWeftSchema, type LoomWeft } from '@athrio/loom-ast/Weft'
 //
 //   Classifier Stage — LoomSourceRanges → WeftClassifier
 //   Tokeniser Stage  — Classifier output → WeftTokeniser
-//   AST Stage        — full parse chain via parseDocument(text) → LoomDocument
+//   AST Stage        — full parse chain via parsedDocument(text) → ParsedDocument
 //
 // The model is flat: a frontmatter block (declaring `Scala` as the primary
 // language), a Document Preamble (the prose before the first heading), and a
@@ -38,7 +38,7 @@ const sampleLoom = readFileSync(fixturePath, 'utf8')
 // The heading's title token source — the human-facing title, used to
 // find tagless Sections (whose tag is named after the title). The token is
 // already trimmed by the Tokeniser; absent titles read as "".
-const headingText = (_text: string, heading: LoomHeading): string =>
+const headingText = (_text: string, heading: ParsedHeading): string =>
   heading.title?.source ?? ''
 
 const classifyText = (text: string): ReadonlyArray<LoomWeft> =>
@@ -46,9 +46,8 @@ const classifyText = (text: string): ReadonlyArray<LoomWeft> =>
     Effect.gen(function* () {
       const sources = yield* LoomSourceRanges
       const classifier = yield* WeftClassifier
-      const ranges = yield* sources.stream(text)
-      const stream = classifier.classifyWefts(text)(ranges)
-      return yield* Stream.runCollect(stream)
+      const ranges = yield* sources.rangesOf(text)
+      return classifier.classifyWefts(text)(ranges)
     }).pipe(
       Effect.provide(LoomSourceRanges.layer),
       Effect.provide(WeftClassifier.layer),
@@ -62,13 +61,12 @@ const tokeniseText = (text: string): ReadonlyArray<LoomWeft> =>
       const sources = yield* LoomSourceRanges
       const classifier = yield* WeftClassifier
       const tokeniser = yield* WeftTokeniser
-      const ranges = yield* sources.stream(text)
-      const stream = pipe(
+      const ranges = yield* sources.rangesOf(text)
+      return pipe(
         ranges,
         classifier.classifyWefts(text),
         tokeniser.tokeniseWefts(text),
       )
-      return yield* Stream.runCollect(stream)
     }).pipe(
       Effect.provide(LoomSourceRanges.layer),
       Effect.provide(WeftClassifier.layer),
@@ -77,8 +75,8 @@ const tokeniseText = (text: string): ReadonlyArray<LoomWeft> =>
     ),
   )
 
-const buildDocument = (text: string): LoomDocument =>
-  Effect.runSync(parseDocument(text).pipe(Effect.provide(ParseLayer)))
+const buildDocument = (text: string): ParsedDocument =>
+  Effect.runSync(parsedDocument(text).pipe(Effect.provide(ParseLayer)))
 
 // =============================================================================
 // Classifier Stage — coverage of every probe kind, line accounting, schema
@@ -137,7 +135,7 @@ describe('Tokeniser Stage — integration against corpus/Fun.loom', () => {
   const headings = () => filterByType('HeadingWeft')
   const headingTitled = (title: string) =>
     headings().find(
-      (h) => headingText(sampleLoom, h as unknown as LoomHeading) === title,
+      (h) => headingText(sampleLoom, h as unknown as ParsedHeading) === title,
     )
 
   it('emits one weft per source line', () => {
@@ -173,7 +171,7 @@ describe('Tokeniser Stage — integration against corpus/Fun.loom', () => {
   it('`# Build script {Bash}` carries a language Specifier (not a sink)', () => {
     const build = headingTitled('Build script')
     expect(build?.specifier?.type).toBe('Specifier')
-    expect(build?.specifier?.label.value).toBe('Bash')
+    expect(build?.specifier).toMatchObject({ label: { value: 'Bash' } })
     expect(build?.sink).toBeUndefined()
   })
 
@@ -259,7 +257,7 @@ describe('AST Stage — integration against corpus/Fun.loom', () => {
 
   it('packages the fixture as a schema-valid LoomDocument', () => {
     expect(doc.type).toBe('LoomDocument')
-    expect(Schema.is(LoomDocumentSchema)(doc)).toBe(true)
+    expect(Schema.is(ParsedDocumentSchema)(doc)).toBe(true)
   })
 
   it('the `Language: Scala` frontmatter keeps document health `ok`', () => {
@@ -337,7 +335,7 @@ describe('parseDocument — parse-chain behaviour', () => {
     const doc = buildDocument(text)
     expect(doc.health.status).toBe('error')
     expect(doc.health.diagnostics).toHaveLength(1)
-    expect(doc.health.diagnostics[0].message).toMatch(/mixed line terminators/i)
+    expect(doc.health.diagnostics[0].message).toMatch(/ends its lines in two ways/i)
     expect(doc.preamble).toEqual([])
     expect(doc.sections).toEqual([])
     expect(doc.position.start.offset).toBe(0)
@@ -346,7 +344,7 @@ describe('parseDocument — parse-chain behaviour', () => {
 
   it('MixedEOL recovery produces a schema-valid LoomDocument', () => {
     const doc = buildDocument('a\r\nb\nc')
-    expect(Schema.is(LoomDocumentSchema)(doc)).toBe(true)
+    expect(Schema.is(ParsedDocumentSchema)(doc)).toBe(true)
   })
 
   it('handles empty source — one Document-Preamble weft, no Sections', () => {
@@ -378,7 +376,10 @@ describe('parseDocument — parse-chain behaviour', () => {
     const doc = buildDocument('# T {L}\n')
     expect(doc.sections).toHaveLength(1)
     expect(doc.sections[0].heading.title?.source).toBe('T')
-    expect(doc.sections[0].heading.specifier?.label.value).toBe('L')
+    expect(doc.sections[0].heading.specifier).toMatchObject({
+      type: 'Specifier',
+      label: { value: 'L' },
+    })
   })
 
   it('a document with no `Language` frontmatter still parses with ok health', () => {
@@ -399,7 +400,7 @@ describe('parseDocument — parse-chain behaviour', () => {
 // parseDocument — NOK preservation end-to-end. Malformed source flows through
 // the chain; the Tokeniser keeps rejected bytes in `unexpected[]` and flips the
 // affected leaf to error health, the AstBuilder forwards them onto the
-// resulting `LoomHeading`. Container nodes stay `okHealth`. A heading with no
+// resulting `ParsedHeading`. Container nodes stay `okHealth`. A heading with no
 // specifier is NOT an error — it is named after its title.
 // =============================================================================
 
@@ -414,10 +415,11 @@ describe('parseDocument — NOK preservation end-to-end', () => {
 
   it('specifier label with a full stop — bytes preserved in unexpected[], empty value, error health', () => {
     const doc = buildDocument('---\nLanguage: Scala\n---\n\n# Heading {bad.label name}\n')
-    const label = doc.sections[0].heading.specifier!.label
-    expect(label.value).toBe('')
-    expect(label.health.status).toBe('error')
-    expect(label.unexpected?.[0].value).toBe('bad.label name')
+    const specifier = doc.sections[0].heading.specifier
+    const label = specifier?.type === 'Specifier' ? specifier.label : undefined
+    expect(label?.value).toBe('')
+    expect(label?.health.status).toBe('error')
+    expect(label?.unexpected?.[0].value).toBe('bad.label name')
   })
 
   it('unclosed `{` — synthetic SpecifierClose at EOL with `expected closing` diagnostic', () => {
@@ -454,7 +456,7 @@ describe('parseDocument — NOK preservation end-to-end', () => {
     ]
     for (const text of malformed) {
       const doc = buildDocument(text)
-      expect(Schema.is(LoomDocumentSchema)(doc)).toBe(true)
+      expect(Schema.is(ParsedDocumentSchema)(doc)).toBe(true)
     }
   })
 })

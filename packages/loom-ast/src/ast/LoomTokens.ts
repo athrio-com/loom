@@ -1,5 +1,5 @@
-import { Array, Data, Effect, Match, Option, Schema, pipe } from 'effect'
-import { loomNode } from '#ast/LoomNode'
+import { Array, Data, Effect, Match, Option, Result, Schema, pipe } from 'effect'
+import { loomNode, type Position, shifted, byType } from '#ast/LoomNode'
 
 export const Probe = 'loom/Probe'
 
@@ -62,23 +62,161 @@ export type ParameterValueToken = typeof ParameterValueTokenSchema.Type
 export const ParameterTokenSchema = loomNode('Parameter', {
   key: ParameterKeyTokenSchema,
   values: Schema.Array(ParameterValueTokenSchema),
+  refers: Schema.optional(Schema.Literal(true)),
 })
 export type ParameterToken = typeof ParameterTokenSchema.Type
 
 export const ParametersTokenSchema = loomNode('Parameters', {
   open: SpecifierOpenTokenSchema,
   parameters: Schema.Array(ParameterTokenSchema),
+  labels: Schema.Array(SpecifierLabelTokenSchema),
   close: SpecifierCloseTokenSchema,
 })
 export type ParametersToken = typeof ParametersTokenSchema.Type
 
+export const valueWords = (value: ParameterValueToken): Position => {
+  const quoted = value.source.startsWith('"') ? 1 : 0
+  return {
+    start: shifted(value.position.start, quoted),
+    end: shifted(value.position.end, -quoted),
+  }
+}
+
+export const firstValue = (
+  specifier: ParametersToken,
+  key: string,
+): Option.Option<ParameterValueToken> =>
+  pipe(
+    Array.findFirst(specifier.parameters, (parameter) => parameter.key.value === key),
+    Option.flatMap((parameter) => Array.head(parameter.values)),
+  )
+
+export const parameterValue = (specifier: ParametersToken, key: string): Option.Option<string> =>
+  Option.map(firstValue(specifier, key), (value) => value.value)
+
+export const ScalarTypeSchema = Schema.Union([
+  Schema.Literals(['text', 'number', 'boolean', 'locale', 'reference']),
+  Schema.Struct({ choice: Schema.NonEmptyArray(Schema.NonEmptyString) }),
+])
+export type ScalarType = typeof ScalarTypeSchema.Type
+
+export const ValueTypeSchema = Schema.Union([
+  ScalarTypeSchema,
+  Schema.Struct({ list: ScalarTypeSchema }),
+])
+export type ValueType = typeof ValueTypeSchema.Type
+
+export const KeysSchema = Schema.Record(Schema.String, ValueTypeSchema)
+export type Keys = typeof KeysSchema.Type
+
+export const keyType = (keys: Keys, key: string): Option.Option<ValueType> =>
+  pipe(
+    Object.entries(keys),
+    Array.findFirst(([name]) => name === key),
+    Option.map(([, type]) => type),
+  )
+
+export const isList = (type: ValueType): type is { readonly list: ScalarType } =>
+  typeof type === 'object' && 'list' in type
+
+export const eachType = (type: ValueType): ScalarType => (isList(type) ? type.list : type)
+
+export const holdsReferences = (type: ValueType): boolean => eachType(type) === 'reference'
+
+export type Read = string | number | boolean
+
+export type Unread =
+  | { readonly wanted: 'number' }
+  | { readonly wanted: 'locale' }
+  | { readonly wanted: 'word'; readonly words: ReadonlyArray<string> }
+
+type Choice = Extract<ScalarType, object>
+
+const isChoice = (type: ScalarType): type is Choice => typeof type === 'object'
+
+const unread = (wanted: Unread): Result.Result<never, Unread> => Result.fail(wanted)
+
+const numeral = /^-?\d+(\.\d+)?$/
+
+const wordAmong = (words: ReadonlyArray<string>, written: string): Result.Result<string, Unread> =>
+  Array.contains(words, written) ? Result.succeed(written) : unread({ wanted: 'word', words })
+
+const canonicalLocales = Option.liftThrowable((tag: string) => Intl.getCanonicalLocales(tag))
+
+const localeNamed = (written: string): Result.Result<string, Unread> =>
+  Option.match(Option.flatMap(canonicalLocales(written), Array.head), {
+    onSome: (tag) => Result.succeed(tag),
+    onNone: () => unread({ wanted: 'locale' }),
+  })
+
+export const readAs = Match.fn((_written: string, type: ScalarType) => type).pipe(
+  Match.withReturnType<Result.Result<Read, Unread>>(),
+  Match.when(isChoice, (chosen, written) => wordAmong(chosen.choice, written)),
+  Match.when('boolean', (_type, written) =>
+    Result.map(wordAmong(['true', 'false'], written), (word) => word === 'true'),
+  ),
+  Match.when('number', (_type, written) =>
+    numeral.test(written) ? Result.succeed(Number(written)) : unread({ wanted: 'number' }),
+  ),
+  Match.when('locale', (_type, written) => localeNamed(written)),
+  Match.whenOr('text', 'reference', (_type, written) => Result.succeed(written)),
+  Match.exhaustive,
+)
+
 export const settleKind = 'To be settled'
 
-export const referenceKind = 'Reference'
+export const moduleKind = 'Module'
 
-export const anchorKinds: ReadonlyArray<string> = [settleKind, referenceKind]
+export const anchorKinds: ReadonlyArray<string> = [settleKind, moduleKind]
 
-export const anchorKeys: ReadonlyArray<string> = ['kind', 'provides']
+export const StandingSchema = Schema.Literals(['prose', 'code'])
+export type Standing = typeof StandingSchema.Type
+
+export const formerAnchorKinds: ReadonlyArray<{ readonly was: string; readonly now: string }> = [
+  { was: 'Reference', now: moduleKind },
+]
+
+export const renamedTo = (word: string): Option.Option<string> =>
+  pipe(
+    Array.findFirst(formerAnchorKinds, (kind) => Option.isSome(kindNamed([kind.was])(word))),
+    Option.map((kind) => kind.now),
+  )
+
+export const anchorKeys: Keys = { kind: 'text', provides: { list: 'text' } }
+
+export const tangleKind = 'Tangle'
+
+export const conceptKind = 'Concept'
+
+export const manifestKind = 'Manifest'
+
+export const sectionKinds: ReadonlyArray<string> = [tangleKind, conceptKind, manifestKind]
+
+export const codelessKinds: ReadonlyArray<string> = [conceptKind]
+
+export const CodelessSchema = Schema.Struct({
+  kind: Schema.String,
+  of: Schema.Literals(['section', 'loom']),
+})
+export type Codeless = typeof CodelessSchema.Type
+
+export const headingKeys: Keys = { lang: 'text', kind: 'text' }
+
+export const kindNamed =
+  (kinds: ReadonlyArray<string>) =>
+  (name: string): Option.Option<string> =>
+    Array.findFirst(kinds, (kind) => kind.toLowerCase() === name.toLowerCase())
+
+export const labelKey =
+  (kinds: ReadonlyArray<string>) =>
+  (label: string): 'kind' | 'lang' =>
+    Option.isSome(kindNamed(kinds)(label)) ? 'kind' : 'lang'
+
+export const headingLangToken = (held: ParametersToken): Option.Option<ParameterValueToken> =>
+  firstValue(held, 'lang')
+
+export const headingLang = (held: ParametersToken): Option.Option<string> =>
+  Option.map(headingLangToken(held), (named) => named.value)
 
 export const SinkOpenTokenSchema = loomNode('SinkOpen', {
   value: Schema.Literal('['),
@@ -173,6 +311,33 @@ export const FrontmatterValueTokenSchema = loomNode('FrontmatterValue', {
 })
 export type FrontmatterValueToken = typeof FrontmatterValueTokenSchema.Type
 
+export const ZoneSchema = Schema.Literals(['body', 'back'])
+export type Zone = typeof ZoneSchema.Type
+
+export const FrontmatterKindTokenSchema = loomNode('FrontmatterKind', {
+  value: Schema.String,
+  number: Schema.String,
+  zone: Schema.optional(ZoneSchema),
+})
+export type FrontmatterKindToken = typeof FrontmatterKindTokenSchema.Type
+
+export const identityWords: ReadonlyArray<string> = ['Part', 'Chapter', 'Discussion', 'Trope']
+
+export const frontmatterFields: ReadonlyArray<string> = [
+  'Target',
+  'Package',
+  'Language',
+  'Status',
+  'Priority',
+]
+
+export const frontmatterKeys: ReadonlyArray<string> = [
+  'Book',
+  'Rooted in',
+  'Entries',
+  ...frontmatterFields,
+]
+
 export const ArrowTokenSchema = loomNode('Arrow', {}).annotate({
   [Probe]: /^\s*=>/,
 })
@@ -266,25 +431,25 @@ export type LoomKind = typeof chapterKind | typeof discussionKind
 export const isLoomKind = (kind: string): kind is LoomKind =>
   kind === chapterKind || kind === discussionKind
 
+export const loomKinds: ReadonlyArray<LoomKind> = [chapterKind, discussionKind]
+
 export type PointingKind = LoomKind | typeof tropeKind
 
 export const isPointingKind = (kind: string): kind is PointingKind =>
   isLoomKind(kind) || kind === tropeKind
 
-export const boxKeys: ReadonlyArray<string> = ['kind', 'provides', 'anchors']
+export const boxKeys: Keys = {
+  kind: 'text',
+  provides: { list: 'text' },
+  anchors: 'reference',
+}
 
-export const specifierKind = (specifier: SpecifierToken | ParametersToken): Option.Option<string> =>
-  Match.value(specifier).pipe(
-    Match.when({ type: 'Specifier' }, (labelled) => Option.some(labelled.label.value)),
-    Match.when({ type: 'Parameters' }, (held) =>
-      pipe(
-        Array.findFirst(held.parameters, (parameter) => parameter.key.value === 'kind'),
-        Option.flatMap((parameter) => Array.head(parameter.values)),
-        Option.map((value) => value.value),
-      ),
-    ),
-    Match.exhaustive,
-  )
+export const specifierKind: (
+  specifier: SpecifierToken | ParametersToken,
+) => Option.Option<string> = byType<SpecifierToken | ParametersToken>()({
+  Specifier: (labelled) => Option.some(labelled.label.value),
+  Parameters: (held) => parameterValue(held, 'kind'),
+})
 
 const knownBoxKind = (kind: string): string =>
   Option.getOrElse(
@@ -299,6 +464,11 @@ export const boxKind = (box: BoxToken): string =>
     Option.map(knownBoxKind),
     Option.getOrElse(() => noteKind),
   )
+
+export const dataFormats = ['yaml', 'json'] as const
+
+export const DataFormatSchema = Schema.Literals(dataFormats)
+export type DataFormat = typeof DataFormatSchema.Type
 
 export const DividerTokenSchema = loomNode('Divider', {}).annotate({
   [Probe]: /^-{3,}\s*$/,
@@ -405,43 +575,25 @@ export const WarpTokenSchema = loomNode('Warp', {
 })
 export type WarpToken = typeof WarpTokenSchema.Type
 
-const suggestAnchorDelims = `Choose a distinct open that Loom does not use and that does not occur in your product code — for example \`${defaultAnchorDelims.open}\` and \`${defaultAnchorDelims.close}\` — in this package's loom.json.`
-
 const reservedOpen: ReadonlyArray<string> = ['{{', '}}', '=>', '~', '#', '<', '>', '[', ']']
 
 export class EmptyAnchorDelims extends Data.TaggedError('EmptyAnchorDelims')<{
   readonly open: string
   readonly close: string
-}> {
-  get message(): string {
-    return `Anchor delimiters cannot be empty (got \`${this.open}\` and \`${this.close}\`). ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export class IdenticalAnchorDelims extends Data.TaggedError('IdenticalAnchorDelims')<{
   readonly delim: string
-}> {
-  get message(): string {
-    return `Anchor open and close must differ; both are \`${this.delim}\`. A symmetric pair cannot be paired unambiguously. ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export class WhitespaceAnchorDelims extends Data.TaggedError('WhitespaceAnchorDelims')<{
   readonly open: string
   readonly close: string
-}> {
-  get message(): string {
-    return `Anchor delimiters cannot contain whitespace (got \`${this.open}\` and \`${this.close}\`). ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export class ReservedAnchorDelims extends Data.TaggedError('ReservedAnchorDelims')<{
   readonly marker: string
-}> {
-  get message(): string {
-    return `Anchor open \`${this.marker}\` is one of Loom's reserved markers. ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export type InvalidAnchorDelims =
   EmptyAnchorDelims | IdenticalAnchorDelims | WhitespaceAnchorDelims | ReservedAnchorDelims

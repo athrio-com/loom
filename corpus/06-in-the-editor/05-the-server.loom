@@ -6,46 +6,52 @@ Language: TypeScript
 
 # The language server
 
-The Loom language server is an Effect program. `startLanguageServer` runs it: it builds the pipeline layers once and captures a warm runtime, because Volar's hooks are synchronous and the language plugin runs the projection on that runtime. On `initialize` the server collects the plugins of the workspace the editor opened. It needs no compiler to start. A project's TypeScript is found, or fetched, the first time that project asks. From then on it serves every loom with the plugins of the loom's own workspace. It collects them the first time it meets a loom there, and again whenever that workspace's configuration changes. It also rereads a chapter whenever the chapter changes on disk while the editor has it closed, and whenever the editor closes it without saving, so an open loom never answers from text the chapter no longer holds.
+The Loom language server is an Effect program. The function `startLanguageServer` runs it: it builds the pipeline layers once and captures a warm runtime, because Volar's hooks are synchronous and the language plugin runs the projection on that runtime. On `initialize` the server opens every workspace the editor names as a folder, and collects the plugins of the first. It opens each workspace the editor adds later as well. It needs no compiler to start. A project's TypeScript is found, or fetched, the first time that project asks. From then on it serves every loom with the plugins of the loom's own workspace. It collects them the first time it meets a loom there, and again whenever that workspace's configuration changes. It also rereads a chapter whenever the chapter changes on disk while the editor has it closed, and whenever the editor closes it without saving, so an open loom never answers from text the chapter no longer holds.
 
 Any editor that speaks the Language Server Protocol can start the server. VS Code starts it through the Loom extension, which loads a thin entry module. Neovim, Helix, Zed, and the JetBrains IDEs start it with the `loom lsp` command and talk to it over standard input and output. So the server lives in the CLI, the one tool every Loom user already has.
 
 ## Imports
 
-The server is built from Volar's language-server toolkit over a `ManagedRuntime`. From the toolkit it takes the connection, the environment a language service runs in, and the types of a server, a project, a service plugin, a file the editor reports changed, and the language whose scripts a project projects. From Volar's language service it takes what a project is built from: `createLanguage`, which registers a project's scripts, `createUriMap`, which keys them, and `createLanguageService`, which runs the service plugins over them, with the types of a language service and of the snapshot a script holds. `FileChangeType` says whether a reported file was created, changed, or deleted. It imports `LoomCompiler`, the projector and cache the runtime warms, with the `SummaryEdit` that keeps a chapter box in step, and `LoomFormatter`, which formats a file on it, with the `DocumentSource`, `WorkspaceSettings`, and `LoomConfig` they require, and the two halves this module registers, `loomLanguagePlugin` and `loomServicePlugins`. `LanguagePackages` holds the language packages each workspace activates, so the compiler can ask them to write the path a reference names, as the chapter "Referring to modules" describes. `TropePackages` reads the tropes each workspace installs, as the chapter "Tropes a workspace installs" describes. From the workspace source come the `WorkspaceSource` service, which fetches a workspace's looms, its `FileSystemSource` layer, and the `Workspace` its `open` method hands over. From the language store comes `workspaceOf`, which finds the nested workspace a file belongs to, `standalone`, which says whether Loom runs as the standalone executable, and what the server needs to fetch TypeScript 7: `fetchTypeScript`, which fetches it, `typeScriptVersion`, the version it fetches, and `fetchedTypeScriptDir` and `fetchedExecutable`, which say where it lands. The service contract names the `TypescriptSdkApi` the server lends, the `FetchedTypeScript` within it, and the `ClassicTypeScriptMissing` its search for TypeScript 6 fails with.
+The server is built from Volar's language-server toolkit over a `ManagedRuntime`. From the toolkit it takes the environment a language service runs in, and the types of a server, a project, a service plugin, the parameters of an `initialize` request, a file the editor reports changed, and the language whose scripts a project projects. From the protocol the toolkit speaks it takes `FileChangeType`, which says whether a reported file was created, changed, or deleted, and `ResponseError` and `LSPErrorCodes`, which carry the answer to a request that failed, with the types of a workspace edit, a document's edit, and a file to create, which the answer to an edit takes. The connection itself, and the server Volar builds over it, come from the server's edge, as the section "The server's edges" describes. From Volar's language service it takes what a project is built from: `createLanguage`, which registers a project's scripts, `createUriMap`, which keys them, and `createLanguageService`, which runs the service plugins over them, with the types of a language service and of the snapshot a script holds.
 
-Effect's `Schema` reads the editor's initialization options, `Option` carries a compiler or a workspace that may not be there, `Result` carries a compiler or the reason there is none, and `Data` types the failure of a fetch. `Cache` holds what the server builds for each workspace, and `Array` gathers across them. `Semaphore` holds back a request while the server reprojects the open looms, and `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. `Scheduler` keeps the fiber that rebuilds them from yielding. A `Source` is what the compiler reads a loom's text through. Node's `createRequire` finds an installed `typescript` package the way Node itself would, and loads it. `existsSync` checks that a folder holds a compiler, and `statSync` reads when a loom was last saved. `stringSnapshot` turns a loom's text into the snapshot a script holds. `join` builds the path a search starts from, and `dirname` trims a file's path to the directory that holds it. `URI` is the address Volar names a document by, and it parses the addresses the editor reports.
+It imports `LoomCompiler`, the projector and cache the runtime warms, with the `SummaryEdit` that keeps a chapter box in step, and `LoomFormatter`, which formats a file on it, with the `DocumentSource` they read through, and the two halves this module registers, `loomLanguagePlugin` and `loomServicePlugins`. From the workspace source come the `WorkspaceSource` service, which fetches a workspace's looms, and the `Workspace` its `open` method hands over. The type `TableOfContents` is what the server answers a request for a workspace's books with. The outline gives the `Outline`, the `Concepts`, and the `Types` the server answers with, the core's types, `coreTypes`, for a workspace with no place, and the failure `NoSuchLoom`. The edits give `LoomIntentSchema`, which reads an intent, with the failures an edit may meet, and the compiler gives the `EditAnswer` its verb `edit` answers with. The failure catalog gives `inWords`, a failure as an `Error` carrying its line. The server's edge comes from `#platform/server`, the copy for the platform the server runs on.
+
+Effect's `Schema` reads the parameters of a request, `Option` carries a workspace that may not be there, and `Data` types the failure of a request. A `Cache` holds what the server builds for each workspace, a `Duration` says how long it keeps an entry, an `Exit` tells an entry that failed, and the `Array` module gathers across them. A `Semaphore` holds back a request while the server reprojects the open looms, and a `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. The `Scheduler` module keeps the fiber that rebuilds them from yielding. A `Source` is what the compiler reads a loom's text through. The function `stringSnapshot` turns a loom's text into the snapshot a script holds. The function `dirname` trims the path of a workspace's configuration to the folder that holds it. A `URI` is the address Volar names a document by, and the class parses the addresses the editor reports.
 
 =>
 
 import {
   Array,
   Cache,
+  Cause,
   Data,
+  Duration,
   Effect,
   Exit,
   Layer,
+  Logger,
   ManagedRuntime,
   Match,
   Option,
-  Result,
   Schema,
   Ref,
   Scheduler,
   Semaphore,
   pipe,
 } from 'effect'
-import {
-  createConnection,
-  createLanguageServiceEnvironment,
-  createServer,
-  FileChangeType,
-  type FileEvent,
-  type Language,
-  type LanguageServer,
-  type LanguageServerProject,
-  type LanguageServicePlugin,
-} from '@volar/language-server/node'
+import type {
+  CreateFile,
+  FileEvent,
+  InitializeParams,
+  Language,
+  LanguageServer,
+  LanguageServerProject,
+  LanguageServicePlugin,
+  TextDocumentEdit,
+  WorkspaceEdit,
+} from '@volar/language-server'
+import { FileChangeType, LSPErrorCodes, ResponseError } from '@volar/language-server/protocol'
+import { createLanguageServiceEnvironment } from '@volar/language-server/lib/project/simpleProject'
 import {
   createLanguage,
   createLanguageService,
@@ -53,38 +59,77 @@ import {
   type IScriptSnapshot,
   type LanguageService,
 } from '@volar/language-service'
-import { existsSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { URI } from 'vscode-uri'
 import {
+  type EditAnswer,
   LoomCompiler,
   DocumentSource,
   stringSnapshot,
   type SummaryEdit,
   within,
 } from './LoomCompiler'
-import { LanguagePackages } from './LanguagePackages'
-import { TropePackages } from './TropePackages'
+import {
+  type Concepts,
+  coreTypes,
+  type NoSuchLoom,
+  type Outline,
+  type Types,
+} from './OutlineBuilder'
+import { type EditBreaksLoom, type EditRefusal, LoomIntentSchema } from './EditBuilder'
 import { type ReadError, type Source } from '#ast/LoomCorpusAstBuilder'
+import {
+  broke,
+  describe,
+  failureIn,
+  failureWording,
+  inWords,
+  lineOf,
+  type LoomFailure,
+  type Work,
+} from '#ast/LoomFailure'
 import { LoomFormatter } from './LoomFormatter'
-import { WorkspaceSettings } from './WorkspaceSettings'
-import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import {
-  fetchedExecutable,
-  fetchedTypeScriptDir,
-  fetchTypeScript,
-  standalone,
-  typeScriptVersion,
-  workspaceOf,
-} from '@athrio/loom-lang-services/LoomStore'
-import {
-  ClassicTypeScriptMissing,
-  type FetchedTypeScript,
-  type TypescriptSdkApi,
-} from '@athrio/loom-lang-services/LanguageService'
 import { loomLanguagePlugin, loomServicePlugins } from './LoomLanguagePlugin'
-import { Environment, type Workspace, WorkspaceSource } from './WorkspaceSource'
+import { type TableOfContents } from './weave/TableOfContentsBuilder'
+import { type Workspace, WorkspaceSource } from './WorkspaceSource'
+import { edge } from '#platform/server'
+
+## Telling a failure
+
+The server writes no words about a failure. The chapter "The failure catalog" words every one, and this section holds the three ways the server tells them. The function `lineFor` gives a failure's problem as one line.
+
+The first way is the log. A step of the server's work that breaks must not stop the server, so the step catches its cause and the server goes on. The function `told` logs such a cause for a piece of work and the loom or the workspace it was on. A cause that holds a failure the catalog names is logged as that failure. A cause that holds only an interruption is no failure, since something stopped the step on purpose, and is not logged. Any other cause is a defect, a mistake in Loom's own code, and is logged as the catalog's failure `Broke`, which names the work. The log keeps the whole cause beside the line.
+
+The second way is the answer to a request, and the third is a language's package. Each takes the failure as words. The catalog's `inWords` gives an `Error` that carries the line, for a promise that must reject with one.
+
+A step that meets a failure the server goes on after logs the error itself as a warning, as the loader does for a language's package that does not load. The logger `serverLogger` words such a message. It finds the failure with the catalog's function `failureIn` and hands Effect's own logger the failure's line in its place. Every other message goes through unchanged.
+
+=>
+
+const lineFor = (failure: LoomFailure): string => lineOf(describe(failure))
+
+const serverLogger = Logger.make((logged: Logger.Options<unknown>) =>
+  Logger.defaultLogger.log(
+    Option.match(failureIn(failureWording)(logged.message), {
+      onNone: () => logged,
+      onSome: (failure) => ({ ...logged, message: [lineFor(failure)] }),
+    }),
+  ),
+)
+
+const told =
+  (work: Work, subject: string) =>
+  <E extends LoomFailure>(cause: Cause.Cause<E>): Effect.Effect<void> =>
+    Cause.hasInterruptsOnly(cause)
+      ? Effect.void
+      : Effect.logError(
+          lineFor(
+            Option.getOrElse(Cause.findErrorOption(cause), (): LoomFailure =>
+              broke(work, subject, cause),
+            ),
+          ),
+          cause,
+        )
 
 ## The compilers a project may ask for
 
@@ -141,11 +186,17 @@ const classicTsdk = (options: unknown, folder: string): Option.Option<string> =>
 
 ~
 
-`classicTypeScript` loads the compiler from the directory `classicTsdk` finds, with `require`. It loads each compiler once and keeps it for the server's life in `loaded`, keyed by its directory, so every project on the same TypeScript 6 shares one copy. When no place holds a TypeScript 6, or the compiler fails to load, it fails with a `ClassicTypeScriptMissing`, and the project's TypeScript features report it. Nothing else is tried in its place.
+The function `classicTypeScript` loads the compiler from the directory `classicTsdk` finds, with `require`. It loads each compiler once and keeps it for the server's life in `loaded`, keyed by its directory, so every project on the same TypeScript 6 shares one copy. When no place holds a TypeScript 6, or the compiler fails to load, it fails with the error `ClassicTypeScriptMissing`. The error holds the `folder` the search started from, and the `tsdk` directory when a compiler was found there and did not load, with the `cause`. Nothing else is tried in its place.
 
 =>
 
 type TypeScript = typeof import('typescript')
+
+export class ClassicTypeScriptMissing extends Data.TaggedError('ClassicTypeScriptMissing')<{
+  readonly folder: string
+  readonly tsdk: Option.Option<string>
+  readonly cause?: unknown
+}> {}
 
 export const classicTypeScript = (
   options: unknown,
@@ -180,7 +231,7 @@ export const classicTypeScript = (
 
 A project that installs no TypeScript checks against the TypeScript 7 Loom fetches, at the version Loom pins, through the store's `fetchTypeScript`. `fetchedTypeScript` describes that compiler for the capability. Its `executable` is where the fetch puts it, so a project can be assigned to it before it is on the machine.
 
-Its `fetch` runs the fetch on the server's runtime the first time any project asks. `Effect.cached` keeps the outcome, so every later call shares that one fetch, and the editor downloads TypeScript 7 once however many projects ask at the same moment. A machine that holds it already answers at once. The store writes a line to the log whenever it downloads, naming the version and the folder. When the fetch fails, every later call fails the same way, with a `TypeScriptNotFetched` that names the version, the folder and the cause, until the server restarts. A failed download is not tried again on every keystroke.
+Its `fetch` runs the fetch the first time any project asks, through the function `run` the server hands it, which runs an effect on the server's runtime. Effect's `cached` function keeps the outcome, so every later call shares that one fetch, and the editor downloads TypeScript 7 once however many projects ask at the same moment. A machine that holds it already answers at once. The store writes a line to the log whenever it downloads, naming the version and the folder. When the fetch fails, every later call fails the same way, with a `TypeScriptNotFetched` that names the version, the folder and the cause, until the server restarts. The TypeScript service that asks cannot see the failure catalog, so `fetch` rejects with the failure in words, through `inWords`. A failed download is not tried again on every keystroke.
 
 =>
 
@@ -188,37 +239,40 @@ export class TypeScriptNotFetched extends Data.TaggedError('TypeScriptNotFetched
   readonly version: string
   readonly folder: string
   readonly cause: unknown
-}> {
-  get message(): string {
-    return `could not fetch TypeScript ${this.version} into ${this.folder}: ${String(this.cause)}`
-  }
-}
+}> {}
 
-const fetchedTypeScript: Effect.Effect<FetchedTypeScript> = Effect.gen(function* () {
-  const folder = fetchedTypeScriptDir(typeScriptVersion)
-  const once = yield* Effect.cached(
-    fetchTypeScript(typeScriptVersion).pipe(
-      Effect.mapError(
-        (error) =>
-          new TypeScriptNotFetched({ version: typeScriptVersion, folder, cause: error.cause }),
+const fetchedTypeScript = (run: RunPromise): Effect.Effect<FetchedTypeScript> =>
+  Effect.gen(function* () {
+    const folder = fetchedTypeScriptDir(typeScriptVersion)
+    const once = yield* Effect.cached(
+      fetchTypeScript(typeScriptVersion).pipe(
+        Effect.mapError(
+          (error) =>
+            new TypeScriptNotFetched({ version: typeScriptVersion, folder, cause: error.cause }),
+        ),
       ),
-    ),
-  )
-  return {
-    version: typeScriptVersion,
-    executable: fetchedExecutable(typeScriptVersion),
-    fetch: () => runtime.runPromise(Effect.asVoid(once)),
-  }
-})
+    )
+    return {
+      version: typeScriptVersion,
+      executable: fetchedExecutable(typeScriptVersion),
+      fetch: () => run(Effect.asVoid(once).pipe(Effect.mapError(inWords))),
+    }
+  })
 
 ~
 
-`typescriptSdkFor` assembles the capability from the editor's initialization options. The server builds it once, and every workspace's services share it.
+The function `typescriptSdkFor` assembles the capability from the editor's initialization options and the server's `run`. The server builds it once, and every workspace's services share it. The capability hands a missing TypeScript 6 to the service as an `Error` that carries the reason in words, through `inWords`, and the project's TypeScript features report it.
 
 =>
 
-const typescriptSdkFor = (options: unknown): Effect.Effect<TypescriptSdkApi> =>
-  Effect.map(fetchedTypeScript, (fetched) => ({ classic: classicTypeScript(options), fetched }))
+export const typescriptSdkFor = (
+  options: unknown,
+  run: RunPromise,
+): Effect.Effect<TypescriptSdkApi> =>
+  Effect.map(fetchedTypeScript(run), (fetched) => {
+    const classic = classicTypeScript(options)
+    return { classic: (folder) => Result.mapError(classic(folder), inWords), fetched }
+  })
 
 ## Every loom answers to its own workspace
 
@@ -226,12 +280,22 @@ A workspace decides which languages its looms use and where their services come 
 
 So the server serves each loom with the services of the workspace the loom belongs to, not those of the folder the editor opened. A loom in a nested workspace is checked and formatted with that workspace's languages, at the versions its own store holds. `loom format` loads the same services for the same loom. Whether the editor opened the outer folder or the nested one makes no difference to the loom.
 
-`workspaceFor` names the workspace a document belongs to. For a file on disk it is the nearest directory above the file that holds a `.loom/config.yaml`, the one `workspaceOf` finds. A document outside every workspace, or one that is not a file on disk, belongs to `home`. That is the workspace of the folder the editor opened, or the folder itself when it lies in no workspace.
+The function `workspaceFor` names the workspace a document belongs to. For a file on disk it is the nearest directory above the file that holds a `.loom/config.yaml`, which the server's edge finds through the store's `workspaceOf`. A page holds no file on a disk, so its edge finds none. A file outside every workspace belongs to `home`. That is the workspace of the first folder the editor opened, or the folder itself when it lies in no workspace.
+
+A document at any other address belongs to the workspace the `WorkspaceSource` service names for its location, when the service names a workspace other than the address itself. Over remote storage an address beneath the storage names the workspace one path step beneath the storage, so every remote workspace gets a project of its own, built over the languages its own manifest activates. Any other address, such as an `untitled:` loom the editor has never saved or a `git:` view of an older version, names itself in either source, and the document belongs to `home`. The function `workspaceNamed` makes that choice for a location.
 
 =>
 
-const workspaceFor = (home: string, uri: URI): string =>
-  uri.scheme === 'file' ? Option.getOrElse(workspaceOf(dirname(uri.fsPath)), () => home) : home
+const workspaceNamed = (source: WorkspaceSource['Service'], home: string, location: string): string =>
+  Option.getOrElse(
+    Option.filter(Option.some(source.workspaceOf(location)), (named) => named !== location),
+    () => home,
+  )
+
+const workspaceFor = (source: WorkspaceSource['Service'], home: string, uri: URI): string =>
+  uri.scheme === 'file'
+    ? Option.getOrElse(edge.workspaceOfFile(uri), () => home)
+    : workspaceNamed(source, home, source.locationOf(uri))
 
 ~
 
@@ -296,7 +360,7 @@ export const projectOver = (
 
 `savedLooms` builds the reader that `projectOver` calls `savedLoom`. It fetches a loom through `fetchSaved` and keeps its snapshot until the file's modified time moves. A save the editor never reports still moves that time, so the server sees the saved text even from an editor that sends no change notifications. Volar asks for a script each time it needs one, and a fresh snapshot is a new version to Volar, so a loom read afresh on every ask would be projected afresh on every ask. A chapter read once is projected once. A file that is no loom, or that is no longer on disk, yields nothing, and the language forgets it.
 
-A loom kept anywhere but on a disk has no modified time. `onDisk` reads a loom whose address is a file, and `inMemory` answers any other loom from the text the `DocumentSource` service holds, through `heldText`. It keeps the snapshot until that text changes, so a remote chapter is projected once too. A loom the source never handed over would have to be fetched, and a fetch cannot finish inside Volar's synchronous call, so `runSyncExit` reports the failure and the loom yields nothing.
+A loom kept anywhere but on a disk has no modified time. `onDisk` reads a loom whose address is a file, and `inMemory` answers any other loom from the text the `DocumentSource` service holds, through `heldText`. It keeps the snapshot until that text changes, so a remote chapter is projected once too. A loom the source never handed over would have to be fetched, and a fetch cannot finish inside Volar's synchronous call, so `runSyncExit` reports the failure and the loom yields nothing. `snapshotBy` picks between the two by a loom's address, and gives nothing for a file that is no loom.
 
 =>
 
@@ -329,6 +393,21 @@ const heldText = (uri: URI): Effect.Effect<Option.Option<string>, never, Workspa
     Effect.flatMap(([source, documents]) => Effect.option(documents.read(source.locationOf(uri)))),
   )
 
+const snapshotBy = Match.fn(
+  (
+    _within: {
+      readonly onDisk: (uri: URI) => Option.Option<IScriptSnapshot>
+      readonly inMemory: (uri: URI) => Option.Option<IScriptSnapshot>
+    },
+    uri: URI,
+  ) => uri,
+).pipe(
+  Match.withReturnType<Option.Option<IScriptSnapshot>>(),
+  Match.when((loom) => !isLoom(loom), () => Option.none<IScriptSnapshot>()),
+  Match.when((loom) => loom.scheme === 'file', (matched, { onDisk }) => onDisk(matched)),
+  Match.orElse((matched, { inMemory }) => inMemory(matched)),
+)
+
 const savedLooms = (): ((uri: URI) => Option.Option<IScriptSnapshot>) => {
   const read = new Map<string, SavedLoom>()
   const shown = new Map<string, ShownLoom>()
@@ -340,7 +419,7 @@ const savedLooms = (): ((uri: URI) => Option.Option<IScriptSnapshot>) => {
     })
   const onDisk = (uri: URI): Option.Option<IScriptSnapshot> =>
     pipe(
-      Option.liftThrowable(() => statSync(uri.fsPath).mtimeMs)(),
+      edge.modifiedAt(uri),
       Option.flatMap((modified) =>
         pipe(
           Option.fromNullishOr(read.get(uri.fsPath)),
@@ -369,16 +448,12 @@ const savedLooms = (): ((uri: URI) => Option.Option<IScriptSnapshot>) => {
         ),
     )
   return (uri) =>
-    Match.value(uri).pipe(
-      Match.when((loom) => !isLoom(loom), () => Option.none<IScriptSnapshot>()),
-      Match.when((loom) => loom.scheme === 'file', onDisk),
-      Match.orElse(inMemory),
-    )
+    snapshotBy({ onDisk, inMemory }, uri)
 }
 
 ~
 
-`workspaceProject` is the project the server hands to Volar. Its `projects` cache holds one project per workspace, the project `projectOver` builds. Its `services` cache holds the plugins each project is built over. `getLanguageService` answers a document from the project of the document's workspace. It first takes the `reprojecting` semaphore, waiting while a reprojection holds it, and settles the edits the editor has made since the last request. `getExistingLanguageServices` settles them too, then reaches every project the `projects` cache holds, as `reload` does. Volar sets the project up with the server once the editor has initialized. The `projects` cache already builds every workspace's project with that same server, so `setup` has two tasks left. It starts `watchConfigs`, which keeps both caches and the builds of each workspace's looms in step with its configuration and its compiler options, and `watchLooms`, which keeps every open loom in step with the closed chapters it reads.
+`workspaceProject` is the project the server hands to Volar. Its `projects` cache holds one project per workspace, the project `projectOver` builds. Its `services` cache holds the plugins each project is built over. Its method `getLanguageService` answers a document from the project of the document's workspace. It first takes the `reprojecting` semaphore, waiting while a reprojection holds it, and settles the edits the editor has made since the last request. It finds the project while it still holds the semaphore, because building a project opens its workspace, and every open runs under the semaphore, as the section "The program" describes. `getExistingLanguageServices` settles them too, then reaches every project the `projects` cache holds, as `reload` does. Volar sets the project up with the server once the editor has initialized. The `projects` cache already builds every workspace's project with that same server, so `setup` has two tasks left. It starts `watchConfigs`, which keeps both caches, the `places` cache of the workspaces the server opened, and the builds of each workspace's looms in step with its configuration and its compiler options, and `watchLooms`, which keeps every open loom in step with the closed chapters it reads.
 
 =>
 
@@ -387,23 +462,31 @@ export const workspaceProject = (
   home: string,
   services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
   projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): LanguageServerProject => ({
   setup: (server) => {
-    watchConfigs(server, home, services, projects, edited)
-    watchLooms(server, home, projects, reprojecting, edited)
+    watchConfigs(server, home, services, projects, places, reprojecting, edited)
+    watchLooms(server, home, projects, places, reprojecting, edited)
+    watchRelations(server)
   },
   getLanguageService: (uri) =>
     runtime.runPromise(
-      reprojecting.withPermits(1)(settleEdits(server, home, projects, edited)).pipe(
-        Effect.andThen(Cache.get(projects, workspaceFor(home, uri))),
-        Effect.flatMap((project) => Effect.promise(async () => project.getLanguageService(uri))),
-      ),
+      reprojecting
+        .withPermits(1)(
+          settleEdits(server, home, projects, places, edited).pipe(
+            Effect.andThen(WorkspaceSource),
+            Effect.flatMap((source) => Cache.get(projects, workspaceFor(source, home, uri))),
+          ),
+        )
+        .pipe(
+          Effect.flatMap((project) => Effect.promise(async () => project.getLanguageService(uri))),
+        ),
     ),
   getExistingLanguageServices: () =>
     runtime.runPromise(
-      reprojecting.withPermits(1)(settleEdits(server, home, projects, edited)).pipe(
+      reprojecting.withPermits(1)(settleEdits(server, home, projects, places, edited)).pipe(
         Effect.andThen(Cache.values(projects)),
         Effect.flatMap((all) =>
           Effect.forEach(all, (project) =>
@@ -431,11 +514,13 @@ A workspace's configuration can change while the server runs. `loom add` install
 
 A configuration also decides how each of the workspace's looms is built. It names the anchor delimiters a loom uses, its primary language, and the variables its value warps read. The compiler's build cache holds every loom it built under the old configuration, and the cache would hand those builds back unchanged. So `rebuildUnder` evicts every build within the workspace through the compiler's `invalidateWithin`. A closed loom is built again from disk the next time a composition reads it. An open loom may hold unsaved edits, and a composition that missed it in the cache would read it from disk. So `rebuildUnder` also notes as edited every open loom the eviction reached, and the next request rebuilds each one from the editor's text before anything reads it. It takes them by the same rule the eviction uses, the compiler's `within`, because the eviction reaches past the workspace into any workspace nested inside it. `openLooms` lists every loom the editor has open. The build cache on disk needs nothing, because it keys each build by the settings it was built under.
 
-`reconfigure` rebuilds and forgets every workspace a batch of changes names. It then asks Volar to refresh, clearing the diagnostics on screen, so every open loom is checked again with the services it now has.
+A configuration is kept in more places than the server's own caches. Remote storage keeps the manifest a workspace opened with, and the `places` cache, which the section "The program" describes, keeps the workspace as opened. So the function `closeWorkspace` closes the workspace through the `WorkspaceSource` service's `close` method, drops it from the `places` cache, and forgets what the server built for it through `forgetWorkspace`. The next request opens the workspace afresh, with the manifest storage holds now. On the file system the source keeps nothing to close, and the next request reads the workspace's looms again.
+
+The function `reconfigure` rebuilds and closes every workspace a batch of changes names. It then asks Volar to refresh, clearing the diagnostics on screen, so every open loom is checked again with the services it now has.
 
 A `tsconfig.json` or a `jsconfig.json` changes no service, but it may change the compiler options a TypeScript 6 program checks with, which the TypeScript service read when it built the program. A `package.json` may change the compiler itself. Installing TypeScript into a project rewrites its `package.json`, and the TypeScript service chose each project's compiler when it first met the project, so a project that installs TypeScript after the editor opened it would keep the TypeScript 7 Loom fetched.
 
-`retypedWorkspaces` returns the workspaces a batch of such changes reaches, each the workspace the changed file belongs to. `isCompilerSetting` tells such a file by its name, and leaves out every file under `node_modules`, which an install rewrites by the thousand. `retype` reloads each workspace's project and asks Volar to refresh, so the next request chooses each project's compiler again and builds the TypeScript service's programs afresh. A TypeScript 7 program restarts its server in the same way, and loads the workspace again. `watchConfigs` asks the editor to watch all four kinds of file.
+`retypedWorkspaces` returns the workspaces a batch of such changes reaches, each the workspace the changed file belongs to. `isCompilerSetting` tells such a file by its name, and leaves out every file under `node_modules`, which an install rewrites by the thousand. The function `retype` reloads each workspace's project and asks Volar to refresh, so the next request chooses each project's compiler again and builds the TypeScript service's programs afresh. A TypeScript 7 program restarts its server in the same way, and loads the workspace again. The function `watchConfigs` asks the editor to watch all four kinds of file. It handles a batch in a fiber forked on the warm runtime, while it holds the `reprojecting` semaphore, so closing a workspace never interleaves with an open of the same workspace that is still waiting on the network.
 
 =>
 
@@ -443,11 +528,10 @@ const reconfiguredWorkspaces = (
   source: WorkspaceSource['Service'],
   changes: ReadonlyArray<FileEvent>,
 ): ReadonlyArray<string> =>
-  pipe(
-    changes,
-    Array.filter((change) => change.uri.endsWith('/.loom/config.yaml')),
-    Array.map((change) => dirname(dirname(source.locationOf(URI.parse(change.uri))))),
-    Array.dedupe,
+  Array.dedupe(
+    changes
+      .filter((change) => change.uri.endsWith('/.loom/config.yaml'))
+      .map((change) => dirname(dirname(source.locationOf(URI.parse(change.uri))))),
   )
 
 const reloadProject = (
@@ -483,7 +567,7 @@ export const rebuildUnder = (
       compiler.invalidateWithin(workspace).pipe(
         Effect.andThen(
           Effect.forEach(
-            Array.filter(openLooms(server), (uri) => within(workspace, source.locationOf(uri))),
+            openLooms(server).filter((uri) => within(workspace, source.locationOf(uri))),
             (uri) => recordEdit(edited, uri),
             { discard: true },
           ),
@@ -492,10 +576,23 @@ export const rebuildUnder = (
     ),
   )
 
+const closeWorkspace = (
+  services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
+  projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
+  workspace: string,
+): Effect.Effect<void, never, WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.flatMap((source) => source.close(workspace)),
+    Effect.andThen(Cache.invalidate(places, workspace)),
+    Effect.andThen(forgetWorkspace(services, projects, workspace)),
+  )
+
 const reconfigure = (
   server: LanguageServer,
   services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
   projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
   edited: Ref.Ref<ReadonlySet<string>>,
   workspaces: ReadonlyArray<string>,
 ): Effect.Effect<void, never, LoomCompiler | WorkspaceSource> =>
@@ -505,7 +602,7 @@ const reconfigure = (
         workspaces,
         (workspace) =>
           rebuildUnder(server, edited, workspace).pipe(
-            Effect.andThen(forgetWorkspace(services, projects, workspace)),
+            Effect.andThen(closeWorkspace(services, projects, places, workspace)),
           ),
         { discard: true },
       ).pipe(Effect.andThen(Effect.sync(() => void server.languageFeatures.requestRefresh(true))))
@@ -514,14 +611,14 @@ const isCompilerSetting = (uri: string): boolean =>
   /\/(tsconfig|jsconfig|package)\.json$/.test(uri) && !uri.includes('/node_modules/')
 
 const retypedWorkspaces = (
+  source: WorkspaceSource['Service'],
   home: string,
   changes: ReadonlyArray<FileEvent>,
 ): ReadonlyArray<string> =>
-  pipe(
-    changes,
-    Array.filter((change) => isCompilerSetting(change.uri)),
-    Array.map((change) => workspaceFor(home, URI.parse(change.uri))),
-    Array.dedupe,
+  Array.dedupe(
+    changes
+      .filter((change) => isCompilerSetting(change.uri))
+      .map((change) => workspaceFor(source, home, URI.parse(change.uri))),
   )
 
 const retype = (
@@ -540,6 +637,8 @@ const watchConfigs = (
   home: string,
   services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
   projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
+  reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
   void server.fileWatcher.watchFiles([
@@ -548,21 +647,34 @@ const watchConfigs = (
     '**/jsconfig.json',
     '**/package.json',
   ])
-  server.fileWatcher.onDidChangeWatchedFiles(({ changes }) =>
-    runtime.runSync(
-      WorkspaceSource.pipe(
-        Effect.flatMap((source) =>
-          reconfigure(server, services, projects, edited, reconfiguredWorkspaces(source, changes)),
+  server.fileWatcher.onDidChangeWatchedFiles(
+    ({ changes }) =>
+      void runtime.runFork(
+        reprojecting.withPermits(1)(
+          WorkspaceSource.pipe(
+            Effect.flatMap((source) =>
+              reconfigure(
+                server,
+                services,
+                projects,
+                places,
+                edited,
+                reconfiguredWorkspaces(source, changes),
+              ).pipe(
+                Effect.andThen(retype(server, projects, retypedWorkspaces(source, home, changes))),
+              ),
+            ),
+          ),
         ),
-        Effect.andThen(retype(server, projects, retypedWorkspaces(home, changes))),
       ),
-    ),
   )
 }
 
 ~
 
-One limit remains, and it concerns capabilities. The editor learns the server's capabilities once, from the answer to `initialize`, and Volar derives that answer from the plugins of `home`. A nested workspace's plugins receive only the requests those capabilities let the editor send. So do the plugins of a language activated after the server started. The Loom language is active in every workspace, and its plugins already claim diagnostics, navigation, rename, colouring, and formatting. So the limit reaches only a feature that no plugin of `home` claimed at `initialize`, such as hover in a workspace whose `home` activates no TypeScript.
+One limit remains, and it concerns capabilities. The editor learns the server's capabilities once, from the answer to `initialize`, and Volar derives that answer from the plugins of `home`. A nested workspace's plugins receive only the requests those capabilities let the editor send. So do the plugins of a language activated after the server started.
+
+The limit is narrow. The Loom language and the prose language are active in every workspace, and their plugins already claim diagnostics, navigation, rename, hover, completion, colouring, and formatting. So the limit reaches only what no plugin of `home` claimed at `initialize`. Where `home` activates no TypeScript, the editor still sends each of those requests for a nested workspace's code. It misses the details only the TypeScript service names: `*` and `@` among the characters that open a completion list, and organising imports among the kinds of code action. A service that claims a whole feature of its own, such as a call hierarchy, is held back in the same way.
 
 ## A chapter changes behind the editor's back
 
@@ -572,7 +684,9 @@ The compiler's build cache keeps every chapter the server has read, the closed o
 
 So `watchLooms` asks the editor to watch every `.loom` file, as `watchConfigs` watches every `config.yaml`. `isLoom` tells a loom's address by its path. `closedLoomChanges` reads a batch of reported changes and keeps those to looms the editor does not have open. The editor's own text governs an open loom, so a change on disk to an open loom evicts nothing.
 
-The server keeps the text `DocumentSource` holds in step with storage. `fetchReported` fetches every loom a batch reports, open or closed, through `fetchSaved`. The editor's own text still governs an open loom, but once the editor closes it, the compiler reads what storage holds.
+The server keeps the text `DocumentSource` holds in step with storage. The function `fetchReported` fetches every loom a batch reports, open or closed, through `fetchReportedLoom`, which fetches one through `fetchSaved`. The editor's own text still governs an open loom, but once the editor closes it, the compiler reads what storage holds.
+
+A loom reported created or deleted changes more than its text. It joins its workspace's list of looms, or leaves it. So `fetchReportedLoom` hands such a loom to the `WorkspaceSource` service's `relist` method once the fetch is done. The loom is listed when storage answered with its text, and leaves the list when storage did not. A loom reported changed was listed already, and its list stays as it is. Remote storage keeps each workspace's list this way, one loom at a time, and never hands a workspace over again for a change. The file system walks its folders afresh, so `relist` changes nothing there.
 
 `rereadLoom` evicts one changed loom from the build cache with the compiler's `invalidate`, so the next composition reads the text `fetchReported` has just handed to `DocumentSource`. It then decides whether the change can reach an open loom. A changed loom the cache holds can, since some composition read it. A changed loom the cache does not hold cannot, since no composition holds its old text. A new loom can, because the next composition finds it when it lists the corpus, and an anchor that named nothing may now resolve. A deleted loom always counts, because Volar may still hold its script. `rereadLoom` returns the change when it counts, and nothing otherwise. It names a loom by the location the `WorkspaceSource` service's `locationOf` method gives the loom's address, as the language plugin does, so both evict the same entry of the build cache. Every crossing from an address to a location goes through that method, and every crossing back through `uriOf`. Two checks are rules about folders and keep reading a file address's `fsPath` behind a test of its `file` scheme: `workspaceFor`, which finds the folder of a nested workspace, and `savedLooms`, which reads a file's modified time.
 
@@ -584,7 +698,7 @@ const closedLoomChanges = (
   server: LanguageServer,
   changes: ReadonlyArray<FileEvent>,
 ): ReadonlyArray<FileEvent> =>
-  Array.filter(changes, (change) => {
+  changes.filter((change) => {
     const uri = URI.parse(change.uri)
     return isLoom(uri) && server.documents.get(uri) === undefined
   })
@@ -604,14 +718,28 @@ const rereadLoom = (
       ),
     )
 
+const fetchReportedLoom = (
+  source: WorkspaceSource['Service'],
+  change: FileEvent,
+): Effect.Effect<void, never, WorkspaceSource | DocumentSource> => {
+  const loom = source.locationOf(URI.parse(change.uri))
+  return fetchSaved(loom).pipe(
+    Effect.flatMap((saved) =>
+      change.type === FileChangeType.Changed
+        ? Effect.void
+        : source.relist(loom, Option.isSome(saved)),
+    ),
+  )
+}
+
 const fetchReported = (
   changes: ReadonlyArray<FileEvent>,
 ): Effect.Effect<void, never, WorkspaceSource | DocumentSource> =>
   WorkspaceSource.pipe(
     Effect.flatMap((source) =>
       Effect.forEach(
-        Array.filter(Array.map(changes, (change) => URI.parse(change.uri)), isLoom),
-        (uri) => fetchSaved(source.locationOf(uri)),
+        changes.filter((change) => isLoom(URI.parse(change.uri))),
+        (change) => fetchReportedLoom(source, change),
         { discard: true },
       ),
     ),
@@ -639,28 +767,26 @@ Reading a loom's script from a language service creates the script there if it i
 
 A deleted chapter leaves its script behind in Volar, with the projection it last held, and no request asks for that script again. `forgetScript` deletes it from every language service the project reports, since any of them may hold it. Deleting a script that is not there does nothing.
 
-`refreshProject` brings one workspace's project up to date. It forgets the script of each loom it is handed, then marks every open loom of the workspace stale. `openLoomsIn` lists those open looms. A step that fails for one loom logs its cause through `logged`, and the pass moves on to the next. `reprojectWorkspace` refreshes the project of one workspace. A workspace whose project the server has not built yet holds no projections, so it needs nothing.
+The function `refreshProject` brings one workspace's project up to date. It forgets the script of each loom it is handed, then marks every open loom of the workspace stale. The function `openLoomsIn` lists those open looms, each one whose workspace `workspaceFor` names through the `WorkspaceSource` service. A step that fails for one loom logs its cause through `logged`, and the pass moves on to the next. The function `reprojectWorkspace` refreshes the project of one workspace. A workspace whose project the server has not built yet holds no projections, so it needs nothing.
 
 =>
 
 const openLooms = (server: LanguageServer): ReadonlyArray<URI> =>
-  pipe(
-    server.documents.all(),
-    Array.map((document) => URI.parse(document.uri)),
-    Array.filter(isLoom),
-  )
+  server.documents
+    .all()
+    .map((document) => URI.parse(document.uri))
+    .filter(isLoom)
 
 const openLoomsIn = (
   server: LanguageServer,
+  source: WorkspaceSource['Service'],
   home: string,
   workspace: string,
 ): ReadonlyArray<URI> =>
-  Array.filter(openLooms(server), (uri) => workspaceFor(home, uri) === workspace)
+  openLooms(server).filter((uri) => workspaceFor(source, home, uri) === workspace)
 
-const logged = (step: string, uri: URI, effect: Effect.Effect<void>): Effect.Effect<void> =>
-  effect.pipe(
-    Effect.catchCause((cause) => Effect.logError(`loom: ${step} ${uri.toString()} failed`, cause)),
-  )
+const logged = (work: Work, uri: URI, effect: Effect.Effect<void>): Effect.Effect<void> =>
+  effect.pipe(Effect.catchCause(told(work, uri.toString())))
 
 const markStale = (project: LanguageServerProject, uri: URI): Effect.Effect<void> =>
   Effect.promise(async () => project.getLanguageService(uri)).pipe(
@@ -685,8 +811,9 @@ export const refreshProject = (
   workspace: string,
   project: LanguageServerProject,
   forgotten: ReadonlyArray<URI>,
-): Effect.Effect<void> =>
+): Effect.Effect<void, never, WorkspaceSource> =>
   Effect.gen(function* () {
+    const source = yield* WorkspaceSource
     const languageServices = yield* Effect.promise(
       async () => (await project.getExistingLanguageServices()) ?? [],
     )
@@ -697,7 +824,7 @@ export const refreshProject = (
       { discard: true },
     )
     yield* Effect.forEach(
-      openLoomsIn(server, home, workspace),
+      openLoomsIn(server, source, home, workspace),
       (uri) => logged('reprojecting', uri, markStale(project, uri)),
       { discard: true },
     )
@@ -709,7 +836,7 @@ const reprojectWorkspace = (
   projects: Cache.Cache<string, LanguageServerProject>,
   workspace: string,
   forgotten: ReadonlyArray<URI>,
-): Effect.Effect<void> =>
+): Effect.Effect<void, never, WorkspaceSource> =>
   Cache.getSuccess(projects, workspace).pipe(
     Effect.flatMap(
       Option.match({
@@ -721,9 +848,27 @@ const reprojectWorkspace = (
 
 ~
 
-`reproject` brings up to date the project of every workspace the counted changes belong to. It forgets the script of every deleted loom, and of any other loom the caller names. Then it asks Volar to refresh, so the editor asks again for every open loom's diagnostics. A batch with no change that counts leaves every projection as it is.
+`reproject` brings up to date the project of every workspace the counted changes belong to. It forgets the script of every deleted loom, and of any other loom the caller names. Then it runs the `refresh` its caller hands it, which tells the editor what to ask for again. A batch with no change that counts leaves every projection as it is, and refreshes nothing.
+
+A change on disk reaches the server with no change in the editor, so nothing has asked for any open loom's diagnostics. `refreshEverything` asks Volar to refresh, and Volar checks every open loom again and has the editor ask again for all it shows.
+
+An edit in the editor is different, because Volar has already begun. Loom's own diagnostics declare that they read other files, so Volar checks every open loom again after each change in the editor, a quarter of a second after the last keystroke. A refresh asked on top of that cancels the check under way and starts another a quarter of a second later. The author would then wait a quarter of a second longer for the diagnostics of every keystroke in code. So after an edit the server leaves the check alone. What the edit still owes the other open looms is their colours and their hints, since an editor asks for those again only when the loom itself changes or the server says so. `refreshDecorations` says so, through the protocol's refresh requests for semantic tokens and for inlay hints, each sent only to an editor that declares it supports the request. An editor that refuses one keeps the colours it has, so `refusalIgnored` drops a refusal. It takes whatever either request gives, because the protocol library types one of the two as giving nothing, though both give a promise.
 
 =>
+
+const refreshEverything = (server: LanguageServer): void =>
+  void server.languageFeatures.requestRefresh(false)
+
+const refusalIgnored = (asked: void | Promise<void>): void =>
+  void Promise.resolve(asked).catch(() => undefined)
+
+export const refreshDecorations = (server: LanguageServer): void => {
+  const supported = server.initializeParams.capabilities.workspace
+  if (supported?.semanticTokens?.refreshSupport === true)
+    refusalIgnored(server.connection.languages.semanticTokens.refresh())
+  if (supported?.inlayHint?.refreshSupport === true)
+    refusalIgnored(server.connection.languages.inlayHint.refresh())
+}
 
 const reproject = (
   server: LanguageServer,
@@ -731,23 +876,27 @@ const reproject = (
   projects: Cache.Cache<string, LanguageServerProject>,
   changes: ReadonlyArray<FileEvent>,
   alsoForgotten: ReadonlyArray<URI>,
-): Effect.Effect<void> => {
+  refresh: (server: LanguageServer) => void,
+): Effect.Effect<void, never, WorkspaceSource> => {
   const forgotten = [
-    ...pipe(
-      changes,
-      Array.filter((change) => change.type === FileChangeType.Deleted),
-      Array.map((change) => URI.parse(change.uri)),
-    ),
+    ...changes
+      .filter((change) => change.type === FileChangeType.Deleted)
+      .map((change) => URI.parse(change.uri)),
     ...alsoForgotten,
   ]
   return changes.length === 0
     ? Effect.void
-    : Effect.forEach(
-        Array.dedupe(Array.map(changes, (change) => workspaceFor(home, URI.parse(change.uri)))),
-        (workspace) => reprojectWorkspace(server, home, projects, workspace, forgotten),
-        { discard: true },
-      ).pipe(
-        Effect.andThen(Effect.sync(() => void server.languageFeatures.requestRefresh(false))),
+    : WorkspaceSource.pipe(
+        Effect.flatMap((source) =>
+          Effect.forEach(
+            Array.dedupe(
+              changes.map((change) => workspaceFor(source, home, URI.parse(change.uri))),
+            ),
+            (workspace) => reprojectWorkspace(server, home, projects, workspace, forgotten),
+            { discard: true },
+          ),
+        ),
+        Effect.andThen(Effect.sync(() => refresh(server))),
       )
 }
 
@@ -780,7 +929,7 @@ export const closeOf = (
 
 `rereadOnDisk` runs the whole pass in one fiber, forked on the warm runtime. The pass fetches each changed loom, evicts it, and reprojects the open looms. A fetch from remote storage waits on the network, and the reprojection asks a project for its language services, which answers with a promise, so no part of the pass can run synchronously inside the handler. The fiber holds the `reprojecting` semaphore while it runs. A forked fiber starts at once, so the pass takes the semaphore before the handler returns, and so before the server reads another request. The project the server hands to Volar waits on that semaphore before it answers any request. So no request is answered from a loom's old text between the change and the reprojection. A pass that fails logs its cause, so a failure never passes silently.
 
-`rereadOnDisk` takes the fetch as an Effect that yields the changes to reread, and a function that names the scripts the changes leave behind. `watchLooms` runs it on every batch the editor reports, with `fetchReported` as the fetch, and on every loom the editor closes, with `closeOf`. A close that amounts to a change also forgets the script Volar built from the unsaved text. `watchLooms` also notes every loom the editor opens or changes, for the next request to settle, and hands each change to `keepInStep`, which the section "A box kept in step as the author types" describes, and `forgetSeen` drops the text it remembered for a loom the editor closes.
+`rereadOnDisk` takes the fetch as an Effect that yields the changes to reread, and a function that names the scripts the changes leave behind. The function `watchLooms` runs it on every batch the editor reports, with `fetchReported` as the fetch, and on every loom the editor closes, with `closeOf`. It picks the closed looms of a batch through `closedLoomChanges` only once the fetch is done, while the pass holds the semaphore. A loom the editor opened while the pass waited is then left to the editor's text. A close that amounts to a change also forgets the script Volar built from the unsaved text. `watchLooms` also notes every loom the editor opens or changes, for the next request to settle, and hands each change to `keepInStep`, which the section "A box kept in step as the author types" describes, and `forgetSeen` drops the text it remembered for a loom the editor closes.
 
 =>
 
@@ -798,11 +947,11 @@ const rereadOnDisk = (
         Effect.flatMap((changes) =>
           rereadLooms(changes).pipe(
             Effect.flatMap((counted) =>
-              reproject(server, home, projects, counted, forgottenBy(changes)),
+              reproject(server, home, projects, counted, forgottenBy(changes), refreshEverything),
             ),
           ),
         ),
-        Effect.catchCause((cause) => Effect.logError('loom: rereading changed looms failed', cause)),
+        Effect.catchCause(told('rereading', '')),
       ),
     ),
   )
@@ -811,6 +960,7 @@ const watchLooms = (
   server: LanguageServer,
   home: string,
   projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
@@ -822,6 +972,7 @@ const watchLooms = (
       server,
       home,
       projects,
+      places,
       reprojecting,
       edited,
       seen,
@@ -835,7 +986,9 @@ const watchLooms = (
       home,
       projects,
       reprojecting,
-      fetchReported(changes).pipe(Effect.as(closedLoomChanges(server, changes))),
+      fetchReported(changes).pipe(
+        Effect.andThen(Effect.sync(() => closedLoomChanges(server, changes))),
+      ),
       () => [],
     ),
   )
@@ -850,6 +1003,23 @@ const watchLooms = (
       isLoom(uri) ? closeOf(uri, document.getText()) : Effect.succeed([]),
       (changes) => (changes.length > 0 ? [uri] : []),
     )
+  })
+}
+
+## An approval changes behind the editor's back
+
+A workspace on a disk keeps its relations in the file `.loom/relations.lock`, as the chapter "Where a workspace is kept" describes. That file changes without any loom changing. `loom approve` rewrites it from a terminal, an agent does the same, the editor's own quick fix writes it, and `git pull` brings another author's approvals. Each change may clear a drifted reference, or mark one.
+
+The compiler reads the file each time it judges a loom, so the server holds nothing to bring up to date. It only has to ask again. `watchRelations` asks the editor to watch every such file, and when one changes it asks the editor to request each open loom's diagnostics anew.
+
+=>
+
+const isRelations = (change: FileEvent): boolean => change.uri.endsWith('/.loom/relations.lock')
+
+const watchRelations = (server: LanguageServer): void => {
+  void server.fileWatcher.watchFiles(['**/.loom/relations.lock'])
+  server.fileWatcher.onDidChangeWatchedFiles(({ changes }) => {
+    if (changes.some(isRelations)) void server.languageFeatures.requestRefresh(true)
   })
 }
 
@@ -903,9 +1073,7 @@ const rebuildEdited = (
     Effect.flatMap(([paths, compiler, documents, source]) =>
       Effect.forEach(paths, (path) =>
         compiler.rebuild(openSource(server, documents, source), path).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logError(`loom: rebuilding ${path} failed`, cause).pipe(Effect.as(true)),
-          ),
+          Effect.catchCause((cause) => told('rebuilding', path)(cause).pipe(Effect.as(true))),
           Effect.map((changed) =>
             changed
               ? Option.some<FileEvent>({
@@ -922,21 +1090,39 @@ const rebuildEdited = (
 
 ~
 
-An edit whose face changed reaches the open chapters of its workspace the way a change on disk does. `reproject` marks them stale and asks Volar to refresh. An edit only to prose leaves the face as it was, and reaches nothing. The other open chapters keep their projections, and Volar keeps the diagnostics it cached for them.
+An edit whose face changed reaches the open chapters of its workspace. `reproject` marks them stale, so each is projected again when Volar next asks about it, and ends with `refreshDecorations`, which has the editor ask again for their colours and hints. It does not ask Volar to refresh, since Volar is already checking every open loom after the edit. An edit only to prose leaves the face as it was, and reaches nothing. The other open chapters keep their projections, and Volar keeps the diagnostics it cached for them.
 
-`settleEdits` runs both before the project the server hands to Volar answers a request, while it holds the `reprojecting` semaphore. The rebuilding runs with Effect's `PreventSchedulerYield` set, so its fiber never yields between steps. Every step of a build is synchronous, so the rebuilding finishes within one turn of the event loop. A fiber that paused in the middle of a build would hold the build cache's lock, and a synchronous build in one of Volar's hooks would fail on it. Only the marking waits on a promise, and the marking never touches the build cache.
+The function `settleEdits` runs both before the project the server hands to Volar answers a request, while it holds the `reprojecting` semaphore. Before it rebuilds anything, it opens the workspace of every edited loom through `openEdited`. A changed configuration closes a workspace and notes its open looms as edited, so the workspace opens again, with its new manifest, before the compiler asks for the settings of any of its looms. Opening may wait on the network, so it comes before the rebuilding, which must not yield. The rebuilding runs with Effect's `PreventSchedulerYield` set, so its fiber never yields between steps. Every step of a build is synchronous, so the rebuilding finishes within one turn of the event loop. A fiber that paused in the middle of a build would hold the build cache's lock, and a synchronous build in one of Volar's hooks would fail on it. Only the marking waits on a promise, and the marking never touches the build cache.
 
 =>
+
+const openEdited = (
+  home: string,
+  places: Places,
+  edited: Ref.Ref<ReadonlySet<string>>,
+): Effect.Effect<void, never, WorkspaceSource> =>
+  Effect.all([Ref.get(edited), WorkspaceSource]).pipe(
+    Effect.flatMap(([paths, source]) =>
+      Effect.forEach(
+        Array.dedupe([...paths].map((path) => workspaceFor(source, home, source.uriOf(path)))),
+        (workspace) => placeOpened(places, workspace),
+        { discard: true },
+      ),
+    ),
+  )
 
 const settleEdits = (
   server: LanguageServer,
   home: string,
   projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): Effect.Effect<void, never, LoomCompiler | DocumentSource | WorkspaceSource> =>
-  rebuildEdited(server, edited).pipe(
-    Effect.provideService(Scheduler.PreventSchedulerYield, true),
-    Effect.flatMap((changes) => reproject(server, home, projects, changes, [])),
+  openEdited(home, places, edited).pipe(
+    Effect.andThen(
+      rebuildEdited(server, edited).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true)),
+    ),
+    Effect.flatMap((changes) => reproject(server, home, projects, changes, [], refreshDecorations)),
   )
 
 ## A box kept in step as the author types
@@ -960,14 +1146,13 @@ const applySummaryEdits = (
             server.connection.workspace.applyEdit({
               label: 'Keep a box in step',
               edit: {
-                documentChanges: Array.map(
-                  Object.entries(Array.groupBy(edits, (edit) => edit.path)),
+                documentChanges: Object.entries(Array.groupBy(edits, (edit) => edit.path)).map(
                   ([path, inLoom]) => ({
                     textDocument: {
                       uri: source.uriOf(path).toString(),
                       version: server.documents.get(source.uriOf(path))?.version ?? null,
                     },
-                    edits: Array.map(inLoom, (edit) => ({ range: edit.range, newText: edit.text })),
+                    edits: inLoom.map((edit) => ({ range: edit.range, newText: edit.text })),
                   }),
                 ),
               },
@@ -982,6 +1167,7 @@ const keepInStep = (
   server: LanguageServer,
   home: string,
   projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
   seen: Ref.Ref<ReadonlyMap<string, string>>,
@@ -1006,7 +1192,7 @@ const keepInStep = (
             onSome: (was) =>
               reprojecting
                 .withPermits(1)(
-                  settleEdits(server, home, projects, edited).pipe(
+                  settleEdits(server, home, projects, places, edited).pipe(
                     Effect.andThen(Effect.all([LoomCompiler, WorkspaceSource])),
                     Effect.flatMap(([compiler, source]) =>
                       compiler.summaryEdits(source.locationOf(uri), was, after),
@@ -1017,124 +1203,563 @@ const keepInStep = (
           },
         ),
       ),
-      Effect.catchCause((cause) =>
-        Effect.logError(`loom: keeping ${uri.toString()} in step failed`, cause),
-      ),
+      Effect.catchCause(told('keeping', uri.toString())),
     ),
   )
 }
 
 const forgetSeen = (seen: Ref.Ref<ReadonlyMap<string, string>>, uri: URI): Effect.Effect<void> =>
-  Ref.update(seen, (texts) => new Map(Array.filter([...texts], ([key]) => key !== uri.toString())))
+  Ref.update(seen, (texts) => new Map([...texts].filter(([key]) => key !== uri.toString())))
 
-## The program
+## The books a workspace holds
 
-A `ManagedRuntime`, built once from the pipeline layers, warms the services the server runs. It builds them over the `Environment` layer of the chapter "Where a workspace is kept", which picks the file system or remote storage from the `LOOM_STORAGE_URL` variable. It also holds the `LanguagePackages` the compiler asks to write a reference's path. The editor projects a loom inside Volar's synchronous hook, where nothing can wait for a package to load, so the runtime takes the `held` layer, which loads nothing. `loomServicePlugins` hands it each workspace's packages as it loads them, before any loom of that workspace is projected. The runtime also provides `TropePackages`, which reads the kinds of the tropes a workspace installs the first time the compiler judges a loom of it. Reading them is a plain read of a few files, so it fits inside Volar's synchronous hook. A configuration that fails, such as a URL with no key, becomes a defect, so the runtime itself never fails and the server reports the defect as the editor connects. The language plugin runs the per-keystroke projection on it, and resolves each file's activated languages from `LoomConfig` on it too. A format request runs `LoomFormatter` on it.
+An application that shows a workspace's books, as an editor's sidebar may, needs more than the looms in storage. A loom's book is the one its `Book` field names, or the corpus's default book when it names none, as the chapter "Books" describes, and only Loom reads those rules. So the server answers a request of Loom's own, `loom/contents`, with a workspace's table of contents: each book, with its parts and their chapters, as the compiler's `contents` verb lays them out. The constant `contentsRequest` names the request.
 
-The `onInitialize` handler runs one Effect on that runtime. The program reads the workspace folder the editor opened, falling back to the working directory when the editor names none. `homeOf` turns the folder's address into a location through the `WorkspaceSource` service, and asks the source for the workspace that location belongs to. Remote storage names its one workspace whatever folder the editor opened, or when it opened none. It takes `home` to be the workspace that folder belongs to. It opens `home` through `openWorkspace`, which asks the `WorkspaceSource` service for the workspace and hands every loom's text to the `DocumentSource` service to hold, as the chapter "Where a workspace is kept" describes. Only a folder with a manifest is opened, so a folder outside every workspace holds nothing, and its looms are read from the disk as they are asked for. A failure to read the manifest fails the `initialize` request, so the editor hears of a wrong storage key as it connects. A failure to open a workspace whose manifest arrived only logs, since every read falls back to the source. The program then builds the `TypescriptSdk` with `typescriptSdkFor`, from the options the editor sent, and loads no compiler while it does.
+The request may name its workspace by address, in the parameters `{ workspace }`, whose shape `AddressSchema` gives. The function `workspaceAsked` turns that address into a workspace as the server turns a folder into one: it takes the location the `WorkspaceSource` service gives the address, and the workspace the service names for that location. A request that names no workspace asks about `home`. So an application that keeps many workspaces behind one storage asks for the books of each by its URL. The requests of the next section name their workspace the same way.
 
-The program then makes two caches, each keyed by a workspace's root, the `reprojecting` semaphore, whose one permit a reprojection holds while it marks the open looms stale, and the `edited` set of looms the editor has changed since the last request. `services` holds the plugins `loomServicePlugins` collects for a workspace. `projects` holds the project `projectOver` builds over those plugins. A cache fills a workspace's entry the first time a request needs it, and fills it once, however many requests ask at the same moment. The program collects the plugins of `home` right away, because Volar announces the server's capabilities from them. The handler registers `workspaceProject`, built over both caches, the semaphore, and the set, and those plugins with Volar.
+The server keeps every workspace it opens in a cache of the type `Places`, as the section "The program" describes. The cache maps a workspace to its place, the first loom it opened with. It maps a workspace that opened with no loom to nothing, as it maps a folder that holds no workspace, until a loom is created there and becomes the place. The compiler lays out a corpus around an entry, one loom of it. The function `entryOf` asks the source for the corpus around a workspace's place and takes its first loom as the entry. The source's list follows looms that arrive and leave, so the entry is a loom the workspace still holds, even when the place itself has since been deleted.
 
-A chapter the editor opens can be answered only once the corpus around it is built, and building it is the first and longest wait after the server starts. So the server starts building it before the editor asks. Once the handler has its answer for `initialize`, it schedules `warmCorpus` for `home` a few milliseconds later, so the answer goes out first.
-
-The warm-up runs in one synchronous piece, with `runSync`, never as a background fiber. Volar's hooks run the compiler synchronously too, and a synchronous run cannot wait. A background fiber can pause in the middle of building a module while it holds the build cache's lock. A chapter the editor opened in that moment would find the lock held, and its synchronous build would fail instead of waiting. Run in one piece, the warm-up finishes before the server reads the editor's next message, so a chapter opened meanwhile waits in line and then finds its corpus built. `warmCorpus` takes the first loom of the workspace `openWorkspace` opened and asks the compiler for that loom's reach, which builds the whole corpus into the build cache. When the person opens a chapter a moment later, its corpus is already built, or partly built, and the editor waits only for the rest. A folder that opened no workspace, or a workspace with no loom in its corpus, warms nothing, and a failure only logs, since the editor builds the corpus on demand anyway.
+The function `contentsOf` asks the compiler for the table of contents around the entry. A request that comes after the warm-up reads the corpus already built. A workspace with no place holds no books, and neither does a workspace whose corpus breaks while it is built, once the failure is logged. The function `contentsFor` answers a request. It finds the workspace asked about among the places, which opens the workspace first when the server has not opened it, and lays out its books.
 
 =>
 
-const runtime = ManagedRuntime.make(
-  Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).pipe(
-    Layer.provideMerge(LanguagePackages.held),
-    Layer.provideMerge(TropePackages.layer),
-    Layer.provideMerge(DocumentSource.layer),
-    Layer.provideMerge(Layer.orDie(Environment)),
-    Layer.provideMerge(LoomConfig.layer),
-  ),
-)
+export const contentsRequest = 'loom/contents'
 
-const openWorkspace = (
+const AddressSchema = Schema.Struct({ workspace: Schema.optional(Schema.String) })
+
+type Places = Cache.Cache<string, Option.Option<string>, ReadError>
+
+const noBooks: TableOfContents = { books: [] }
+
+const workspaceAsked = (
+  source: WorkspaceSource['Service'],
   home: string,
-): Effect.Effect<
-  Option.Option<Workspace>,
-  ReadError,
-  WorkspaceSettings | WorkspaceSource | DocumentSource
-> =>
-  WorkspaceSettings.pipe(
-    Effect.flatMap((settings) => settings.manifest(home)),
+  params: unknown,
+): string =>
+  Option.match(
+    Option.flatMap(Schema.decodeUnknownOption(AddressSchema)(params), ({ workspace }) =>
+      Option.fromNullishOr(workspace),
+    ),
+    {
+      onNone: () => home,
+      onSome: (workspace) => source.workspaceOf(source.locationOf(URI.parse(workspace))),
+    },
+  )
+
+const entryOf = (
+  place: Option.Option<string>,
+): Effect.Effect<Option.Option<string>, never, WorkspaceSource> =>
+  Option.match(place, {
+    onNone: () => Effect.succeed(Option.none<string>()),
+    onSome: (loom) =>
+      WorkspaceSource.pipe(
+        Effect.flatMap((source) => source.corpusOf(loom)),
+        Effect.map(Array.head),
+      ),
+  })
+
+const contentsOf = (
+  place: Option.Option<string>,
+): Effect.Effect<TableOfContents, never, LoomCompiler | WorkspaceSource> =>
+  entryOf(place).pipe(
     Effect.flatMap(
       Option.match({
-        onNone: () => Effect.succeed(Option.none<Workspace>()),
-        onSome: () =>
-          Effect.gen(function* () {
-            const source = yield* WorkspaceSource
-            const documents = yield* DocumentSource
-            const workspace = yield* source.open(home)
-            yield* documents.hold(workspace.looms)
-            return Option.some(workspace)
-          }).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning('loom: could not open the workspace', cause).pipe(
-                Effect.as(Option.none<Workspace>()),
-              ),
-            ),
+        onNone: () => Effect.succeed(noBooks),
+        onSome: (entry) =>
+          LoomCompiler.pipe(
+            Effect.flatMap((compiler) => compiler.contents(entry)),
+            Effect.catchCause((cause) => told('listing', entry)(cause).pipe(Effect.as(noBooks))),
           ),
       }),
     ),
   )
 
-const warmCorpus = (workspace: Option.Option<Workspace>): Effect.Effect<void, never, LoomCompiler> =>
-  pipe(
-    Option.flatMap(workspace, (opened) => Array.head(Array.fromIterable(opened.looms.keys()))),
-    Option.match({
-      onNone: () => Effect.void,
-      onSome: (entry) =>
-        LoomCompiler.pipe(Effect.flatMap((compiler) => Effect.asVoid(compiler.reach(entry)))),
-    }),
-    Effect.catchCause((cause) => Effect.logWarning('loom: could not warm the corpus', cause)),
+const contentsFor = (
+  places: Places,
+  home: string,
+  params: unknown,
+): Effect.Effect<TableOfContents, ReadError, LoomCompiler | WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.flatMap((source) => Cache.get(places, workspaceAsked(source, home, params))),
+    Effect.flatMap(contentsOf),
   )
 
-const homeOf = (folder: string | undefined): Effect.Effect<string, never, WorkspaceSource> =>
+## What an application asks of Loom
+
+An application can show its writers a workspace's looms in words of its own, as the chapters "The outline of a loom" and "Edits an application asks for" describe. It asks the server four requests of Loom's own beside `loom/contents`. The constant `outlineRequest` names the request `loom/outline`, which gives the outline of one loom. The constant `conceptsRequest` names `loom/concepts`, which gives every concept of a workspace. The constant `typesRequest` names `loom/types`, which gives the kinds of loom, of section, and of box a workspace knows. The constant `editRequest` names `loom/edit`, which gives the edit of looms an intent asks for.
+
+The server reads each request's parameters through a schema, once, as they arrive. The request `loom/outline` takes `{ uri }`, the loom's address, as `OutlineParamsSchema` gives it. The requests `loom/concepts` and `loom/types` take `{ workspace }`, as `loom/contents` does. The request `loom/edit` takes `{ workspace, edit }`, the workspace's address and one intent, as `EditParamsSchema` gives it. Parameters that do not read fail the request with the failure `RequestUnread`, which holds the request and the reason, as the function `paramsOf` raises it.
+
+=>
+
+export const outlineRequest = 'loom/outline'
+
+export const conceptsRequest = 'loom/concepts'
+
+export const typesRequest = 'loom/types'
+
+export const editRequest = 'loom/edit'
+
+const OutlineParamsSchema = Schema.Struct({ uri: Schema.String })
+
+const EditParamsSchema = Schema.Struct({
+  workspace: Schema.optional(Schema.String),
+  edit: LoomIntentSchema,
+})
+
+export class RequestUnread extends Data.TaggedError('RequestUnread')<{
+  readonly request: string
+  readonly cause: unknown
+}> {}
+
+const paramsOf =
+  <A>(request: string, decode: (asked: unknown) => Effect.Effect<A, Schema.SchemaError>) =>
+  (asked: unknown): Effect.Effect<A, RequestUnread> =>
+    decode(asked).pipe(Effect.mapError((cause) => new RequestUnread({ request, cause })))
+
+const outlineParams = paramsOf(outlineRequest, Schema.decodeUnknownEffect(OutlineParamsSchema))
+
+const editParams = paramsOf(editRequest, Schema.decodeUnknownEffect(EditParamsSchema))
+
+~
+
+A loom's address names its workspace, as `workspaceFor` reads it, so the function `outlineFor` opens that workspace among the places and asks the compiler's `outline` verb for the loom. The function `conceptsFor` finds the workspace asked about and asks the compiler's `concepts` verb around its entry, the way `contentsFor` lays out its books. A workspace with no place holds no concepts, as `noConcepts` holds. The function `typesFor` asks the compiler's `types` verb the same way, and a workspace with no place knows the core's types alone, `coreTypes`.
+
+The function `editFor` finds the workspace asked about and asks the compiler's `edit` verb, around the workspace's entry or around nothing when the workspace holds no loom yet. It hands the compiler the mapping from an address the intent names to the location storage keeps the loom under, through the `WorkspaceSource` service, since only the server knows how the two map.
+
+=>
+
+const noConcepts: Concepts = { concepts: [] }
+
+const outlineFor = (
+  places: Places,
+  home: string,
+  asked: unknown,
+): Effect.Effect<Outline, RequestUnread | NoSuchLoom | ReadError, LoomCompiler | WorkspaceSource> =>
+  Effect.all([outlineParams(asked), WorkspaceSource]).pipe(
+    Effect.flatMap(([{ uri }, source]) => {
+      const loom = URI.parse(uri)
+      return Cache.get(places, workspaceFor(source, home, loom)).pipe(
+        Effect.andThen(LoomCompiler),
+        Effect.flatMap((compiler) => compiler.outline(source.locationOf(loom))),
+      )
+    }),
+  )
+
+const conceptsFor = (
+  places: Places,
+  home: string,
+  asked: unknown,
+): Effect.Effect<Concepts, ReadError, LoomCompiler | WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.flatMap((source) => Cache.get(places, workspaceAsked(source, home, asked))),
+    Effect.flatMap(entryOf),
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed(noConcepts),
+        onSome: (entry) =>
+          LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.concepts(entry))),
+      }),
+    ),
+  )
+
+const typesFor = (
+  places: Places,
+  home: string,
+  asked: unknown,
+): Effect.Effect<Types, ReadError, LoomCompiler | WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.flatMap((source) => Cache.get(places, workspaceAsked(source, home, asked))),
+    Effect.flatMap(entryOf),
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed(coreTypes),
+        onSome: (entry) => LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.types(entry))),
+      }),
+    ),
+  )
+
+const editFor = (
+  places: Places,
+  home: string,
+  asked: unknown,
+): Effect.Effect<
+  LoomWorkspaceEdit,
+  RequestUnread | EditRefusal | EditBreaksLoom | ReadError,
+  LoomCompiler | WorkspaceSource
+> =>
+  Effect.all([editParams(asked), WorkspaceSource]).pipe(
+    Effect.flatMap(([{ edit }, source]) => {
+      const workspace = workspaceAsked(source, home, asked)
+      return Cache.get(places, workspace).pipe(
+        Effect.flatMap(entryOf),
+        Effect.flatMap((entry) =>
+          LoomCompiler.pipe(
+            Effect.flatMap((compiler) =>
+              compiler.edit(workspace, entry, edit, (uri) => source.locationOf(URI.parse(uri))),
+            ),
+          ),
+        ),
+        Effect.map((answer) => workspaceEditOf(source, answer)),
+      )
+    }),
+  )
+
+~
+
+The protocol has a shape for an edit across several documents, the `WorkspaceEdit`, which a rename answers with. The answer to `loom/edit` takes that shape, so an application applies it as it applies a rename. For each loom the edit makes, its `documentChanges` hold a `CreateFile` followed by a `TextDocumentEdit` that inserts the loom's whole text. For each loom the edit changes, they hold a `TextDocumentEdit` with a ranged edit for each change. Every document change names no version, since the application applies the edit to its own store, where an editor's version means nothing. The type `LoomWorkspaceEdit` adds two fields to the protocol's shape. Its `removed` lists the address of every loom the edit removes, empty for an intent that removes none. The application removes those looms itself, after an intent such as `RemoveLoom` or `RemovePart`, and no others, so a part's discussions go with its chapters. Its `configuration` holds the configuration's new text, for an intent that sets a variable. The function `workspaceEditOf` writes the compiler's answer in that shape, naming each loom by the address the `WorkspaceSource` service gives its location.
+
+=>
+
+type LoomWorkspaceEdit = WorkspaceEdit & {
+  readonly removed: ReadonlyArray<string>
+  readonly configuration?: string
+}
+
+const atStart = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }
+
+const workspaceEditOf = (
+  source: WorkspaceSource['Service'],
+  answer: EditAnswer,
+): LoomWorkspaceEdit => ({
+  documentChanges: [
+    ...answer.made.flatMap((made): ReadonlyArray<CreateFile | TextDocumentEdit> => {
+      const uri = source.uriOf(made.path).toString()
+      return [
+        { kind: 'create', uri },
+        { textDocument: { uri, version: null }, edits: [{ range: atStart, newText: made.text }] },
+      ]
+    }),
+    ...Object.entries(Array.groupBy(answer.edits, (edit) => edit.path)).map(
+      ([path, edits]): TextDocumentEdit => ({
+        textDocument: { uri: source.uriOf(path).toString(), version: null },
+        edits: edits.map((edit) => ({ range: edit.range, newText: edit.text })),
+      }),
+    ),
+  ],
+  removed: answer.removed.map((path) => source.uriOf(path).toString()),
+  ...Option.match(answer.configuration, {
+    onNone: () => ({}),
+    onSome: (configuration) => ({ configuration }),
+  }),
+})
+
+~
+
+A request that fails answers with an error of the protocol, which carries the failure in a form an application can read. The function `refusalOf` gives the `ResponseError` for a failure of the catalog. Its code is `RequestFailed`, the one the protocol keeps for a request the server understood and could not carry out. Its message is the failure's line, and its data is the failure itself, its tag under `_tag` beside its fields. A cause is an error of another program and may not survive the trip as data, so the data leaves it out, and the message carries its reason.
+
+=>
+
+const refusalOf = (failure: LoomFailure): ResponseError<Record<string, unknown>> =>
+  new ResponseError(
+    LSPErrorCodes.RequestFailed,
+    lineFor(failure),
+    Object.fromEntries(Object.entries(failure).filter(([key]) => key !== 'cause')),
+  )
+
+## The program
+
+A `ManagedRuntime`, built once from the pipeline layers, warms the services the server runs. It builds them over the platform layer of the server's edge, which gives the environment, the `LanguagePackages` the compiler asks to write a module anchor's path, and the `TropePackages` that read the kinds of the tropes a workspace installs, as the section "The server's edges" describes. The editor projects a loom inside Volar's synchronous hook, where nothing can wait for a package to load, so the edge gives the `LanguagePackages` service's own layer, which loads nothing. The function `loomServicePlugins` hands it each workspace's packages as it loads them, before any loom of that workspace is projected. The language plugin runs the per-keystroke projection on the runtime, and a format request runs `LoomFormatter` on it.
+
+=>
+
+const runtime = ManagedRuntime.make(
+  Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).pipe(
+    Layer.provideMerge(DocumentSource.layer),
+    Layer.provideMerge(edge.platform),
+    Layer.provideMerge(Logger.layer([serverLogger])),
+  ),
+)
+
+~
+
+The `onInitialize` handler runs on that runtime. The program first learns which folders the editor opened, and an editor may name them in three ways. An editor that holds several folders lists them as `workspaceFolders`. A client that opens one folder may name it as `rootUri` and list nothing, as the language-server client of the CodeMirror editor does. An older client names it as `rootPath`, a plain path where the other two are addresses. The function `openedFolders` reads every workspace folder, or else the root's address, or else the root's path. Volar reads the three in the same order, so the folders the server serves and the folders Volar works with agree.
+
+The function `workspacesAt` turns each folder's address into a location through the `WorkspaceSource` service, and asks the source for the workspace that location belongs to. Two folders of one workspace name it once. Over remote storage each folder is a workspace's URL, and names the workspace one path step beneath the storage. The function `servedWorkspaces` gives the workspaces of every folder the editor opened, and `home` is the first of them. Only when the editor names no folder at all does it fall back to the workspace of the edge's own folder: the server's working directory on a machine, and the storage in a page. So an application may start the server in any directory, and the server still serves the workspaces the application names.
+
+=>
+
+const openedFolders = (params: InitializeParams): ReadonlyArray<string> =>
+  Option.getOrElse(
+    Option.firstSomeOf([
+      Option.map(
+        Option.filter(Option.fromNullishOr(params.workspaceFolders), (folders) => folders.length > 0),
+        (folders) => folders.map((folder) => folder.uri),
+      ),
+      Option.map(Option.fromNullishOr(params.rootUri), (uri) => [uri]),
+      Option.map(Option.fromNullishOr(params.rootPath), (path) => [URI.file(path).toString()]),
+    ]),
+    (): ReadonlyArray<string> => [],
+  )
+
+const workspacesAt = (
+  source: WorkspaceSource['Service'],
+  folders: ReadonlyArray<string>,
+): ReadonlyArray<string> =>
+  Array.dedupe(folders.map((folder) => source.workspaceOf(source.locationOf(URI.parse(folder)))))
+
+const servedWorkspaces = (
+  params: InitializeParams,
+): Effect.Effect<Array.NonEmptyReadonlyArray<string>, never, WorkspaceSource> =>
   WorkspaceSource.pipe(
     Effect.map((source) =>
-      source.workspaceOf(
-        Option.match(Option.fromNullishOr(folder), {
-          onNone: () => process.cwd(),
-          onSome: (uri) => source.locationOf(URI.parse(uri)),
-        }),
+      Array.match(workspacesAt(source, openedFolders(params)), {
+        onEmpty: (): Array.NonEmptyReadonlyArray<string> => [
+          source.workspaceOf(edge.fallbackFolder()),
+        ],
+        onNonEmpty: (named) => named,
+      }),
+    ),
+  )
+
+~
+
+The program keeps every workspace it opens in a cache of the type `Places`, which maps each workspace to its place. The function `openedPlace` fills an entry. It opens the workspace through `openWorkspace`, and gives the first loom the workspace opened with as its place. The function `openWorkspace` asks the `WorkspaceSource` service for the workspace once, and hands every loom's text to the `DocumentSource` service to hold, as the chapter "Where a workspace is kept" describes. It holds the looms only of a workspace that arrives with a manifest. A folder outside every workspace arrives with none, so it holds nothing, and its looms are read from the disk as they are asked for.
+
+The program opens every served workspace before it answers `initialize`, and only `home` must open. A failure to read the manifest of `home` fails the `initialize` request, so the editor hears of a wrong storage key as it connects. Every other workspace opens through `placeOpened`, which logs a failure to open and goes on with no place. So a workspace storage cannot hand over, because it was removed a moment ago or its manifest does not read, leaves every other workspace served. An open on the file system never fails. The cache keeps an opened workspace until the workspace is closed, and keeps no failure, as `lifetimeOf` decides, so a workspace that failed to open is opened again the next time it is asked for.
+
+An open replaces the source's whole record of a workspace, its list of looms among the rest. The pass that rereads the looms the editor reports changes that list one loom at a time, while it holds the `reprojecting` semaphore. An open that overlapped the pass could put back a list from before the pass, and drop the loom the pass had just listed. So after `initialize`, every step that opens or closes a workspace holds the same semaphore: settling edits, finding a project for a request, answering a request for books, reconfiguring, and changing the editor's folders. During `initialize` no such pass can run yet, because the server watches no file until the editor has initialized.
+
+=>
+
+const openWorkspace = (
+  workspace: string,
+): Effect.Effect<Option.Option<Workspace>, ReadError, WorkspaceSource | DocumentSource> =>
+  WorkspaceSource.pipe(
+    Effect.flatMap((source) => source.open(workspace)),
+    Effect.flatMap((opened) =>
+      Option.match(opened.manifest, {
+        onNone: () => Effect.succeed(Option.none<Workspace>()),
+        onSome: () =>
+          DocumentSource.pipe(
+            Effect.flatMap((documents) => documents.hold(opened.looms)),
+            Effect.as(Option.some(opened)),
+          ),
+      }),
+    ),
+  )
+
+const openedPlace = (
+  workspace: string,
+): Effect.Effect<Option.Option<string>, ReadError, WorkspaceSource | DocumentSource> =>
+  openWorkspace(workspace).pipe(
+    Effect.map(Option.flatMap((opened) => Array.head(Array.fromIterable(opened.looms.keys())))),
+  )
+
+const lifetimeOf = (opened: Exit.Exit<Option.Option<string>, ReadError>): Duration.Duration =>
+  Exit.isSuccess(opened) ? Duration.infinity : Duration.zero
+
+const placeOpened = (places: Places, workspace: string): Effect.Effect<Option.Option<string>> =>
+  Cache.get(places, workspace).pipe(
+    Effect.catchCause((cause) =>
+      told('opening', workspace)(cause).pipe(Effect.as(Option.none<string>())),
+    ),
+  )
+
+~
+
+A chapter the editor opens can be answered only once the corpus around it is built, and building it is the first and longest wait after the server starts. So the server starts building it before the editor asks. Once the handler has its answer for `initialize`, the function `warmInTurn` schedules `warmCorpus` for each opened workspace in turn. The first warm-up starts a few milliseconds later, so the answer goes out first. Each later one starts a few milliseconds after the one before it ends.
+
+Each warm-up runs in one synchronous piece, with `runSync`, never as a background fiber. Volar's hooks run the compiler synchronously too, and a synchronous run cannot wait. A background fiber can pause in the middle of building a module while it holds the build cache's lock. A chapter the editor opened in that moment would find the lock held, and its synchronous build would fail instead of waiting. Run in one piece, a warm-up finishes before the server reads the editor's next message, so a chapter opened meanwhile waits in line and then finds its corpus built. The next warm-up waits on a timer of its own, so the editor's messages reach the server between two warm-ups.
+
+The function `warmCorpus` takes the entry of a workspace's place and asks the compiler for that loom's reach, which builds the whole corpus into the build cache. When the person opens a chapter a moment later, its corpus is already built, or partly built, and the editor waits only for the rest. A workspace with no place warms nothing, and a failure only logs, since the editor builds the corpus on demand anyway.
+
+=>
+
+const warmCorpus = (
+  place: Option.Option<string>,
+): Effect.Effect<void, never, LoomCompiler | WorkspaceSource> =>
+  entryOf(place).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (entry) =>
+          LoomCompiler.pipe(
+            Effect.flatMap((compiler) => Effect.asVoid(compiler.reach(entry))),
+            Effect.catchCause(told('warming', entry)),
+          ),
+      }),
+    ),
+  )
+
+const warmInTurn = (places: ReadonlyArray<Option.Option<string>>): void =>
+  Array.match(places, {
+    onEmpty: () => undefined,
+    onNonEmpty: ([place, ...rest]) =>
+      void setTimeout(() => {
+        runtime.runSync(warmCorpus(place))
+        warmInTurn(rest)
+      }, 10),
+  })
+
+~
+
+An editor may add folders while the server runs, as an application that keeps many workspaces does for each workspace it creates, and remove them again. The editor announces both through the protocol's `workspace/didChangeWorkspaceFolders` notification, and Volar hears it from an editor that declares it keeps workspace folders. The function `watchFolders` first runs `closeRemoved`, which closes the workspace of each removed folder through `closeWorkspace`, unless a folder the editor still holds belongs to the same workspace. The source forgets what it kept of the workspace, and the server drops its place and its project, so a later request opens it afresh. Then `watchFolders` runs `openAdded`, which opens the workspace of each added folder and warms each in turn. Opening waits on the network over remote storage, so both run in one fiber forked on the warm runtime, while it holds the `reprojecting` semaphore. A forked fiber takes a free semaphore at once, so a request that follows the notification waits until the removed workspaces are closed and the added ones open.
+
+A workspace that opened with no loom has no place, so it lists no books and warms nothing. The function `watchPlaces` gives such a workspace its first loom. When the editor reports a loom created, `placeFirst` makes that loom the place of its workspace, when the workspace is open and has no place yet.
+
+=>
+
+const closeRemoved = (
+  server: LanguageServer,
+  services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
+  projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
+  removed: ReadonlyArray<string>,
+): Effect.Effect<void, never, WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.flatMap((source) => {
+      const held = workspacesAt(
+        source,
+        server.workspaceFolders.all.map((folder) => folder.toString()),
+      )
+      return Effect.forEach(
+        workspacesAt(source, removed).filter((workspace) => !Array.contains(held, workspace)),
+        (workspace) => closeWorkspace(services, projects, places, workspace),
+        { discard: true },
+      )
+    }),
+  )
+
+const openAdded = (
+  places: Places,
+  added: ReadonlyArray<string>,
+): Effect.Effect<void, never, WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.flatMap((source) =>
+      Effect.forEach(workspacesAt(source, added), (workspace) => placeOpened(places, workspace)),
+    ),
+    Effect.flatMap((opened) => Effect.sync(() => warmInTurn(opened))),
+  )
+
+const urisOf = (folders: ReadonlyArray<{ readonly uri: string }>): ReadonlyArray<string> =>
+  folders.map((folder) => folder.uri)
+
+const watchFolders = (
+  server: LanguageServer,
+  services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
+  projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
+  reprojecting: Semaphore.Semaphore,
+): void =>
+  void server.workspaceFolders.onDidChange(
+    ({ added, removed }) =>
+      void runtime.runFork(
+        reprojecting.withPermits(1)(
+          closeRemoved(server, services, projects, places, urisOf(removed)).pipe(
+            Effect.andThen(openAdded(places, urisOf(added))),
+          ),
+        ),
+      ),
+  )
+
+const placeFirst = (places: Places, workspace: string, loom: string): Effect.Effect<void> =>
+  Cache.getSuccess(places, workspace).pipe(
+    Effect.flatMap((kept) =>
+      Option.exists(kept, Option.isNone)
+        ? Cache.set(places, workspace, Option.some(loom))
+        : Effect.void,
+    ),
+  )
+
+const watchPlaces = (server: LanguageServer, home: string, places: Places): void =>
+  void server.fileWatcher.onDidChangeWatchedFiles(({ changes }) =>
+    runtime.runSync(
+      WorkspaceSource.pipe(
+        Effect.flatMap((source) =>
+          Effect.forEach(
+            changes
+              .filter((change) => change.type === FileChangeType.Created)
+              .map((change) => URI.parse(change.uri))
+              .filter(isLoom),
+            (uri) => placeFirst(places, workspaceFor(source, home, uri), source.locationOf(uri)),
+            { discard: true },
+          ),
+        ),
       ),
     ),
   )
 
+~
+
+The program then asks its edge for the `TypescriptSdk`, from the options the editor sent and a function that runs an effect on the server's runtime, and loads no compiler while it does. It makes two more caches, each keyed by a workspace's root, the `reprojecting` semaphore, whose one permit a reprojection holds while it marks the open looms stale, and the `edited` set of looms the editor has changed since the last request. The cache `services` holds the plugins `loomServicePlugins` collects for a workspace, over the services its edge gives. The cache `projects` holds the project `projectOver` builds over those plugins. A cache fills a workspace's entry the first time a request needs it, and fills it once, however many requests ask at the same moment.
+
+A request may name a loom of a workspace that no folder named. So the `projects` cache opens a project's workspace through `placeOpened` before it builds the project. The workspace's looms are then held in memory before any of them is projected, and its manifest is kept before its plugins are collected.
+
+The program collects the plugins of `home` right away, because Volar announces the server's capabilities from them. The handler registers `workspaceProject`, built over both caches, the semaphore, and the set, and those plugins with Volar. It starts the warm-ups and both watchers. From then on it answers the `loom/contents` request through `contentsFor`, while it holds the `reprojecting` semaphore, so a change the editor reported reaches the books before they are laid out. It answers the requests `loom/outline`, `loom/concepts`, `loom/types`, and `loom/edit` the same way, through `answered`, which first settles the edits the editor has made since the last request, as `getLanguageService` does. So an outline reads the text the editor holds, and an edit's ranges fit that text. A request that fails answers with the failure as `refusalOf` writes it.
+
+=>
+
 export const startLanguageServer = (): void => {
-  const connection = createConnection()
-  const server = createServer(connection)
+  const connection = edge.connection()
+  const server = edge.serverOver(connection)
 
   connection.onInitialize(async (params) => {
-    const home = await runtime.runPromise(homeOf(params.workspaceFolders?.[0]?.uri))
-    const { workspace, services, projects, plugins, reprojecting, edited } = await runtime.runPromise(
-      Effect.gen(function* () {
-        const workspace = yield* openWorkspace(home)
-        const sdk = yield* typescriptSdkFor(params.initializationOptions)
-        const services = yield* Cache.make({
-          capacity: Infinity,
-          lookup: (workspace: string) => loomServicePlugins(runtime, sdk, workspace),
-        })
-        const projects = yield* Cache.make({
-          capacity: Infinity,
-          lookup: (workspace: string) =>
-            Cache.get(services, workspace).pipe(
-              Effect.flatMap((plugins) => Effect.sync(() => projectOver(server, plugins))),
-            ),
-        })
-        const plugins = yield* Cache.get(services, home)
-        const reprojecting = yield* Semaphore.make(1)
-        const edited = yield* Ref.make<ReadonlySet<string>>(new Set())
-        return { workspace, services, projects, plugins, reprojecting, edited }
-      }),
+    const workspaces = await runtime.runPromise(servedWorkspaces(params))
+    const home = Array.headNonEmpty(workspaces)
+    const { places, opened, services, projects, plugins, reprojecting, edited } =
+      await runtime.runPromise(
+        Effect.gen(function* () {
+          const places = yield* Cache.makeWith(openedPlace, {
+            capacity: Infinity,
+            timeToLive: lifetimeOf,
+          })
+          const homePlace = yield* Cache.get(places, home)
+          const otherPlaces = yield* Effect.forEach(Array.tailNonEmpty(workspaces), (workspace) =>
+            placeOpened(places, workspace),
+          )
+          const opened = [homePlace, ...otherPlaces]
+          const sdk = yield* edge.typescriptFor(params.initializationOptions, (effect) =>
+            runtime.runPromise(effect),
+          )
+          const services = yield* Cache.make({
+            capacity: Infinity,
+            lookup: (workspace: string) =>
+              loomServicePlugins(runtime, sdk, edge.servicesOf, workspace),
+          })
+          const projects = yield* Cache.make({
+            capacity: Infinity,
+            lookup: (workspace: string) =>
+              placeOpened(places, workspace).pipe(
+                Effect.andThen(Cache.get(services, workspace)),
+                Effect.flatMap((plugins) => Effect.sync(() => projectOver(server, plugins))),
+              ),
+          })
+          const plugins = yield* Cache.get(services, home)
+          const reprojecting = yield* Semaphore.make(1)
+          const edited = yield* Ref.make<ReadonlySet<string>>(new Set())
+          return { places, opened, services, projects, plugins, reprojecting, edited }
+        }).pipe(Effect.mapError(inWords)),
+      )
+    warmInTurn(opened)
+    watchFolders(server, services, projects, places, reprojecting)
+    watchPlaces(server, home, places)
+    connection.onRequest(contentsRequest, (asked: unknown) =>
+      runtime.runPromise(
+        reprojecting.withPermits(1)(contentsFor(places, home, asked)).pipe(Effect.mapError(inWords)),
+      ),
     )
-    setTimeout(() => runtime.runSync(warmCorpus(workspace)), 10)
+    const answered = <A, E extends LoomFailure>(
+      asking: Effect.Effect<A, E, LoomCompiler | DocumentSource | WorkspaceSource>,
+    ): Promise<A> =>
+      runtime.runPromise(
+        reprojecting
+          .withPermits(1)(
+            settleEdits(server, home, projects, places, edited).pipe(Effect.andThen(asking)),
+          )
+          .pipe(Effect.mapError(refusalOf)),
+      )
+    connection.onRequest(outlineRequest, (asked: unknown) =>
+      answered(outlineFor(places, home, asked)),
+    )
+    connection.onRequest(conceptsRequest, (asked: unknown) =>
+      answered(conceptsFor(places, home, asked)),
+    )
+    connection.onRequest(typesRequest, (asked: unknown) => answered(typesFor(places, home, asked)))
+    connection.onRequest(editRequest, (asked: unknown) => answered(editFor(places, home, asked)))
     return server.initialize(
       params,
-      workspaceProject(server, home, services, projects, reprojecting, edited),
+      workspaceProject(server, home, services, projects, places, reprojecting, edited),
       [...plugins],
     )
   })
@@ -1143,23 +1768,170 @@ export const startLanguageServer = (): void => {
   connection.listen()
 }
 
+## The server's edges
+
+The server meets its platform at a handful of points, and an edge gathers them. A `ServerEdge` gives the server six things:
+
+- the `platform` layer: the environment that keeps the workspaces, the `LanguagePackages` the compiler asks to write a module anchor's path, and the `TropePackages` that read the tropes a workspace installs;
+- the `connection` it hears the editor on, and `serverOver`, which builds Volar's server over that connection;
+- `typescriptFor`, which builds the `TypescriptSdk` the TypeScript service checks code on, from the editor's options and a `RunPromise` that runs an effect on the server's runtime;
+- `servicesOf`, which gives the services that serve a workspace's languages;
+- `workspaceOfFile` and `modifiedAt`, the two rules about folders: the workspace a file on a disk belongs to, and when such a file was last saved;
+- `fallbackFolder`, the folder the server serves when the editor names none.
+
+Each platform writes its edge once, as the module `#platform/server`, which the chapter "Loom's language server in a page" describes. The server imports `edge` from it and never knows which platform it runs on.
+
+=>
+
+export type RunPromise = (effect: Effect.Effect<void, Error>) => Promise<void>
+
+export type Platform =
+  | LanguagePackages
+  | TropePackages
+  | WorkspaceSource
+  | WorkspaceSettings
+  | LoomDiskCache
+
+export interface ServerEdge {
+  readonly platform: Layer.Layer<Platform>
+  readonly connection: () => Connection
+  readonly serverOver: (connection: Connection) => LanguageServer
+  readonly typescriptFor: (options: unknown, run: RunPromise) => Effect.Effect<TypescriptSdkApi>
+  readonly servicesOf: ServicesOf
+  readonly workspaceOfFile: (uri: URI) => Option.Option<string>
+  readonly modifiedAt: (uri: URI) => Option.Option<number>
+  readonly fallbackFolder: () => string
+}
+
+## The machine's edge
+
+A program on a machine hears its editor on standard input and output, or over the channel Node opens to a parent process, through Volar's own `createConnection`, and Volar's `createServer` builds the server over it, with a file system read from the disk. Its platform reads the environment from the process's variables through the `Environment` layer of the chapter "Where a workspace is kept", and the `LoomConfig` service beneath it. It gives the `LanguagePackages` service's own layer, which loads nothing, and the `TropePackagesFromStore` layer, which reads a workspace's tropes from its store. A configuration that fails, such as a URL with no key, becomes a defect, so the runtime itself never fails and the server reports the defect as the editor connects.
+
+It checks code with the compilers of the next section, through `typescriptSdkFor`, and loads a workspace's services from its store through `servicesFromStore`. It finds a file's workspace through the store's `workspaceOf`, reads a file's saved time from the disk, and falls back to the folder the server runs in.
+
+=>
+
+export const edge: ServerEdge = {
+  platform: Layer.mergeAll(LanguagePackages.layer, TropePackagesFromStore).pipe(
+    Layer.provideMerge(Layer.orDie(Environment)),
+    Layer.provideMerge(LoomConfig.layer),
+  ),
+  connection: () => createConnection(),
+  serverOver: createServer,
+  typescriptFor: typescriptSdkFor,
+  servicesOf: servicesFromStore,
+  workspaceOfFile: (uri) => workspaceOf(dirname(uri.fsPath)),
+  modifiedAt: (uri) => Option.liftThrowable(() => statSync(uri.fsPath).mtimeMs)(),
+  fallbackFolder: () => process.cwd(),
+}
+
+## What the edges' shape draws on
+
+Effect gives the effect type, the layer, and `Option`. The toolkit gives the types of a connection and of Volar's server, and the service contract the `TypescriptSdkApi`. The plugin gives `ServicesOf`, `URI` names a document, and the platform layer provides the five services the server's runtime reads.
+
+=>
+
+import type { Effect, Layer, Option } from 'effect'
+import type { Connection, LanguageServer } from '@volar/language-server'
+import type { URI } from 'vscode-uri'
+import type { TypescriptSdkApi } from '@athrio/loom-lang-services/LanguageService'
+import type { ServicesOf } from './LoomLanguagePlugin'
+import type { LanguagePackages } from './LanguagePackages'
+import type { TropePackages } from './TropePackages'
+import type { WorkspaceSource } from './WorkspaceSource'
+import type { WorkspaceSettings } from './WorkspaceSettings'
+import type { LoomDiskCache } from './LoomDiskCache'
+
+## The edges' shape [src/ServerEdge.ts]
+
+=>
+
+::[What the edges' shape draws on]
+
+::[The server's edges]
+
+## What the machine's edge draws on
+
+Volar's toolkit for Node gives the connection and the server, Node's `fs` a file's saved time, and its `path` a file's folder. The store gives `workspaceOf`, and `@athrio/loom-config` the `LoomConfig` service. The modules of this package give the rest: the language packages, the store's tropes, the environment, the store's services, and the compilers.
+
+=>
+
+import { Layer, Option } from 'effect'
+import { createConnection, createServer } from '@volar/language-server/node'
+import { statSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { LoomConfig } from '@athrio/loom-config/LoomConfig'
+import { workspaceOf } from '@athrio/loom-lang-services/LoomStore'
+import { LanguagePackages } from '../../LanguagePackages'
+import { TropePackagesFromStore } from '../../TropePackagesFromStore'
+import { Environment } from '../../FileSystemSource'
+import { servicesFromStore } from '../../ServicesFromStore'
+import { typescriptSdkFor } from '../../TypeScriptCompilers'
+import type { ServerEdge } from '../../ServerEdge'
+
+## The machine's edge module [src/platform/node/server.ts]
+
+=>
+
+::[What the machine's edge draws on]
+
+::[The machine's edge]
+
+## What the compilers draw on
+
+Effect's `Schema` reads the editor's initialization options, `Option` carries a compiler that may not be there, `Result` carries a compiler or the reason there is none, and `Data` types the failure of a fetch. Node's `createRequire` finds an installed `typescript` package the way Node itself would, and loads it. The function `existsSync` checks that a folder holds a compiler. The function `join` builds the path a search starts from, and `dirname` trims a file's path to the directory that holds it. From the language store comes `standalone`, which says whether Loom runs as the standalone executable, and what the edge needs to fetch TypeScript 7: `fetchTypeScript`, which fetches it, `typeScriptVersion`, the version it fetches, and `fetchedTypeScriptDir` and `fetchedExecutable`, which say where it lands. The service contract names the `TypescriptSdkApi` the edge lends and the `FetchedTypeScript` within it. The failure catalog gives `inWords`, and the edges' shape the `RunPromise` the fetch runs through.
+
+=>
+
+import { Data, Effect, Option, pipe, Result, Schema } from 'effect'
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import {
+  fetchedExecutable,
+  fetchedTypeScriptDir,
+  fetchTypeScript,
+  standalone,
+  typeScriptVersion,
+} from '@athrio/loom-lang-services/LoomStore'
+import {
+  type FetchedTypeScript,
+  type TypescriptSdkApi,
+} from '@athrio/loom-lang-services/LanguageService'
+import { inWords } from '#ast/LoomFailure'
+import { type RunPromise } from './ServerEdge'
+
+## The compilers' module [src/TypeScriptCompilers.ts]
+
+=>
+
+::[What the compilers draw on]
+
+::[The compilers a project may ask for]
+
 ## The server module [src/LoomServer.ts]
 
-The server module assembles the imports, the compilers a project may ask for, the projects kept per workspace, the rereading of closed chapters, the boxes kept in step, and the program, and exports `startLanguageServer`. It also exports `classicTypeScript`, `projectOver`, `workspaceProject`, `refreshProject`, `rebuildUnder`, and `closeOf`, so the cases can drive each one directly. It runs nothing on import — a caller decides when to start the server, so the same module serves both an editor that spawns it and the `loom lsp` command that calls it in-process.
+The server module assembles the imports, the projects kept per workspace, the rereading of closed chapters, the watch on approvals, the boxes kept in step, the requests an application asks, and the program, and exports `startLanguageServer`. It also exports `projectOver`, `workspaceProject`, `refreshProject`, `refreshDecorations`, `rebuildUnder`, and `closeOf`, so the cases can drive each one directly. It runs nothing on import — a caller decides when to start the server, so the same module serves both an editor that spawns it and the `loom lsp` command that calls it in-process.
 
 =>
 
 ::[Imports]
 
-::[The compilers a project may ask for]
+::[Telling a failure]
 
 ::[Every loom answers to its own workspace]
 
 ::[A chapter changes behind the editor's back]
 
+::[An approval changes behind the editor's back]
+
 ::[An edit reaches the other open chapters]
 
 ::[A box kept in step as the author types]
+
+::[The books a workspace holds]
+
+::[What an application asks of Loom]
 
 ::[The program]
 
@@ -1239,9 +2011,11 @@ const workspaceAt = (root: string, service: string): string => {
 
 ~
 
-The cases start the server from source the way an editor does. The server runs as a process of its own and speaks the Language Server Protocol over its standard input and output. The client hands it the TypeScript this repository installs, as VS Code hands over its own. It leaves `LOOM_HOME` out of the server's environment, since that variable would point every workspace at one store.
+The cases start the server from source the way an editor does. `serverIn` starts it as a process of its own, in the working directory it is given. It gives back the process and a connection that speaks the Language Server Protocol over the process's standard input and output. It leaves `LOOM_HOME` out of the server's environment, since that variable would point every workspace at one store.
 
-The client declares that it watches files for the server, as an editor does. It does not watch any itself. A case reports a file created, changed, or deleted through `changed`, the way an editor's watcher would, and a change is the default. The client answers every request the server makes of it with nothing, whether the server asks for the editor's settings or asks it to watch a file. It keeps each workspace edit the server asks it to apply, and `applied` waits up to ten seconds for the first one, so a case can read the edits the server sent without applying them. `open` shows the server a loom, `edit` replaces the text the editor holds for it without saving, under a version that only grows, `shut` closes it without saving, `format` asks for the edits that format it, and `texts` reads the text out of those edits. `diagnostics` asks for the problems the server finds in a loom and returns their messages. `fixes` asks for the code actions the server offers on one line of a loom, `hints` asks for the inlay hints it shows across a whole loom, `folds` asks for the ranges it folds and the text each shows folded, and `completions` asks for what it offers at one place in a loom, keeping each offer's label and edit. `definition` asks where the name at one place in a loom is defined, and keeps the loom and the line of each answer, whether the server answers with a location or a link. `rename` asks for the edits that rename the name at one place, and keeps the loom, the line, and the new text of each, whether the edits arrive by document or as changes.
+`editorAt` is the client most cases use. It starts the server in the working directory the cases themselves run in, and connects as an editor that has opened one folder. It names that folder twice, as its first workspace folder and as `rootUri`, the way VS Code does. It hands the server the TypeScript this repository installs, as VS Code hands over its own.
+
+The client declares that it watches files for the server, as an editor does. It does not watch any itself. A case may hand it the `experimental` capabilities an editor states as well, such as the commands the editor runs itself. A case reports a file created, changed, or deleted through `changed`, the way an editor's watcher would, and a change is the default. The client answers every request the server makes of it with nothing, whether the server asks for the editor's settings or asks it to watch a file. It keeps each workspace edit the server asks it to apply, and `applied` waits up to ten seconds for the first one, so a case can read the edits the server sent without applying them. `open` shows the server a loom, `edit` replaces the text the editor holds for it without saving, under a version that only grows, `shut` closes it without saving, `format` asks for the edits that format it, and `texts` reads the text out of those edits. `diagnostics` asks for the problems the server finds in a loom and returns their messages. `fixes` asks for the code actions the server offers on one line of a loom, `hints` asks for the inlay hints it shows across a whole loom, `folds` asks for the ranges it folds and the text each shows folded, and `completions` asks for what it offers at one place in a loom, keeping each offer's label and edit. `definition` asks where the name at one place in a loom is defined, and keeps the loom and the line of each answer, whether the server answers with a location or a link. `rename` asks for the edits that rename the name at one place, and keeps the loom, the line, and the new text of each, whether the edits arrive by document or as changes. The helper `contents` asks for the table of contents of the workspace the editor opened, and `ask` sends any other request of Loom's own and gives its answer.
 
 =>
 
@@ -1249,9 +2023,10 @@ const serverEntry = fileURLToPath(new URL('../src/index.ts', import.meta.url))
 
 const tsdk = dirname(createRequire(import.meta.url).resolve('typescript/lib/typescript.js'))
 
-const editorAt = async (folder: string) => {
+const serverIn = (cwd: string) => {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'LOOM_HOME'))
   const child = spawn(process.execPath, [serverEntry, '--stdio'], {
+    cwd,
     env,
     stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -1259,6 +2034,11 @@ const editorAt = async (folder: string) => {
     new StreamMessageReader(child.stdout),
     new StreamMessageWriter(child.stdin),
   )
+  return { child, connection }
+}
+
+const editorAt = async (folder: string, experimental?: unknown) => {
+  const { child, connection } = serverIn(process.cwd())
   const asked: Array<ApplyWorkspaceEditParams> = []
   connection.onRequest((method, params) => {
     if (method === 'workspace/applyEdit') asked.push(params as ApplyWorkspaceEditParams)
@@ -1273,7 +2053,10 @@ const editorAt = async (folder: string) => {
     processId: process.pid,
     rootUri: pathToFileURL(folder).href,
     workspaceFolders: [{ uri: pathToFileURL(folder).href, name: 'outer' }],
-    capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
+    capabilities: {
+      workspace: { didChangeWatchedFiles: { dynamicRegistration: true } },
+      ...(experimental === undefined ? {} : { experimental }),
+    },
     initializationOptions: { typescript: { tsdk } },
   })
   await connection.sendNotification('initialized', {})
@@ -1297,15 +2080,12 @@ const editorAt = async (folder: string) => {
       options: { tabSize: 2, insertSpaces: true },
     })) ?? []
   const diagnostics = async (path: string): Promise<ReadonlyArray<string>> =>
-    Array.map(
-      (
-        await connection.sendRequest<{ readonly items: ReadonlyArray<Diagnostic> }>(
-          'textDocument/diagnostic',
-          { textDocument: { uri: pathToFileURL(path).href } },
-        )
-      ).items,
-      (diagnostic) => diagnostic.message,
-    )
+    (
+      await connection.sendRequest<{ readonly items: ReadonlyArray<Diagnostic> }>(
+        'textDocument/diagnostic',
+        { textDocument: { uri: pathToFileURL(path).href } },
+      )
+    ).items.map((diagnostic) => diagnostic.message)
   const fixes = async (path: string, line: number): Promise<ReadonlyArray<CodeAction>> =>
     (await connection.sendRequest<CodeAction[] | null>('textDocument/codeAction', {
       textDocument: { uri: pathToFileURL(path).href },
@@ -1315,13 +2095,12 @@ const editorAt = async (folder: string) => {
   const hints = async (
     path: string,
   ): Promise<ReadonlyArray<{ readonly position: unknown; readonly label: unknown }>> =>
-    Array.map(
+    (
       (await connection.sendRequest<InlayHint[] | null>('textDocument/inlayHint', {
         textDocument: { uri: pathToFileURL(path).href },
         range: { start: { line: 0, character: 0 }, end: { line: 10_000, character: 0 } },
-      })) ?? [],
-      (hint) => ({ position: hint.position, label: hint.label }),
-    )
+      })) ?? []
+    ).map((hint) => ({ position: hint.position, label: hint.label }))
   const folds = async (path: string): Promise<ReadonlyArray<FoldingRange>> =>
     (await connection.sendRequest<FoldingRange[] | null>('textDocument/foldingRange', {
       textDocument: { uri: pathToFileURL(path).href },
@@ -1331,15 +2110,12 @@ const editorAt = async (folder: string) => {
     line: number,
     character: number,
   ): Promise<ReadonlyArray<{ readonly label: unknown; readonly textEdit: unknown }>> =>
-    Array.map(
-      (
-        (await connection.sendRequest<CompletionList | null>('textDocument/completion', {
-          textDocument: { uri: pathToFileURL(path).href },
-          position: { line, character },
-        })) ?? { items: [] }
-      ).items,
-      (item) => ({ label: item.label, textEdit: item.textEdit }),
-    )
+    (
+      (await connection.sendRequest<CompletionList | null>('textDocument/completion', {
+        textDocument: { uri: pathToFileURL(path).href },
+        position: { line, character },
+      })) ?? { items: [] }
+    ).items.map((item) => ({ label: item.label, textEdit: item.textEdit }))
   const definition = async (
     path: string,
     line: number,
@@ -1349,15 +2125,13 @@ const editorAt = async (folder: string) => {
       'textDocument/definition',
       { textDocument: { uri: pathToFileURL(path).href }, position: { line, character } },
     )
-    return Array.map(
-      Option.match(Option.fromNullishOr(found), {
-        onNone: (): ReadonlyArray<Location | LocationLink> => [],
-        onSome: (one) => (globalThis.Array.isArray(one) ? one : [one]),
-      }),
-      (one) =>
-        'targetUri' in one
-          ? { uri: one.targetUri, line: one.targetSelectionRange.start.line }
-          : { uri: one.uri, line: one.range.start.line },
+    return Option.match(Option.fromNullishOr(found), {
+      onNone: (): ReadonlyArray<Location | LocationLink> => [],
+      onSome: (one) => (globalThis.Array.isArray(one) ? one : [one]),
+    }).map((one) =>
+      'targetUri' in one
+        ? { uri: one.targetUri, line: one.targetSelectionRange.start.line }
+        : { uri: one.uri, line: one.range.start.line },
     )
   }
   const rename = async (
@@ -1373,15 +2147,13 @@ const editorAt = async (folder: string) => {
       position: { line, character },
       newName,
     })
-    const byDocument = Array.flatMap(edit?.documentChanges ?? [], (change) =>
-      'edits' in change
-        ? Array.map(change.edits, (one) => [change.textDocument.uri, one] as const)
-        : [],
+    const byDocument = (edit?.documentChanges ?? []).flatMap((change) =>
+      'edits' in change ? change.edits.map((one) => [change.textDocument.uri, one] as const) : [],
     )
-    const byChange = Array.flatMap(Object.entries(edit?.changes ?? {}), ([uri, edits]) =>
-      Array.map(edits, (one) => [uri, one] as const),
+    const byChange = Object.entries(edit?.changes ?? {}).flatMap(([uri, edits]) =>
+      edits.map((one) => [uri, one] as const),
     )
-    return Array.map([...byDocument, ...byChange], ([uri, one]) => ({
+    return [...byDocument, ...byChange].map(([uri, one]) => ({
       uri,
       line: one.range.start.line,
       newText: one.newText,
@@ -1391,6 +2163,10 @@ const editorAt = async (folder: string) => {
     connection.sendNotification('textDocument/didClose', {
       textDocument: { uri: pathToFileURL(path).href },
     })
+  const contents = (): Promise<TableOfContents> =>
+    connection.sendRequest<TableOfContents>(contentsRequest)
+  const ask = <A>(method: string, params: unknown): Promise<A> =>
+    connection.sendRequest<A>(method, params)
   const changed = (path: string, type: FileChangeType = FileChangeType.Changed): Promise<void> =>
     connection.sendNotification('workspace/didChangeWatchedFiles', {
       changes: [{ uri: pathToFileURL(path).href, type }],
@@ -1411,6 +2187,8 @@ const editorAt = async (folder: string) => {
     completions,
     definition,
     rename,
+    contents,
+    ask,
     changed,
     applied,
     close,
@@ -1418,7 +2196,7 @@ const editorAt = async (folder: string) => {
 }
 
 const texts = (edits: ReadonlyArray<TextEdit>): ReadonlyArray<string> =>
-  Array.map(edits, (edit) => edit.newText)
+  edits.map((edit) => edit.newText)
 
 ~
 
@@ -1464,9 +2242,81 @@ describe('LoomServer — a loom in a nested workspace', () => {
   }, 30_000)
 })
 
+## Testing how an editor names its folder
+
+An application that embeds an editor may start the server in a folder of its own choosing, and its client may name the folder it opened in any of the three ways. The server must take the workspace at that folder as `home` each time. The answer to `initialize` shows which folder it took, because the capabilities in that answer are the ones the plugins of `home` claim.
+
+`hierarchyStandIn` is a stand-in service whose one plugin claims the call hierarchy, the list of a function's callers and callees. No plugin of Loom's own claims it, so only a server that loaded this service can announce it. `hierarchyWorkspace` makes a workspace whose store holds that service.
+
+`announced` starts the server in an empty folder outside every workspace. It sends an `initialize` request that names a folder the way a case says, and gives back the capabilities the server announces. A server that took its working directory as `home` would load no service there, and would announce no call hierarchy.
+
+The first case names the workspace by `rootUri` alone, and the second by `rootPath` alone. The third lists the workspace as its first folder and names an empty folder as the root, so its answer shows that the list comes before the root. Every answer must claim the call hierarchy.
+
+=>
+
+const hierarchyStandIn = lines(
+  `const { Effect } = globalThis.${runtimeKey}.modules.effect`,
+  'export default {',
+  "  id: 'typescript',",
+  "  displayName: 'TypeScript',",
+  "  extensions: ['.ts'],",
+  '  plugins: () =>',
+  '    Effect.succeed([',
+  "      { name: 'calls', capabilities: { callHierarchyProvider: true }, create: () => ({}) },",
+  '    ]),',
+  '}',
+)
+
+const hierarchyWorkspace = (): string => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+  workspaceAt(root, hierarchyStandIn)
+  return root
+}
+
+const announced = async (
+  naming: Readonly<Record<string, unknown>>,
+): Promise<InitializeResult['capabilities']> => {
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+  const { child, connection } = serverIn(elsewhere)
+  connection.listen()
+  try {
+    const answer = await connection.sendRequest<InitializeResult>('initialize', {
+      processId: process.pid,
+      capabilities: {},
+      initializationOptions: { typescript: { tsdk } },
+      ...naming,
+    })
+    return answer.capabilities
+  } finally {
+    connection.dispose()
+    child.kill()
+  }
+}
+
+describe('LoomServer — how an editor names its folder', () => {
+  it('takes the workspace a root address names', async () => {
+    const claimed = await announced({ rootUri: pathToFileURL(hierarchyWorkspace()).href })
+    expect(claimed.callHierarchyProvider).toBe(true)
+  }, 30_000)
+
+  it('takes the workspace a root path names', async () => {
+    const claimed = await announced({ rootPath: hierarchyWorkspace() })
+    expect(claimed.callHierarchyProvider).toBe(true)
+  }, 30_000)
+
+  it('takes the first workspace folder before the root', async () => {
+    const empty = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const claimed = await announced({
+      workspaceFolders: [{ uri: pathToFileURL(hierarchyWorkspace()).href, name: 'first' }],
+      rootUri: pathToFileURL(empty).href,
+    })
+    expect(claimed.callHierarchyProvider).toBe(true)
+  }, 30_000)
+})
+
 ## Testing a chapter that changes on disk
 
-A chapter can change while the editor has it closed, and a chapter the editor has open can depend on it. Each case writes its chapters into one workspace. `chapterAt` writes a chapter into the workspace's corpus, and `chapter` is the text of a chapter with one section, under a given title, holding a given line of code. An anchor in this loom's own code would be read as an anchor of this loom, so `anchor` spells one in two pieces.
+A chapter can change while the editor has it closed, and a chapter the editor has open can depend on it. Each case writes its chapters into one workspace. `chapterAt` writes a chapter into the workspace's corpus, and `chapter` is the text of a TypeScript chapter with one section, under a given title, holding a given line of code. `plain` is the same chapter with no language named. A case whose workspace turns no language on writes its chapters with `plain`, since a chapter that named TypeScript there would carry the warning that nothing serves it. An anchor in this loom's own code would be read as an anchor of this loom, so `anchor` spells one in two pieces.
 
 =>
 
@@ -1479,6 +2329,8 @@ const chapterAt = (root: string, name: string, text: string): string => {
 
 const chapter = (title: string, code: string): string =>
   lines('---', 'Language: TypeScript', '---', '', `# ${title}`, '', '=>', '', code)
+
+const plain = (title: string, code: string): string => lines(`# ${title}`, '', '=>', '', code)
 
 const anchor = (name: string): string => `::${'['}${name}]`
 
@@ -1527,13 +2379,13 @@ describe('LoomServer — a chapter that changes on disk', () => {
   it('answers an open chapter from the text a closed one holds now', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
-    const closed = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
+    const closed = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
       expect(await editor.diagnostics(opened)).toEqual([])
-      chapterAt(root, 'answer.loom', chapter('Question', 'const answer = 42'))
+      chapterAt(root, 'answer.loom', plain('Question', 'const answer = 42'))
       await editor.changed(closed)
       expect(await editor.diagnostics(opened)).toEqual([
         `No section or chapter is called \`Answer\`. Write one, or label this anchor \`{To be settled}\`.`,
@@ -1546,14 +2398,14 @@ describe('LoomServer — a chapter that changes on disk', () => {
   it('resolves an anchor into a chapter created on disk', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
       expect(await editor.diagnostics(opened)).toEqual([
         `No section or chapter is called \`Answer\`. Write one, or label this anchor \`{To be settled}\`.`,
       ])
-      const created = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+      const created = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
       await editor.changed(created, FileChangeType.Created)
       expect(await editor.diagnostics(opened)).toEqual([])
     } finally {
@@ -1564,8 +2416,8 @@ describe('LoomServer — a chapter that changes on disk', () => {
   it('fails an anchor into a chapter deleted from disk', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
-    const deleted = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
+    const deleted = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
@@ -1678,21 +2530,23 @@ The second case gives `note.loom` an unsaved edit to its code and asks only abou
 
 The third case checks that an edit only to prose costs the other chapters nothing. Its stand-in counts the diagnostics it reports and appends the count to each message. An edit to the prose of `note.loom` changes nothing `Main` can see, so `Main` keeps the diagnostics Volar cached for it, and the count stays where it was. An edit to the code of `note.loom` then changes what `Main` reads, and `Main` is checked again.
 
+The fourth case edits what a trope declares. The loom `Tasks` is the root of a trope, and its manifest declares one kind of section. The chapter `Plans` gives a heading the `Task` kind. While the manifest declares `Chore`, the server faults the heading, since no heading takes a `Task` kind. The case then edits the manifest to declare `Task`, and saves nothing. Every loom is read with the kinds the tropes of its workspace declare, so the edit reaches `Plans`, and the fault goes.
+
 =>
 
 describe('LoomServer — an edit that reaches other open chapters', () => {
   it('resolves an anchor renamed across two open chapters before either is saved', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
-    const answer = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
+    const answer = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
       await editor.open(answer)
       expect(await editor.diagnostics(opened)).toEqual([])
-      await editor.edit(answer, chapter('Question', 'const answer = 42'))
-      await editor.edit(opened, chapter('Main', anchor('Question')))
+      await editor.edit(answer, plain('Question', 'const answer = 42'))
+      await editor.edit(opened, plain('Main', anchor('Question')))
       expect(await editor.diagnostics(opened)).toEqual([])
     } finally {
       editor.close()
@@ -1740,6 +2594,43 @@ describe('LoomServer — an edit that reaches other open chapters', () => {
       expect(await editor.diagnostics(main)).toEqual(["const main = 1 | const note = 'saved' #1"])
       await editor.edit(note, chapter('Note [note.ts]', "const note = 'edited'"))
       expect(await editor.diagnostics(main)).toEqual(["const main = 1 | const note = 'edited' #2"])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+
+  it('reads an open chapter with the kinds an unsaved manifest declares', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    const declaring = (kind: string) =>
+      lines(
+        '---',
+        'Trope Chapter: Tasks',
+        '---',
+        '',
+        '# Tasks',
+        '',
+        '## What it declares {Manifest}',
+        '',
+        '=>',
+        '',
+        JSON.stringify({ contract: '1', contributes: { kinds: { section: [{ kind }] } } }),
+      )
+    const tasks = chapterAt(root, 'tasks.loom', declaring('Chore'))
+    const plans = chapterAt(
+      root,
+      'plans.loom',
+      lines('# Plans', '', '## Publish {kind=Task}', '', 'Push.'),
+    )
+    const editor = await editorAt(root)
+    try {
+      await editor.open(plans)
+      await editor.open(tasks)
+      expect(await editor.diagnostics(plans)).toEqual([
+        'A heading takes no `Task` kind. It takes `Tangle`, `Concept`, `Manifest`, and `Chore`.',
+      ])
+      await editor.edit(tasks, declaring('Task'))
+      expect(await editor.diagnostics(plans)).toEqual([])
     } finally {
       editor.close()
     }
@@ -1847,7 +2738,7 @@ describe('LoomServer — a compiler setting that changes', () => {
 
 ## Testing where a TypeScript 6 comes from
 
-`classicTypeScript` looks for a TypeScript 6 in the project first, then in the editor's own copy. The cases stand two fake copies in a scratch folder. Each is a `typescript.js` that exports only the place it stands for. `editorCopy` writes one where an editor would point the server, and `projectAt` writes a project whose `node_modules` holds the other.
+The function `classicTypeScript` looks for a TypeScript 6 in the project first, then in the editor's own copy. The cases stand two fake copies in a scratch folder. Each is a `typescript.js` that exports only the place it stands for. The function `editorCopy` writes one where an editor would point the server, and `projectAt` writes a project whose `node_modules` holds the other.
 
 The project's copy wins although the editor names its own. A folder with no TypeScript of its own gets the editor's copy. A second request for the same project hands back the very module the first loaded, since the server loads each compiler once.
 
@@ -1944,6 +2835,123 @@ describe('LoomServer — a fix for an ambiguous anchor', () => {
   }, 30_000)
 })
 
+## Testing an approval in the editor
+
+A reference into another loom offers an approval among the editor's quick fixes. `Main` links to the section `Fees` of another chapter on line 6, and nobody has approved the link, so the server offers to track it. The action writes the workspace's relations file whole, and the text it writes holds the link. Once that file is on disk, the same line offers nothing. The case then changes `Fees` on disk. The link has drifted, so the server reports it and offers to approve the section as it stands now.
+
+=>
+
+describe('LoomServer — an approval in the editor', () => {
+  it('offers to track a reference, and writes the file that keeps relations', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    chapterAt(root, 'fees.loom', lines('# Fees', '', 'A fee is charged once a month.'))
+    const main = chapterAt(
+      root,
+      'main.loom',
+      lines('---', 'Language: TypeScript', '---', '', '# Main', '', `Main charges ${anchor('Fees')}.`),
+    )
+    const editor = await editorAt(root)
+    try {
+      await editor.open(main)
+      const offered = (await editor.fixes(main, 6)).filter((action) =>
+        action.title.startsWith('Track'),
+      )
+      expect(offered.map((action) => [action.title, action.kind])).toEqual([
+        ['Track changes to `Fees`', 'quickfix'],
+      ])
+      const [created, written] = offered[0]?.edit?.documentChanges ?? []
+      expect(created).toEqual({
+        kind: 'create',
+        uri: pathToFileURL(join(root, '.loom', 'relations.lock')).href,
+        options: { overwrite: true, ignoreIfExists: false },
+      })
+      const text = written !== undefined && 'edits' in written ? written.edits[0]?.newText ?? '' : ''
+      expect(text).toContain('"loom":"corpus/main.loom"')
+      expect(text).toContain('"kind":"link","to":"Fees"')
+      writeFileSync(join(root, '.loom', 'relations.lock'), text)
+      await editor.changed(join(root, '.loom', 'relations.lock'))
+      expect(
+        (await editor.fixes(main, 6)).filter((action) => action.title.startsWith('Track')),
+      ).toEqual([])
+      const fees = join(root, 'corpus', 'fees.loom')
+      writeFileSync(fees, lines('# Fees', '', 'A fee is charged twice a month.'))
+      await editor.changed(fees)
+      expect(await editor.diagnostics(main)).toContain(
+        '`Fees` has changed since this reference to it was approved.',
+      )
+      expect((await editor.fixes(main, 6)).map((action) => action.title)).toContain(
+        'Approve `Fees` as it stands now',
+      )
+    } finally {
+      editor.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 30_000)
+})
+
+## Testing a concept moved up
+
+The corpus loom `book.loom` has no frontmatter, so it stands for the corpus. The chapter `Accounts` of Part I defines the concept `Account`, whose heading stands on line 7. The quick fix on that heading moves the concept up, and the default book has no loom of its own, so the nearest scope with a home is the corpus. An editor with no picker is offered that one move, which edits both looms. An editor that runs `loom.moveConcept` itself is offered one action instead, which runs the command with every target. `moveCase` builds the corpus, starts an editor with the given capabilities, and gives the moves it is offered on the heading.
+
+=>
+
+describe('LoomServer — a concept moved up', () => {
+  const moveCase = async (experimental?: unknown): Promise<ReadonlyArray<CodeAction>> => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    chapterAt(root, 'book.loom', lines('# Money', '', 'A corpus about money.'))
+    const accounts = chapterAt(
+      root,
+      'accounts.loom',
+      lines(
+        '---',
+        'Part I: Billing',
+        'Chapter 1: Accounts',
+        '---',
+        '',
+        '# Accounts',
+        '',
+        '## Account {Concept}',
+        '',
+        'A ledger.',
+      ),
+    )
+    const editor = await editorAt(root, experimental)
+    try {
+      await editor.open(accounts)
+      return (await editor.fixes(accounts, 7)).filter((action) => action.kind === 'refactor.move')
+    } finally {
+      editor.close()
+    }
+  }
+
+  it('offers the nearest scope to an editor with no picker', async () => {
+    const actions = await moveCase()
+    expect(
+      actions.map((action) => [
+        action.title,
+        Object.keys(action.edit?.changes ?? {})
+          .map((uri) => uri.slice(uri.lastIndexOf('/') + 1))
+          .sort(),
+      ]),
+    ).toEqual([['Move `Account` up to the corpus', ['accounts.loom', 'book.loom']]])
+  }, 30_000)
+
+  it('hands every target to an editor that picks', async () => {
+    const actions = await moveCase({ commands: { commands: ['loom.moveConcept'] } })
+    expect(
+      actions.map((action) => [
+        action.title,
+        action.command?.command,
+        (action.command?.arguments?.[0] as ReadonlyArray<{ readonly title: string }>).map(
+          (target) => target.title,
+        ),
+      ]),
+    ).toEqual([['Move `Account` up…', 'loom.moveConcept', ['Move `Account` up to the corpus']]])
+  }, 30_000)
+})
+
 ## Testing the title beside a number
 
 The editor shows the title a numbered reference stands for. `Main` names the section `Saying hello` through `Chapter 2`, on line 8, its name starting at character 3. The server answers an inlay hint request with the title `Words`, just after the number, at character 12.
@@ -2023,14 +3031,14 @@ describe('LoomServer — a box folded under its caption', () => {
   }, 30_000)
 })
 
-## Testing a label as it is typed
+## Testing braces as they are typed
 
-The server offers the labels an anchor takes while the author types between the anchor's braces. `Main` anchors `Greeting` on line 8, and the author has typed `To b` between the braces, from character 13 to character 17. Asked at the end of those four characters, the server offers both kinds an anchor takes, `To be settled` and `Reference`, each of which replaces them.
+The server offers what an anchor's braces may hold while the author types between them. `Main` anchors `Greeting` on line 8, and the author has typed `To b` between the braces, from character 13 to character 17. Asked at the end of those four characters, the server offers both kinds an anchor takes, `To be settled` and `Module`, and then the anchor's two keys, each written with its equals sign. Every offer replaces the four characters.
 
 =>
 
-describe('LoomServer — a label as it is typed', () => {
-  it('offers the label an anchor takes between its braces', async () => {
+describe('LoomServer — braces as they are typed', () => {
+  it('offers the kinds and the keys an anchor takes between its braces', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
     const main = chapterAt(root, 'main.loom', chapter('Main', `${anchor('Greeting')}{To b}`))
@@ -2046,10 +3054,24 @@ describe('LoomServer — a label as it is typed', () => {
           },
         },
         {
-          label: 'Reference',
+          label: 'Module',
           textEdit: {
             range: { start: { line: 8, character: 13 }, end: { line: 8, character: 17 } },
-            newText: 'Reference',
+            newText: 'Module',
+          },
+        },
+        {
+          label: 'kind',
+          textEdit: {
+            range: { start: { line: 8, character: 13 }, end: { line: 8, character: 17 } },
+            newText: 'kind=',
+          },
+        },
+        {
+          label: 'provides',
+          textEdit: {
+            range: { start: { line: 8, character: 13 }, end: { line: 8, character: 17 } },
+            newText: 'provides=',
           },
         },
       ])
@@ -2151,6 +3173,44 @@ describe('LoomServer — names a section must provide', () => {
   }, 30_000)
 })
 
+## Testing a language nothing serves
+
+A chapter may name a language its workspace has not turned on. The server then holds no service for that language, so nothing checks the chapter's code, and the chapter says so itself: it carries a warning on the line that names the language, as the chapter "The compile layer" describes. The first case opens a TypeScript chapter in a workspace that turns no language on.
+
+A folder that holds no configuration is no workspace, so nothing in it turns a language on or off, and the server does not know what serves its chapters. The second case opens a TypeScript chapter that sits directly in such a folder, the very folder the editor opened, and expects no warning, since no workspace has said which languages it serves.
+
+=>
+
+describe('LoomServer — a language nothing serves', () => {
+  it('warns of the language a chapter names', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    const main = chapterAt(root, 'main.loom', chapter('Main [main.ts]', 'const main = 1'))
+    const editor = await editorAt(root)
+    try {
+      await editor.open(main)
+      expect(await editor.diagnostics(main)).toEqual([
+        'No language service of this workspace serves `typescript`, so the editor checks none of its code. The code tangles all the same. Turn the language on with `loom add typescript`.',
+      ])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+
+  it('warns of nothing in a folder that is no workspace', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const main = join(root, 'main.loom')
+    writeFileSync(main, chapter('Main [main.ts]', 'const main = 1'))
+    const editor = await editorAt(root)
+    try {
+      await editor.open(main)
+      expect(await editor.diagnostics(main)).toEqual([])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+})
+
 ## Testing a name that waits
 
 An anchor may name a section or a chapter before anyone has written it, and its fault clears the moment the name appears, with no edit to the anchor's own loom. An edit that declares a title changes what other looms see of the loom it edits, so the server checks every open loom of the workspace again.
@@ -2163,17 +3223,10 @@ describe('LoomServer — a name that waits', () => {
   it('clears when an edit declares the section or the chapter it names', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const wordsHead = [
-      '---',
-      'Part I, Chapter 2: Words',
-      'Language: TypeScript',
-      '---',
-      '',
-      '# Words',
-    ]
+    const wordsHead = ['---', 'Part I, Chapter 2: Words', '---', '', '# Words']
     const words = chapterAt(root, 'words.loom', lines(...wordsHead))
-    const main = chapterAt(root, 'main.loom', chapter('Main', anchor('Words, Saying hello')))
-    const other = chapterAt(root, 'other.loom', chapter('Other', anchor('A chapter to come')))
+    const main = chapterAt(root, 'main.loom', plain('Main', anchor('Words, Saying hello')))
+    const other = chapterAt(root, 'other.loom', plain('Other', anchor('A chapter to come')))
     const editor = await editorAt(root)
     try {
       await editor.open(main)
@@ -2196,7 +3249,6 @@ describe('LoomServer — a name that waits', () => {
         lines(
           '---',
           'Part I, Chapter 3: A chapter to come',
-          'Language: TypeScript',
           '---',
           '',
           '# A chapter to come',
@@ -2248,7 +3300,7 @@ The fixes for a missing section reach the editor as quick fixes. `Main` names `S
 
 Some of what the pass does leaves no trace an editor can see. Volar holds a script in a language service, or holds it nowhere, and no request reveals which. A request that waits on the `reprojecting` semaphore gets the same answer it would have got without waiting. A close that rereads nothing looks the same as one that rereads a file with the same text. So these cases drive the server's parts directly, over stand-ins for Volar's objects.
 
-`recording` is a stand-in for one language service. It holds every script anyone reads from it, and lists every script anyone deletes from it. `projectOf` is a stand-in project that answers every loom from one language service and holds two. `serverWith` is a stand-in server whose editor has the given looms open. The looms sit under a folder in no workspace, so each belongs to `home`. `closedEditor` is a stand-in server whose editor has nothing open, with the few parts a language service reads from a server.
+`recording` is a stand-in for one language service. It holds every script anyone reads from it, and lists every script anyone deletes from it. `projectOf` is a stand-in project that answers every loom from one language service and holds two. `serverWith` is a stand-in server whose editor has the given looms open. The looms sit under a folder in no workspace, so each belongs to `home`. `closedEditor` is a stand-in server whose editor has nothing open, with the few parts a language service reads from a server. The function `projectAnswering` builds the project the server hands to Volar over caches of its own. Each workspace's project answers from the language service a case gives for that workspace.
 
 =>
 
@@ -2286,7 +3338,7 @@ const projectOf = (
 
 const serverWith = (...open: ReadonlyArray<URI>): LanguageServer =>
   ({
-    documents: { all: () => Array.map(open, (uri) => ({ uri: uri.toString() })) },
+    documents: { all: () => open.map((uri) => ({ uri: uri.toString() })) },
   }) as unknown as LanguageServer
 
 const closedEditor = {
@@ -2296,6 +3348,55 @@ const closedEditor = {
   fileWatcher: { onDidChangeWatchedFiles: () => ({ dispose: () => {} }) },
 } as unknown as LanguageServer
 
+const editorThat = (declares: boolean) => {
+  const asked: Array<string> = []
+  const asking = (name: string) => ({
+    refresh: () => {
+      asked.push(name)
+      return Promise.resolve()
+    },
+  })
+  const server = {
+    initializeParams: {
+      capabilities: {
+        workspace: declares
+          ? { semanticTokens: { refreshSupport: true }, inlayHint: { refreshSupport: true } }
+          : {},
+      },
+    },
+    connection: { languages: { semanticTokens: asking('colours'), inlayHint: asking('hints') } },
+    languageFeatures: { requestRefresh: () => asking('everything').refresh() },
+  } as unknown as LanguageServer
+  return { server, asked }
+}
+
+const projectAnswering = async (answeringFor: (workspace: string) => ReturnType<typeof recording>) => {
+  const { services, projects, places, reprojecting, edited } = await Effect.runPromise(
+    Effect.all({
+      services: Cache.make({
+        capacity: Infinity,
+        lookup: (_: string) => Effect.succeed<ReadonlyArray<LanguageServicePlugin>>([]),
+      }),
+      projects: Cache.make({
+        capacity: Infinity,
+        lookup: (workspace: string) =>
+          Effect.sync(() => projectOf(answeringFor(workspace), recording())),
+      }),
+      places: Cache.make({
+        capacity: Infinity,
+        lookup: (_: string): Effect.Effect<Option.Option<string>, ReadError> =>
+          Effect.succeed(Option.none()),
+      }),
+      reprojecting: Semaphore.make(1),
+      edited: Ref.make<ReadonlySet<string>>(new Set()),
+    }),
+  )
+  return {
+    project: workspaceProject(serverWith(), home, services, projects, places, reprojecting, edited),
+    reprojecting,
+  }
+}
+
 const home = '/nowhere'
 
 const mainUri = URI.file('/nowhere/corpus/main.loom')
@@ -2304,7 +3405,7 @@ const goneUri = URI.file('/nowhere/corpus/gone.loom')
 
 ~
 
-The first case refreshes a project that holds two language services, the way a project with a `tsconfig.json` does. The editor has `main.loom` open, and the batch deleted `gone.loom`. The open loom must be marked stale in the language service that answers it, and left unread in the other, which would otherwise build a second projection of it. The deleted loom must be forgotten in both, since either may hold its script.
+The first case refreshes a project that holds two language services, the way a project with a `tsconfig.json` does, over the `FileSystemSource` layer that tells which workspace each open loom belongs to. The editor has `main.loom` open, and the batch deleted `gone.loom`. The open loom must be marked stale in the language service that answers it, and left unread in the other, which would otherwise build a second projection of it. The deleted loom must be forgotten in both, since either may hold its script.
 
 The second case closes looms three ways. It runs `closeOf` over the two sources the server runs it over, the `FileSystemSource` layer and a `DocumentSource` of its own. A loom whose text matches the file on disk amounts to no change. A loom whose text differs amounts to a change, and a loom whose file is gone amounts to a deletion.
 
@@ -2312,7 +3413,11 @@ The third case changes a workspace's configuration while the editor has looms op
 
 The fourth case holds the `reprojecting` semaphore, as a reprojection does, and asks the server's project for a loom's language service. The answer must wait until the semaphore is released.
 
+The next case asks the server's project about two documents that are no file, an `untitled:` loom and a `git:` view of a chapter. Both must be answered from the project of `home`, and the server must build no project for any other workspace.
+
 The fifth case builds a workspace's project over an editor that has nothing open. It asks the project's language for a loom that sits on disk, as Volar does when a definition lands in a chapter the editor has closed. The project must project the loom from its saved text, so the answer can map back to its place there. Asked again, it must hand back the same snapshot, since a new snapshot would project the loom anew.
+
+The sixth case refreshes an editor's decorations after an edit. `editorThat` is a stand-in server that lists what it asks its editor for. An editor that declares the refresh requests for semantic tokens and for inlay hints is asked for both, and Volar is never asked to refresh, since that would start the check of every open loom over. An editor that declares neither is asked for nothing.
 
 =>
 
@@ -2321,7 +3426,9 @@ describe('LoomServer — the pass piece by piece', () => {
     const answering = recording()
     const other = recording()
     await Effect.runPromise(
-      refreshProject(serverWith(mainUri), home, home, projectOf(answering, other), [goneUri]),
+      refreshProject(serverWith(mainUri), home, home, projectOf(answering, other), [goneUri]).pipe(
+        Effect.provide(FileSystemSource),
+      ),
     )
     expect(answering.scripts.get(mainUri.toString())).toEqual({ isAssociationDirty: true })
     expect(other.scripts.has(mainUri.toString())).toBe(false)
@@ -2362,7 +3469,7 @@ describe('LoomServer — the pass piece by piece', () => {
         Effect.provide(
           LoomCompiler.layer.pipe(
             Layer.provide(DocumentSource.layer),
-            Layer.provide(LoomDiskCache.layer),
+            Layer.provide(DiskCache),
             Layer.provideMerge(FileSystemSource),
             Layer.provide(FileSystemSettings),
             Layer.provide(LoomConfig.layer),
@@ -2377,26 +3484,9 @@ describe('LoomServer — the pass piece by piece', () => {
 
   it('holds a request back while a reprojection runs', async () => {
     const answering = recording()
-    const { services, projects, reprojecting, edited } = await Effect.runPromise(
-      Effect.all({
-        services: Cache.make({
-          capacity: Infinity,
-          lookup: (_: string) => Effect.succeed<ReadonlyArray<LanguageServicePlugin>>([]),
-        }),
-        projects: Cache.make({
-          capacity: Infinity,
-          lookup: (_: string) => Effect.succeed(projectOf(answering, recording())),
-        }),
-        reprojecting: Semaphore.make(1),
-        edited: Ref.make<ReadonlySet<string>>(new Set()),
-      }),
-    )
+    const { project, reprojecting } = await projectAnswering(() => answering)
     await Effect.runPromise(reprojecting.take(1))
-    const answer = Promise.resolve(
-      workspaceProject(serverWith(), home, services, projects, reprojecting, edited).getLanguageService(
-        mainUri,
-      ),
-    )
+    const answer = Promise.resolve(project.getLanguageService(mainUri))
     const waited = await Promise.race([
       answer.then(() => 'answered'),
       new Promise<string>((resolve) => setTimeout(() => resolve('waiting'), 100)),
@@ -2404,6 +3494,17 @@ describe('LoomServer — the pass piece by piece', () => {
     expect(waited).toBe('waiting')
     await Effect.runPromise(reprojecting.release(1))
     expect<unknown>(await answer).toBe(answering.languageService)
+  })
+
+  it('answers a document that is no file from the project of home', async () => {
+    const asked: Array<string> = []
+    const { project } = await projectAnswering((workspace) => {
+      asked.push(workspace)
+      return recording()
+    })
+    await project.getLanguageService(URI.parse('untitled:Untitled-1'))
+    await project.getLanguageService(URI.parse('git:/nowhere/corpus/main.loom'))
+    expect(asked).toEqual([home])
   })
 
   it('projects a loom the editor has closed from disk, and reads it once', async () => {
@@ -2417,6 +3518,15 @@ describe('LoomServer — the pass piece by piece', () => {
     expect(first?.snapshot.getText(0, first.snapshot.getLength())).toBe(text)
     expect(first?.generated?.root.snapshot.getText(0, text.length)).toBe(text)
     expect(again?.snapshot).toBe(first?.snapshot)
+  })
+
+  it('asks an editor for colours and hints again after an edit, and never for everything', () => {
+    const able = editorThat(true)
+    refreshDecorations(able.server)
+    expect(able.asked).toEqual(['colours', 'hints'])
+    const unable = editorThat(false)
+    refreshDecorations(unable.server)
+    expect(unable.asked).toEqual([])
   })
 })
 
@@ -2633,9 +3743,111 @@ describe("LoomServer — a trope's entries", () => {
   }, 30_000)
 })
 
+## Testing the books of a workspace
+
+A workspace holds two looms. The answer's loom names no book and no chapter, and the chapter of rooms names the book "The game" and no part. The server must list two books, each with its loom among the chapters that stand in no part. The default book comes first, under an empty name, and holds the answer's loom, since a loom that names no book belongs to the default book. "The game" holds the chapter of rooms.
+
+=>
+
+const roomsOf = (): string =>
+  lines('---', 'Chapter: Rooms', 'Book: The game', 'Language: TypeScript', '---', '', '# Rooms', '', '=>', '', 'export const rooms = 3')
+
+describe('LoomServer — the books of a workspace', () => {
+  it('lists each book with the chapters that name it', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const answer = workspaceAt(root, standIn(false))
+    const rooms = join(root, 'corpus', 'rooms.loom')
+    writeFileSync(rooms, roomsOf())
+    const editor = await editorAt(root)
+    try {
+      const { books } = await editor.contents()
+      expect(books.map((book) => [book.name, book.orphans.map((chapter) => chapter.path)])).toEqual([
+        ['', [answer]],
+        ['The game', [rooms]],
+      ])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+})
+
+## Testing what an application asks
+
+An application asks the server for a loom's outline, for an edit, and for the concepts and the types of a workspace. The workspace of this case holds the answer's loom, a chapter that names no book and no number. Its outline gives its kind, its title, and its one section. A chapter made beside it answers as a workspace edit that creates the loom and then fills it, and removes no loom. The new chapter stands among the default book's chapters that name no part, all of them numberless, so it takes no number either. The answer's loom removed answers with its address among the looms removed. The case reads each answer as an `Answered`, the protocol's workspace edit with the addresses of the looms it removes. A rename of a section the loom does not hold answers with an error that carries the failure `NoSuchSection` as its data, and an edit the server cannot read answers with the failure `RequestUnread`. The workspace defines no concept, and declares no trope, so its types are the core's.
+
+=>
+
+type Answered = WorkspaceEdit & { readonly removed: ReadonlyArray<string> }
+
+describe('LoomServer — what an application asks', () => {
+  it('outlines a loom, answers an edit, and refuses one with its failure', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const answer = workspaceAt(root, standIn(false))
+    const rooms = join(root, 'corpus', 'rooms.loom')
+    const editor = await editorAt(root)
+    const refusal = (params: unknown) =>
+      editor.ask(editRequest, params).then(
+        () => undefined,
+        (error: { readonly code: number; readonly data: Readonly<Record<string, unknown>> }) =>
+          error,
+      )
+    try {
+      const outline = await editor.ask<Outline>(outlineRequest, { uri: pathToFileURL(answer).href })
+      expect([
+        outline.kind,
+        outline.title,
+        outline.sections.map((section) => section.name),
+      ]).toEqual(['Chapter', 'Answer', ['Answer']])
+      const made = await editor.ask<Answered>(editRequest, {
+        edit: {
+          _tag: 'MakeLoom',
+          uri: pathToFileURL(rooms).href,
+          kind: 'Chapter',
+          book: '',
+          title: 'Rooms',
+        },
+      })
+      expect(made.documentChanges).toEqual([
+        { kind: 'create', uri: pathToFileURL(rooms).href },
+        {
+          textDocument: { uri: pathToFileURL(rooms).href, version: null },
+          edits: [
+            {
+              range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+              newText: lines('---', 'Chapter: Rooms', '---', '', '# Rooms'),
+            },
+          ],
+        },
+      ])
+      expect(made.removed).toEqual([])
+      const removed = await editor.ask<Answered>(editRequest, {
+        edit: { _tag: 'RemoveLoom', uri: pathToFileURL(answer).href },
+      })
+      expect(removed.removed).toEqual([pathToFileURL(answer).href])
+      const missing = await refusal({
+        edit: {
+          _tag: 'RenameSection',
+          uri: pathToFileURL(answer).href,
+          section: 'Nothing',
+          name: 'Else',
+        },
+      })
+      expect([missing?.code, missing?.data]).toEqual([
+        -32803,
+        { _tag: 'NoSuchSection', path: answer, section: 'Nothing' },
+      ])
+      expect((await refusal({ edit: { _tag: 'Unknown' } }))?.data._tag).toBe('RequestUnread')
+      expect(await editor.ask<unknown>(conceptsRequest, {})).toEqual({ concepts: [] })
+      expect(await editor.ask<unknown>(typesRequest, {})).toEqual(coreTypes)
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+})
+
 ## What the cases draw on
 
-The cases draw on Bun's test runner, and on Node to make the workspaces, start the server, and turn paths into the `file:` addresses the protocol names documents by. Volar's language-server package carries the client half of the protocol too: `createMessageConnection` and the stream reader and writer it speaks through, the `TextEdit` a format answers with, the `CodeAction` a fix arrives as, the `InlayHint` a title beside a number arrives as, the `FoldingRange` a folded box arrives as, the `ApplyWorkspaceEditParams` a request to keep a chapter box in step arrives as, the `CompletionList` a label typed in braces arrives in, the `Location` or `LocationLink` a definition arrives as, the `WorkspaceEdit` a rename arrives as, and the `FileChangeType` a reported change carries. The language store gives `servicePackage` and `serviceVersion`, which name and version the stand-in. The host runtime gives `runtimeKey`, where the stand-in finds Effect. Effect's `Array` reads the text out of the edits a format returns, and `Option` reads a definition that may be missing. The cases that drive the server's parts directly import them from the server module, `projectOver` and `classicTypeScript` among them, and read what `classicTypeScript` loads with Effect's `Result`, and build the caches, the semaphore, and the set those parts take with Effect's `Cache`, `Semaphore`, and `Ref`, run by `Effect`. They take the types of a server, a project, and a service plugin from Volar, and `URI` names their looms. To run `rebuildUnder` they assemble the compiler the way the server does, from `LoomCompiler`, `DocumentSource`, `WorkspaceSettings`, and `LoomConfig`, with Effect's `Layer`. To run `closeOf` they add the `FileSystemSource` layer.
+The cases draw on Bun's test runner, and on Node to make the workspaces, start the server, and turn paths into the `file:` addresses the protocol names documents by. Volar's language-server package carries the client half of the protocol too: `createMessageConnection` and the stream reader and writer it speaks through, the `TextEdit` a format answers with, the `CodeAction` a fix arrives as, the `InitializeResult` the server answers an `initialize` request with, the `InlayHint` a title beside a number arrives as, the `FoldingRange` a folded box arrives as, the `ApplyWorkspaceEditParams` a request to keep a chapter box in step arrives as, the `CompletionList` the offers for braces arrive in, the `Location` or `LocationLink` a definition arrives as, the `WorkspaceEdit` a rename arrives as, and the `FileChangeType` a reported change carries. The language store gives `servicePackage` and `serviceVersion`, which name and version the stand-in. The host runtime gives `runtimeKey`, where the stand-in finds Effect. Effect's `Option` reads a definition that may be missing. The cases that drive the server's parts directly import them from the server module, `projectOver` among them, and `classicTypeScript` from the compilers' module, and read what `classicTypeScript` loads with Effect's `Result`, and build the caches, the semaphore, and the set those parts take with Effect's `Cache`, `Semaphore`, and `Ref`, run by `Effect`, with the `ReadError` a cache of places may fail with. They take the types of a server, a project, and a service plugin from Volar, and `URI` names their looms. To run `rebuildUnder` they assemble the compiler the way the server does, from `LoomCompiler`, `DocumentSource`, `WorkspaceSettings`, and `LoomConfig`, with Effect's `Layer`. To run `closeOf` and `refreshProject` they add the `FileSystemSource` layer. The case on a workspace's books names its request with `contentsRequest` and reads the answer as a `TableOfContents`. The case on what an application asks names its requests with `outlineRequest`, `editRequest`, `conceptsRequest`, and `typesRequest`, reads an outline as an `Outline`, and compares the types with the core's, `coreTypes`.
 
 =>
 
@@ -2648,6 +3860,7 @@ import {
   type Diagnostic,
   FileChangeType,
   type FoldingRange,
+  type InitializeResult,
   type InlayHint,
   type Location,
   type LocationLink,
@@ -2656,20 +3869,29 @@ import {
   type TextEdit,
   type WorkspaceEdit,
 } from '@volar/language-server/node'
-import { Array, Cache, Effect, Layer, Option, Ref, Result, Semaphore } from 'effect'
+import { Cache, Effect, Layer, Option, Ref, Result, Semaphore } from 'effect'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import type { ReadError } from '#ast/LoomCorpusAstBuilder'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
 import type { LanguageServer, LanguageServerProject, LanguageServicePlugin } from '@volar/language-server/node'
 import { URI } from 'vscode-uri'
+import type { TableOfContents } from '../src/weave/TableOfContentsBuilder'
+import { coreTypes, type Outline } from '../src/OutlineBuilder'
+import { classicTypeScript } from '../src/TypeScriptCompilers'
 import {
-  classicTypeScript,
   closeOf,
+  conceptsRequest,
+  contentsRequest,
+  editRequest,
+  outlineRequest,
   projectOver,
   rebuildUnder,
+  refreshDecorations,
   refreshProject,
+  typesRequest,
   workspaceProject,
 } from '../src/LoomServer'
 import { spawn } from 'node:child_process'
@@ -2689,6 +3911,8 @@ import { runtimeKey } from '@athrio/loom-lang-services/Runtime'
 
 ::[Testing a nested workspace]
 
+::[Testing how an editor names its folder]
+
 ::[Testing a chapter that changes on disk]
 
 ::[Testing a box kept in step]
@@ -2703,15 +3927,25 @@ import { runtimeKey } from '@athrio/loom-lang-services/Runtime'
 
 ::[Testing a fix for an ambiguous anchor]
 
+::[Testing an approval in the editor]
+
+::[Testing a concept moved up]
+
 ::[Testing the title beside a number]
 
 ::[Testing a box folded under its caption]
 
-::[Testing a label as it is typed]
+::[Testing braces as they are typed]
 
 ::[Testing the names a section must provide]
 
+::[Testing a language nothing serves]
+
 ::[Testing a name that waits]
+
+::[Testing the books of a workspace]
+
+::[Testing what an application asks]
 
 ::[Testing a trope box]
 

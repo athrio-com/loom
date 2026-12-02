@@ -6,7 +6,7 @@ Language: TypeScript
 
 # Building one module
 
-`LoomCorpusAstBuilder` compiles one `.loom` file. It runs the file through every pass in turn — read its bytes, parse, build the product — and returns a `LoomModule`: the parsed document beside its `product`, the author's code with each anchor resolved to an edge. The product is built here, straight from the parse; nothing stands between the document and its product.
+`LoomCorpusAstBuilder` compiles one `.loom` file. It runs the file through every pass in turn: it reads the file's bytes, parses them into a tree, runs the row of small passes over the tree, and builds the product. It returns a `LoomModule`: the document beside its `product`, the author's code with each anchor resolved to an edge.
 
 It builds that one module and no more. It discovers no corpus and keeps no cache — `LoomCompiler` does both, listing the file's sibling looms and memoising each result in `LoomMemo`. A cross-file `::[…]` reference stays unresolved here as well. It is inlined later, at projection, by `fromProduct`.
 
@@ -18,7 +18,7 @@ The builder owns no files. It reads through a `Source` the caller hands it, so t
 
 `list` is the other half. Given a loom's path, it returns the paths of the looms that share that loom's corpus, the looms `LoomCompiler` builds together with it. Which looms those are depends on where the looms are kept, so the source decides, and the compiler never walks a folder. `list` is itself an `Option`: a caller that hands in a single document in memory carries `Option.none`, and the compiler then sees a corpus of one. The `DocumentSource` service the CLI and the editor use carries `Option.some` of a listing that asks the `WorkspaceSource` service, as the chapter "Where a workspace is kept" describes.
 
-`ReadError` names a file the source cannot read — one that is missing, or one the operating system refuses to open — and carries the path and the underlying cause. Its message reads `Cannot read <path>: <cause>`. The build catches it and recovers, so a file that cannot be read becomes a diagnostic on that file rather than a crash.
+`ReadError` names a file the source cannot read — one that is missing, or one the operating system refuses to open — and carries the path and the underlying cause. It writes no words of its own, since the chapter "The failure catalog" words every failure of a run. The build catches it and recovers, so a file that cannot be read becomes a diagnostic on that file rather than a crash.
 
 =>
 
@@ -30,21 +30,34 @@ export interface Source {
 export class ReadError extends Data.TaggedError('ReadError')<{
   readonly path: Location
   readonly cause: unknown
-}> {
-  get message(): string {
-    return `Cannot read ${this.path}: ${
-      this.cause instanceof Error ? this.cause.message : String(this.cause)
-    }`
-  }
-}
+}> {}
 
 ## The chain of passes
 
-`build` runs one file through the whole chain, each pass consuming the one before it. `parsed` reads the file and parses it: `LoomSourceRanges` cuts the text into line ranges, `WeftClassifier` then `WeftTokeniser` turn those into tokenised wefts, and `LoomAstBuilder` folds the wefts into a `LoomDocument`. `build` then runs `ProductBuilder` over the document to compose its `product`, and stops there. The passes are peers here — no pass hides another behind a single call. Three settings resolved for the file ride in from the caller and thread through the chain: the anchor delimiters `WeftTokeniser` cuts with, the primary language `ProductBuilder` falls back to, and the workspace variables it interpolates into a warp's value.
+`build` runs one file through the whole chain, each pass consuming the one before it. The chain has two halves, and the builder gives each half as a method of its own, because the compiler sometimes runs them apart.
 
-The chain is total: it never throws, and it always yields a module. Three failures can stop it before a real document exists. A file the source cannot read raises `ReadError`; a mixed line terminator the parse chain cannot pin to a node raises `MixedEOL`; and a delimiter pair the package configured badly raises one of the self-describing `InvalidAnchorDelims` errors. `parsed` catches all three and recovers to an empty document carrying the error — `emptyDocument` with the read failure's message, `emptyDocumentFor` for a mixed terminator, and `emptyDocument` with the delimiter error's own `message`. So `build` runs the product pass over that document like any other. A file that cannot be read still yields a module, one whose health carries the read error. Every other malformation rides in the document's own health.
+`parse` is the first half. It reads the file and parses it. `LoomSourceRanges` cuts the text into the range of every line, and fails when the file mixes line terminators. The three passes after it cannot fail, and each is a pure function over the whole list the pass before it gave. `WeftClassifier` turns the ranges into wefts, `WeftTokeniser` fills each weft's tokens, and `LoomAstBuilder` folds the wefts into a `ParsedDocument`. `parse` gives a `ParsedLoom`: the loom's path, the text it read, and that tree.
+
+`finish` is the second half, and it takes a `ParsedLoom` the rest of the way. It hands the tree to `LoomDocumentBuilder`, which runs the row of small passes and returns the `LoomDocument`, as the chapter "Small passes over the tree" describes. It then runs `ProductBuilder` over the document to compose its `product`, and stops there. `build` is `parse` followed by `finish`. The passes are peers here — no pass hides another behind a single call. Three settings resolved for the file ride in from the caller and thread through the chain: the anchor delimiters `WeftTokeniser` cuts with, the primary language `ProductBuilder` falls back to, and the workspace variables it interpolates into a warp's value.
+
+One more thing rides in beside the settings: `declared`, what the workspace's tropes declare, as the `Declared` of the chapter "Small passes over the tree". The row of small passes reads every pair of braces against it. They come from the book and not from the file, so the caller gathers them first, as the chapter "The compile layer" describes. A build that is handed `nothingDeclared` reads the file with core Loom alone.
+
+Only `finish` reads `declared`, and that is why the chain is cut where it is. Nothing in `parse` depends on the book. So a caller that does not know yet what the tropes declare parses each loom, learns the declared kinds from what it parsed, and then finishes each loom once.
+
+The chain is total: it never throws, and it always yields a module. Three things can stop it before a real document exists. A file the source cannot read raises `ReadError`. A delimiter pair the workspace configured badly raises one of the `InvalidAnchorDelims` errors. A loom that mixes line terminators raises `MixedEOL`, which the parse chain cannot pin to a node.
+
+The method `parse` catches all three and recovers to an empty document that carries one diagnostic. The first two are failures of the run, which the chapter "The failure catalog" gathers as the type `ReadingFailure`. The function `unread` gives the empty document for one of them, with the words that catalog has for it. Mixed line terminators are a fault of the loom's own text, so `emptyDocumentFor` takes its words from the fault catalog. So `finish` runs the small passes and the product pass over that document like any other. A file that cannot be read still yields a module, one whose health carries the read failure. Every other malformation rides in the document's own health.
 
 =>
+
+export interface ParsedLoom {
+  readonly path: Location
+  readonly text: string
+  readonly tree: ParsedDocument
+}
+
+const unread = (text: string, failure: ReadingFailure): ParsedDocument =>
+  emptyDocument(text, lineOf(describe(failure)))
 
 export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>()(
   'LoomCorpusAstBuilder',
@@ -54,20 +67,19 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
       const classify = yield* WeftClassifier
       const tokenise = yield* WeftTokeniser
       const astBuilder = yield* LoomAstBuilder
+      const documents = yield* LoomDocumentBuilder
       const products = yield* ProductBuilder
 
-      const parsed = (
+      const parse = (
         source: Source,
         path: Location,
-        delims: AnchorDelims,
-      ): Effect.Effect<{ readonly text: string; readonly doc: LoomDocument }> =>
+        delims: AnchorDelims = defaultAnchorDelims,
+      ): Effect.Effect<ParsedLoom> =>
         source.read(path).pipe(
-          Effect.flatMap((text) => {
-            const onBadDelims = (err: InvalidAnchorDelims) =>
-              Effect.succeed(emptyDocument(text, err.message))
-            return checkAnchorDelims(delims).pipe(
-              Effect.andThen(sourceRanges.stream(text)),
-              Effect.flatMap((ranges) =>
+          Effect.flatMap((text) =>
+            checkAnchorDelims(delims).pipe(
+              Effect.andThen(sourceRanges.rangesOf(text)),
+              Effect.map((ranges) =>
                 pipe(
                   ranges,
                   classify.classifyWefts(text),
@@ -76,19 +88,26 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
                 ),
               ),
               Effect.catchTag('MixedEOL', (err) => Effect.succeed(emptyDocumentFor(text, err))),
-              Effect.catchTags({
-                EmptyAnchorDelims: onBadDelims,
-                IdenticalAnchorDelims: onBadDelims,
-                WhitespaceAnchorDelims: onBadDelims,
-                ReservedAnchorDelims: onBadDelims,
-              }),
-              Effect.map((doc) => ({ text, doc })),
-            )
-          }),
-          Effect.catchTag('ReadError', (err) =>
-            Effect.succeed({ text: '', doc: emptyDocument('', err.message) }),
+              Effect.catch((failure) => Effect.succeed(unread(text, failure))),
+              Effect.map((tree): ParsedLoom => ({ path, text, tree })),
+            ),
+          ),
+          Effect.catchTag('ReadError', (failure) =>
+            Effect.succeed<ParsedLoom>({ path, text: '', tree: unread('', failure) }),
           ),
         )
+
+      const finish = (
+        loom: ParsedLoom,
+        primaryLanguage?: string,
+        variables: Record<string, string> = {},
+        declared: Declared = nothingDeclared,
+      ): Effect.Effect<LoomModule> => {
+        const doc = documents.build(loom.tree, declared)
+        return products
+          .build(doc, loom.path, primaryLanguage, variables)
+          .pipe(Effect.map((product) => ({ path: loom.path, text: loom.text, doc, product })))
+      }
 
       const build = (
         source: Source,
@@ -96,14 +115,13 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
         delims: AnchorDelims = defaultAnchorDelims,
         primaryLanguage?: string,
         variables: Record<string, string> = {},
+        declared: Declared = nothingDeclared,
       ): Effect.Effect<LoomModule> =>
-        Effect.gen(function* () {
-          const { text, doc } = yield* parsed(source, path, delims)
-          const product = yield* products.build(doc, path, primaryLanguage, variables)
-          return { path, text, doc, product }
-        })
+        parse(source, path, delims).pipe(
+          Effect.flatMap((loom) => finish(loom, primaryLanguage, variables, declared)),
+        )
 
-      return { build }
+      return { parse, finish, build }
     }),
   },
 ) {
@@ -114,6 +132,7 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
         WeftClassifier.layer,
         WeftTokeniser.layer,
         LoomAstBuilder.layer,
+        LoomDocumentBuilder.layer,
         ProductBuilder.layer,
       ),
     ),
@@ -122,7 +141,7 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
 
 ## What the builder draws on
 
-The builder draws the four parse passes — `LoomSourceRanges`, `WeftClassifier`, `WeftTokeniser`, and `LoomAstBuilder`, with `emptyDocument` and `emptyDocumentFor` for its recoveries — then `ProductBuilder` for the product pass beyond parsing. From the token layer it takes `checkAnchorDelims` and the `InvalidAnchorDelims` errors it raises, which guard the configured delimiters before the parse, alongside `AnchorDelims` and `defaultAnchorDelims`. The `LoomDocument`, `LoomModule`, and `Location` types name what `parsed` returns, what a build returns, and how a loom is named. Effect supplies the composition primitives, `Data` for the tagged `ReadError` among them.
+The builder draws the four parse passes — `LoomSourceRanges`, `WeftClassifier`, `WeftTokeniser`, and `LoomAstBuilder`, with `emptyDocument` and `emptyDocumentFor` for its recoveries — then `LoomDocumentBuilder` for the row of small passes, with the `Declared` it reads and `nothingDeclared`, and `ProductBuilder` for the product pass. From the token layer it takes `checkAnchorDelims`, which guards the configured delimiters before the parse, alongside `AnchorDelims` and `defaultAnchorDelims`. From the failure catalog it takes `describe` and `lineOf`, which word a loom that was not read, and the type `ReadingFailure`. The `ParsedDocument`, `LoomModule`, and `Location` types name the tree `parse` gives, what a build returns, and how a loom is named. Effect supplies the composition primitives, `Data` for the tagged `ReadError` among them.
 
 =>
 
@@ -131,13 +150,14 @@ import {
   checkAnchorDelims,
   defaultAnchorDelims,
   type AnchorDelims,
-  type InvalidAnchorDelims,
 } from '@athrio/loom-ast/LoomTokens'
 import { LoomSourceRanges } from '#ast/LineRanges'
 import { WeftClassifier } from '#ast/WeftClassifier'
 import { WeftTokeniser } from '#ast/WeftTokeniser'
 import { LoomAstBuilder, emptyDocument, emptyDocumentFor } from '#ast/LoomAstBuilder'
-import type { LoomDocument } from '@athrio/loom-ast/LoomAst'
+import { describe, lineOf, type ReadingFailure } from '#ast/LoomFailure'
+import type { ParsedDocument } from '@athrio/loom-ast/LoomAst'
+import { type Declared, LoomDocumentBuilder, nothingDeclared } from '#ast/LoomDocumentBuilder'
 import { ProductBuilder } from '#ast/ProductBuilder'
 import type { LoomModule, Location } from '@athrio/loom-ast/LoomCorpusAst'
 

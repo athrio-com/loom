@@ -1,7 +1,16 @@
 import { Array, Data, Match, Option } from 'effect'
 import type { Diagnostic, Fix, Health, Position, Severity } from '@athrio/loom-ast/LoomNode'
+import type { EolKind } from '#ast/LineRanges'
 import { type CopiedFrom, type Opening } from '@athrio/loom-ast/LoomCorpusAst'
-import { type LoomKind, type PointingKind, settleKind } from '@athrio/loom-ast/LoomTokens'
+import {
+  type Codeless,
+  type DataFormat,
+  type LoomKind,
+  type PointingKind,
+  settleKind,
+  type Standing,
+  type Unread,
+} from '@athrio/loom-ast/LoomTokens'
 
 export type MalformedConstruct = 'specifier' | 'path' | 'warpName' | 'anchorName'
 
@@ -11,7 +20,9 @@ export type Sibling = 'section' | 'chapter' | 'book'
 
 export type Declaration = { readonly at: Position; readonly text: string }
 
-export type BracesOn = 'anchor' | 'box'
+export type BracesOn = 'anchor' | 'box' | 'heading'
+
+export type KindBearer = BracesOn | 'loom'
 
 export type LoomFault = Data.TaggedEnum<{
   UnclosedDelimiter: { readonly expected: string }
@@ -38,24 +49,40 @@ export type LoomFault = Data.TaggedEnum<{
   SettledLabel: { readonly name: string; readonly label: Position }
   DuplicateName: { readonly name: string; readonly sibling: Sibling; readonly where: string }
   UnopenedBook: { readonly name: string }
+  UnservedLanguage: { readonly language: string }
   CrossLanguageAnchor: {
     readonly name: string
     readonly host: string
     readonly found: string
   }
   UnclosedFence: { readonly fence: string }
+  MixedLineEndings: {
+    readonly primary: EolKind
+    readonly found: EolKind
+    readonly primaryLine: number
+    readonly foundLine: number
+  }
   FenceLabelAgainstLanguage: { readonly label: string; readonly language: string }
   StrayFragment: { readonly value: string }
   RepeatedKey: { readonly key: string }
-  LabelBesideParameter: { readonly label: string }
+  LabelBesideParameter: { readonly label: string; readonly key: string }
   UnknownKey: { readonly key: string; readonly keys: ReadonlyArray<string>; readonly on: BracesOn }
   UnknownKind: {
     readonly kind: string
     readonly kinds: ReadonlyArray<string>
-    readonly on: BracesOn
+    readonly on: KindBearer
   }
+  KindOutsideLoom: { readonly kind: string; readonly looms: ReadonlyArray<string> }
+  NumberOnKind: { readonly kind: string }
+  RenamedKind: { readonly kind: string; readonly now: string }
+  ManyValues: { readonly key: string }
+  WrongValue: { readonly key: string; readonly value: string; readonly unread: Unread }
   MissingSymbol: { readonly name: string; readonly section: string; readonly trope?: string }
   KeyOutsideTrope: { readonly key: string }
+  UnreadBody: { readonly kind: string; readonly format: DataFormat; readonly reason?: string }
+  MissingField: { readonly kind: string; readonly field: string }
+  UnknownField: { readonly kind: string; readonly field: string }
+  WrongField: { readonly kind: string; readonly field: string; readonly reason: string }
   StrayTarget: { readonly target: string; readonly at: Position }
   NoSuchFile: {
     readonly name: string
@@ -89,10 +116,15 @@ export type LoomFault = Data.TaggedEnum<{
   HeadingAgainstCode: {}
   DividerAgainstCode: {}
   FileInDiscussion: {}
+  FileInKind: { readonly kind: string }
   CodeInProse: {}
   CodeInConcept: {}
   ConceptWithoutCode: { readonly name: string }
+  CodeInKind: Codeless
+  KindWithoutCode: Codeless & { readonly name: string }
+  MisplacedAnchor: { readonly kind: string; readonly standsIn: Standing }
   UnresolvedLink: { readonly name: string }
+  UnresolvedReference: { readonly key: string; readonly name: string }
   ManifestOutsideTrope: {}
   TropeRefused: { readonly reason: string }
   UnrootedTrope: { readonly trope: string }
@@ -103,6 +135,7 @@ export type LoomFault = Data.TaggedEnum<{
   PrivateEntry: { readonly name: string; readonly trope: string }
   UnsettledMember: { readonly trope: string }
   UnusedSection: { readonly name: string }
+  DriftedReference: { readonly name: string }
   ReachingInside: {
     readonly trope: string
     readonly chapter: string
@@ -126,14 +159,21 @@ export const {
   SettledLabel,
   DuplicateName,
   UnopenedBook,
+  UnservedLanguage,
   CrossLanguageAnchor,
   UnclosedFence,
+  MixedLineEndings,
   FenceLabelAgainstLanguage,
   StrayFragment,
   RepeatedKey,
   LabelBesideParameter,
   UnknownKey,
   UnknownKind,
+  KindOutsideLoom,
+  NumberOnKind,
+  RenamedKind,
+  ManyValues,
+  WrongValue,
   MissingSymbol,
   StrayTarget,
   NoSuchFile,
@@ -151,14 +191,23 @@ export const {
   UnwrittenLoom,
   UnsettledTrope,
   KeyOutsideTrope,
+  UnreadBody,
+  MissingField,
+  UnknownField,
+  WrongField,
   StaleSummary,
   HeadingAgainstCode,
   DividerAgainstCode,
   FileInDiscussion,
+  FileInKind,
   CodeInProse,
   CodeInConcept,
   ConceptWithoutCode,
+  CodeInKind,
+  KindWithoutCode,
+  MisplacedAnchor,
   UnresolvedLink,
+  UnresolvedReference,
   ManifestOutsideTrope,
   TropeRefused,
   UnrootedTrope,
@@ -169,9 +218,11 @@ export const {
   PrivateEntry,
   UnsettledMember,
   UnusedSection,
+  DriftedReference,
   ReachingInside,
   ConclusionOutsideTopic,
   SecondConclusion,
+  $match: matchFault,
 } = Data.taggedEnum<LoomFault>()
 
 type Note = { readonly severity: Severity; readonly message: string }
@@ -183,6 +234,10 @@ const warning = (message: string): Note => ({ severity: 'warning', message })
 const information = (message: string): Note => ({ severity: 'info', message })
 
 const cap = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
+
+const otherPlace: Record<Standing, Standing> = { prose: 'code', code: 'prose' }
+
+const formatName: Record<DataFormat, string> = { yaml: 'YAML', json: 'JSON' }
 
 const withArticle = (word: string): string => (/^[aeiou]/.test(word) ? `an ${word}` : `a ${word}`)
 
@@ -209,7 +264,22 @@ const rule: Record<MalformedConstruct, string> = {
   anchorName: 'may not contain `]`',
 }
 
-const bearer: Record<BracesOn, string> = { anchor: 'an anchor', box: 'a box' }
+const bearer: Record<KindBearer, string> = {
+  anchor: 'an anchor',
+  box: 'a box',
+  heading: 'a heading',
+  loom: 'a loom',
+}
+
+const codeHome: Record<Codeless['of'], string> = {
+  section: 'another section',
+  loom: 'a chapter',
+}
+
+const heldIn: Record<Codeless['of'], string> = {
+  section: 'is a section',
+  loom: 'stands in a loom',
+}
 
 const exampleName: Record<PointingKind, string> = {
   Chapter: 'Rooms',
@@ -224,29 +294,41 @@ const copyWords: Record<CopiedFrom, string> = {
 }
 
 const loopLine = (loop: ReadonlyArray<string>): string =>
-  Array.join(
-    Array.map(loop, (title) => `\`${title}\``),
-    ' → ',
-  )
+  loop.map((title) => `\`${title}\``).join(' → ')
 
 const elsewhere = (loop: ReadonlyArray<string>): string =>
-  Array.join(
-    Array.map(Array.dropRight(Array.drop(loop, 1), 1), (title) => `\`${title}\``),
-    ' or ',
-  )
+  Array.dropRight(Array.drop(loop, 1), 1)
+    .map((title) => `\`${title}\``)
+    .join(' or ')
 
 const orList = (names: ReadonlyArray<string>): string =>
-  Array.join(
-    Array.map(names, (name) => `\`${name}\``),
-    ' or ',
-  )
+  names.map((name) => `\`${name}\``).join(' or ')
 
 const knownList = (known: ReadonlyArray<string>): string => {
-  const marked = Array.map(known, (each) => `\`${each}\``)
+  const marked = known.map((each) => `\`${each}\``)
   return marked.length > 2
-    ? `${Array.join(Array.dropRight(marked, 1), ', ')}, and ${marked[marked.length - 1]}`
-    : Array.join(marked, ' and ')
+    ? `${Array.dropRight(marked, 1).join(', ')}, and ${marked[marked.length - 1]}`
+    : marked.join(' and ')
 }
+
+const wrongValue = Match.fn((_key: string, _value: string, unread: Unread) => unread).pipe(
+  Match.withReturnType<string>(),
+  Match.when(
+    { wanted: 'number' },
+    (_unread, key, value) =>
+      `\`${key}\` takes a number, and \`${value}\` is not one. Write a number, such as \`480\`.`,
+    ),
+  Match.when(
+    { wanted: 'locale' },
+    (_unread, key, value) =>
+      `\`${key}\` takes a language tag, and \`${value}\` is not one. Write a tag such as \`et\` or \`pt-BR\`.`,
+    ),
+  Match.when(
+    { wanted: 'word' },
+    ({ words }, key, value) => `\`${key}\` takes no \`${value}\`. It takes ${knownList(words)}.`,
+  ),
+  Match.exhaustive,
+)
 
 const siblingPlace: Record<Sibling, (where: string) => string> = {
   section: (line) => `Another section of this loom, on line ${line},`,
@@ -258,26 +340,52 @@ const disambiguation = (paths: ReadonlyArray<string>): string =>
   Array.match(paths, {
     onEmpty: () => 'Rename one of them.',
     onNonEmpty: (all) =>
-      `Write the path to the one you mean: ${Array.join(
-        Array.map(all, (path) => `\`${path}\``),
-        ' or ',
-      )}.`,
+      `Write the path to the one you mean: ${all.map((path) => `\`${path}\``).join(' or ')}.`,
   })
 
 const fileList = (files: ReadonlyArray<string>): string =>
-  Array.join(
-    Array.map(files, (file) => `\`${file}\``),
-    ' and ',
-  )
+  files.map((file) => `\`${file}\``).join(' and ')
 
 const emitted = (files: ReadonlyArray<string>): string =>
   Array.isReadonlyArrayNonEmpty(files) ? `It emits ${fileList(files)}.` : 'It emits no file of its own.'
 
 const composeInstead =
-  'Take `Reference` off the anchor and move it out of the import, so it composes the section.'
+  'Take `Module` off the anchor and move it out of the import, so it composes the section.'
+
+const withoutFileText = Match.fn(
+  (
+    _within: {
+      readonly name: string
+      readonly files: ReadonlyArray<string>
+    },
+    landed: { readonly here: boolean; readonly count: number },
+  ) => landed,
+).pipe(
+  Match.withReturnType<string>(),
+  Match.when(
+    { here: true },
+    (_landed, { name }) =>
+      `\`${name}\` lands in the file this anchor stands in, so no path can name it. ${composeInstead}`,
+  ),
+  Match.when(
+    { count: 0 },
+    (_landed, { name }) =>
+      `\`${name}\` has no sink and lands in no file, so no path can name it. ${composeInstead}`,
+  ),
+  Match.orElse(
+    (_landed, { name, files }) =>
+      `\`${name}\` has no sink and lands in ${fileList(files)}, so no one path names it. ${composeInstead}`,
+  ),
+)
+
+const lineEndings: { readonly [Kind in EolKind]: string } = {
+  lf: 'LF (Unix)',
+  crlf: 'CRLF (Windows)',
+  cr: 'CR (classic Mac)',
+}
 
 export const describe = (fault: LoomFault): Note =>
-  Match.valueTags(fault, {
+  matchFault(fault, {
     UnclosedDelimiter: ({ expected }) =>
       error(`This is never closed. Add \`${expected}\` on the same line.`),
     EmptyLabel: ({ construct }) => error(empty[construct]),
@@ -321,6 +429,10 @@ export const describe = (fault: LoomFault): Note =>
       warning(
         `No loom opens the book \`${name}\`. Write its book loom, a loom whose frontmatter holds only \`Book: ${name}\`.`,
       ),
+    UnservedLanguage: ({ language }) =>
+      warning(
+        `No language service of this workspace serves \`${language}\`, so the editor checks none of its code. The code tangles all the same. Turn the language on with \`loom add ${language}\`.`,
+      ),
     CrossLanguageAnchor: ({ name, host, found }) =>
       error(
         `\`${name}\` holds ${found} code, but this section holds ${host}. A section composes code of its own language only.`,
@@ -328,14 +440,25 @@ export const describe = (fault: LoomFault): Note =>
     StrayFragment: ({ value }) =>
       error(`This line has no place for \`${value}\`, so Loom would ignore it. Remove it.`),
     RepeatedKey: ({ key }) => error(`\`${key}\` is written twice in these braces. Keep one.`),
-    LabelBesideParameter: ({ label }) =>
+    LabelBesideParameter: ({ label, key }) =>
       error(
-        `A label stands alone only in braces that hold nothing else. Write it in full here, as \`kind="${label}"\`.`,
+        `A label stands alone only in braces that hold nothing else. Write it in full here, as \`${key}="${label}"\`.`,
       ),
     UnknownKey: ({ key, keys, on }) =>
       error(`${cap(bearer[on])} takes no \`${key}\` key. It takes ${knownList(keys)}.`),
     UnknownKind: ({ kind, kinds, on }) =>
       error(`${cap(bearer[on])} takes no \`${kind}\` kind. It takes ${knownList(kinds)}.`),
+    KindOutsideLoom: ({ kind, looms }) =>
+      error(
+        `A section of the \`${kind}\` kind belongs in a loom of the ${orList(looms)} kind. Move the section there, or take the kind off its heading.`,
+      ),
+    NumberOnKind: ({ kind }) =>
+      error(`A loom of the \`${kind}\` kind takes no number. Take the number off this line.`),
+    RenamedKind: ({ kind, now }) =>
+      error(`The \`${kind}\` kind is now called \`${now}\`. Write \`${now}\`.`),
+    ManyValues: ({ key }) =>
+      error(`\`${key}\` takes one value, and these braces give it several. Keep one.`),
+    WrongValue: ({ key, value, unread }) => error(wrongValue(key, value, unread)),
     MissingSymbol: ({ name, section, trope }) =>
       error(
         trope === undefined
@@ -343,7 +466,9 @@ export const describe = (fault: LoomFault): Note =>
           : `\`${section}\` declares no \`${name}\`, though the \`${trope}\` trope promises it. Declare it in \`${section}\`, or take it out of \`provides\` on the trope box.`,
       ),
     StrayTarget: ({ target }) =>
-      error(`Only a reference names a file, and this anchor composes code. Remove \`${target}\`.`),
+      error(
+        `Only an anchor of the \`Module\` kind names a file, and this anchor composes code. Remove \`${target}\`.`,
+      ),
     NoSuchFile: ({ name, file, files }) =>
       error(`\`${name}\` emits no \`${file}\`. ${emitted(files)}`),
     SeveralFiles: ({ name, files }) =>
@@ -352,28 +477,13 @@ export const describe = (fault: LoomFault): Note =>
       ),
     SectionWithoutFile: ({ name, files, here }) =>
       error(
-        Match.value({ here, count: files.length }).pipe(
-          Match.when(
-            { here: true },
-            () =>
-              `\`${name}\` lands in the file this reference stands in, so no path can name it. ${composeInstead}`,
-          ),
-          Match.when(
-            { count: 0 },
-            () =>
-              `\`${name}\` has no sink and lands in no file, so no path can name it. ${composeInstead}`,
-          ),
-          Match.orElse(
-            () =>
-              `\`${name}\` has no sink and lands in ${fileList(files)}, so no one path names it. ${composeInstead}`,
-          ),
-        ),
+        withoutFileText({ name, files }, { here, count: files.length }),
       ),
     UnsettledModule: ({ name, declared }) =>
       information(
         declared
-          ? `\`${name}\` emits no file yet, so this reference names no module.`
-          : `Nothing is called \`${name}\` yet, so this reference names no module.`,
+          ? `\`${name}\` emits no file yet, so this anchor names no module.`
+          : `Nothing is called \`${name}\` yet, so this anchor names no module.`,
       ),
     SpecifierUnknown: ({ name, language, reason }) =>
       error(`The ${language} package can't write the path to \`${name}\`. ${reason}`),
@@ -421,9 +531,15 @@ export const describe = (fault: LoomFault): Note =>
           : `Chapter \`${chapter}\` is private to the \`${trope}\` trope, which has no entries yet.`,
       ),
     UnusedSection: ({ name }) => warning(`\`${name}\` is never used across the corpus.`),
+    DriftedReference: ({ name }) =>
+      warning(`\`${name}\` has changed since this reference to it was approved.`),
     FileInDiscussion: () =>
       error(
         'A discussion writes no file, so it takes no sink or `{Tangle}`. Remove it, or move the section into a chapter.',
+      ),
+    FileInKind: ({ kind }) =>
+      error(
+        `A loom of the \`${kind}\` kind writes no file, so it takes no sink or \`{Tangle}\`. Remove it, or move the section into a chapter.`,
       ),
     CodeInProse: () =>
       error(
@@ -437,9 +553,25 @@ export const describe = (fault: LoomFault): Note =>
       error(
         `\`${name}\` is a concept, and a concept holds no code. Name the section whose code you mean.`,
       ),
+    CodeInKind: ({ kind, of }) =>
+      error(
+        `A ${of} of the \`${kind}\` kind holds no code. Quote this code in a fence, or move it to ${codeHome[of]}.`,
+      ),
+    KindWithoutCode: ({ name, kind, of }) =>
+      error(
+        `\`${name}\` ${heldIn[of]} of the \`${kind}\` kind, which holds no code. Name the section whose code you mean.`,
+      ),
+    MisplacedAnchor: ({ kind, standsIn }) =>
+      error(
+        `An anchor of the \`${kind}\` kind belongs in ${standsIn}, and this one stands in ${otherPlace[standsIn]}. Move it into ${standsIn}.`,
+      ),
     UnresolvedLink: ({ name }) =>
       warning(
         `Nothing is called \`${name}\`, so this link leads nowhere. Name a section, a chapter, or a form of a concept.`,
+      ),
+    UnresolvedReference: ({ key, name }) =>
+      warning(
+        `\`${key}\` names \`${name}\`, and no section or chapter is called that. Name one that exists.`,
       ),
     ConclusionOutsideTopic: () =>
       error(
@@ -452,6 +584,10 @@ export const describe = (fault: LoomFault): Note =>
     UnclosedFence: ({ fence }) =>
       error(
         `Nothing closes this fence, so its code runs to the end of the loom. Close it with \`${fence}\` on a line of its own, at the same column.`,
+      ),
+    MixedLineEndings: ({ primary, found, primaryLine, foundLine }) =>
+      error(
+        `This loom ends its lines in two ways: line ${primaryLine} with ${lineEndings[primary]} and line ${foundLine} with ${lineEndings[found]}. End every line the same way.`,
       ),
     ColonRun: ({ colons }) =>
       error(`A box line starts with three colons, not ${colons.length}. Write \`:::\`.`),
@@ -482,6 +618,22 @@ export const describe = (fault: LoomFault): Note =>
           : `No single section or chapter is called \`${target}\`, so the \`${name}\` trope points nowhere yet.`,
       ),
     KeyOutsideTrope: ({ key }) => error(`Only a trope box takes the \`${key}\` key.`),
+    UnreadBody: ({ kind, format, reason }) =>
+      error(
+        reason === undefined
+          ? `A \`${kind}\` box holds ${formatName[format]}, and this body is not ${formatName[format]}.`
+          : `A \`${kind}\` box holds ${formatName[format]}, and this body is not ${formatName[format]}: ${reason}.`,
+      ),
+    MissingField: ({ kind, field }) =>
+      error(`A \`${kind}\` box needs a \`${field}\` field. Add it.`),
+    UnknownField: ({ kind, field }) =>
+      error(`A \`${kind}\` box takes no \`${field}\` field. Remove it.`),
+    WrongField: ({ kind, field, reason }) =>
+      error(
+        field === ''
+          ? `This body does not fit a \`${kind}\` box. ${reason}.`
+          : `\`${field}\` does not fit a \`${kind}\` box. ${reason}.`,
+      ),
     StaleSummary: ({ of, name }) => {
       const copy = copyWords[of]
       return warning(
@@ -496,58 +648,60 @@ export const describe = (fault: LoomFault): Note =>
 
 const statusOf = (severity: Severity): Health['status'] => (severity === 'info' ? 'ok' : severity)
 
-export const fixesOf = (fault: LoomFault): ReadonlyArray<Fix> =>
-  Match.value(fault).pipe(
-    Match.tag('AmbiguousAnchor', ({ paths }) =>
-      Array.map(paths, (path): Fix => ({ title: `Write the path \`${path}\``, text: path })),
+export const fixesOf: (fault: LoomFault) => ReadonlyArray<Fix> = Match.type<LoomFault>().pipe(
+  Match.tag('AmbiguousAnchor', ({ paths }) =>
+    paths.map((path): Fix => ({ title: `Write the path \`${path}\``, text: path })),
+  ),
+  Match.tag('UnresolvedAnchor', ({ name, declaration, settleAt }) => [
+    ...Option.toArray(
+      Option.map(Option.fromNullishOr(declaration), (declared): Fix => ({
+        title: `Declare the section \`${name}\``,
+        text: declared.text,
+        at: declared.at,
+      })),
     ),
-    Match.tag('UnresolvedAnchor', ({ name, declaration, settleAt }) => [
-      ...Option.toArray(
-        Option.map(Option.fromNullishOr(declaration), (declared): Fix => ({
-          title: `Declare the section \`${name}\``,
-          text: declared.text,
-          at: declared.at,
-        })),
-      ),
-      ...Option.toArray(
-        Option.map(Option.fromNullishOr(settleAt), (at): Fix => ({
-          title: `Mark \`${name}\` to be settled`,
-          text: `{${settleKind}}`,
-          at,
-        })),
-      ),
-    ]),
-    Match.tag('SettledLabel', ({ label }): ReadonlyArray<Fix> => [
-      { title: 'Remove the `{To be settled}` label', text: '', at: label },
-    ]),
-    Match.tag('LabelBesideParameter', ({ label }): ReadonlyArray<Fix> => [
-      { title: `Write \`${label}\` in full`, text: `kind="${label}"` },
-    ]),
-    Match.tag('StrayTarget', ({ target, at }): ReadonlyArray<Fix> => [
-      { title: `Remove \`${target}\``, text: '', at },
-    ]),
-    Match.tag('NoSuchFile', ({ files, at }) =>
-      Array.map(files, (file): Fix => ({ title: `Name \`${file}\``, text: `(${file})`, at })),
+    ...Option.toArray(
+      Option.map(Option.fromNullishOr(settleAt), (at): Fix => ({
+        title: `Mark \`${name}\` to be settled`,
+        text: `{${settleKind}}`,
+        at,
+      })),
     ),
-    Match.tag('SeveralFiles', ({ files, at }) =>
-      Array.map(files, (file): Fix => ({ title: `Name \`${file}\``, text: `(${file})`, at })),
-    ),
-    Match.tag('TangleBesideSink', ({ specifier }): ReadonlyArray<Fix> => [
-      { title: 'Remove `{Tangle}`', text: '', at: specifier },
-    ]),
-    Match.tag('ColonRun', (): ReadonlyArray<Fix> => [{ title: 'Write `:::`', text: ':::' }]),
-    Match.tag('UnwrittenLoom', ({ kind, name, opening }): ReadonlyArray<Fix> => [
-      {
-        title: `Open the ${kind.toLowerCase()} \`${name}\``,
-        text: opening.text,
-        file: opening.file,
-      },
-    ]),
-    Match.tag('StaleSummary', ({ of, name, summary, at }): ReadonlyArray<Fix> => [
-      { title: `Copy the ${copyWords[of]} of \`${name}\``, text: summary, at },
-    ]),
-    Match.orElse((): ReadonlyArray<Fix> => []),
-  )
+  ]),
+  Match.tag('SettledLabel', ({ label }): ReadonlyArray<Fix> => [
+    { title: 'Remove the `{To be settled}` label', text: '', at: label },
+  ]),
+  Match.tag('LabelBesideParameter', ({ label, key }): ReadonlyArray<Fix> => [
+    { title: `Write \`${label}\` in full`, text: `${key}="${label}"` },
+  ]),
+  Match.tag('RenamedKind', ({ now }): ReadonlyArray<Fix> => [
+    { title: `Write \`${now}\``, text: now },
+  ]),
+  Match.tag('StrayTarget', ({ target, at }): ReadonlyArray<Fix> => [
+    { title: `Remove \`${target}\``, text: '', at },
+  ]),
+  Match.tag('NoSuchFile', ({ files, at }) =>
+    files.map((file): Fix => ({ title: `Name \`${file}\``, text: `(${file})`, at })),
+  ),
+  Match.tag('SeveralFiles', ({ files, at }) =>
+    files.map((file): Fix => ({ title: `Name \`${file}\``, text: `(${file})`, at })),
+  ),
+  Match.tag('TangleBesideSink', ({ specifier }): ReadonlyArray<Fix> => [
+    { title: 'Remove `{Tangle}`', text: '', at: specifier },
+  ]),
+  Match.tag('ColonRun', (): ReadonlyArray<Fix> => [{ title: 'Write `:::`', text: ':::' }]),
+  Match.tag('UnwrittenLoom', ({ kind, name, opening }): ReadonlyArray<Fix> => [
+    {
+      title: `Open the ${kind.toLowerCase()} \`${name}\``,
+      text: opening.text,
+      file: opening.file,
+    },
+  ]),
+  Match.tag('StaleSummary', ({ of, name, summary, at }): ReadonlyArray<Fix> => [
+    { title: `Copy the ${copyWords[of]} of \`${name}\``, text: summary, at },
+  ]),
+  Match.orElse((): ReadonlyArray<Fix> => []),
+)
 
 const diagnosticOf = (note: Note, position: Position, fixes: ReadonlyArray<Fix>): Diagnostic =>
   Array.isReadonlyArrayNonEmpty(fixes)

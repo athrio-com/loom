@@ -1,0 +1,28 @@
+storage: ./storage
+
+max_body_size: 100mb
+
+auth:
+  htpasswd:
+    file: ./htpasswd
+    max_users: 1
+
+uplinks:
+  npmjs:
+    url: https://registry.npmjs.org/
+
+packages:
+  '@athrio/loom-{darwin,linux,win32}-*':
+    access: $all
+    publish: $authenticated
+    unpublish: $authenticated
+  '@athrio/*':
+    access: $all
+    publish: $authenticated
+    unpublish: $authenticated
+    proxy: npmjs
+  '**':
+    access: $all
+    proxy: npmjs
+
+log: { type: stdout, format: pretty, level: warn }

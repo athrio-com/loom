@@ -34,9 +34,9 @@ const banner = Console.log(`\n${teal(wordmark)}\n   ${dim('a literate framework'
 
 The `tangle` command emits a file's source, once or on every change. It resolves the path against the working directory and hands it to the tangler, which walks the looms there, emits each output, and records what it wrote in the lock. `reportWritten` logs every path it produced, or a plain note when a loom has no `{path}` sink to emit.
 
-Without `--watch` the command runs once. `tangleOnce` tangles and reports, and when the tangler refuses a broken corpus — an unresolved `::[…]` anchor would otherwise drop silently from the output — it prints the error and exits non-zero, writing nothing.
+Without `--watch` the command runs once. The function `tangleOnce` tangles and reports. The tangler refuses a broken corpus, since an unresolved `::[…]` anchor would otherwise drop silently from the output. The command then fails with the tangler's error and writes nothing. The section "Telling a failure" prints that error and sets the exit code, as it does for every command.
 
-With `--watch` the command stays running. `tangleWatch` drains the tangler's watch stream, reports each pass the same way, and re-tangles as the looms change. A pass that fails prints its error and the watch goes on, since a syntax error mid-edit is ordinary and the next save recovers it — the exit that ends the one-shot run would end the session here.
+With `--watch` the command stays running. The function `tangleWatch` drains the tangler's watch stream, reports each pass the same way, and re-tangles as the looms change. A pass that fails is told with the function `tell`, which prints a failure and leaves the exit code alone, and the watch goes on. A syntax error mid-edit is ordinary and the next save recovers it, so the failure that ends the one-shot run must not end the session here.
 
 =>
 
@@ -52,11 +52,7 @@ const tangleOnce = (file: string) =>
     const tangler = yield* LoomTangler
     const written = yield* tangler.tangle(resolvePath(process.cwd(), file))
     yield* reportWritten(written)
-  }).pipe(
-    Effect.catchTag('TangleError', (e) =>
-      Console.error(e.message).pipe(Effect.andThen(Effect.sync(() => void (process.exitCode = 1)))),
-    ),
-  )
+  })
 
 const tangleWatch = (file: string) =>
   Effect.gen(function* () {
@@ -64,10 +60,7 @@ const tangleWatch = (file: string) =>
     yield* Console.log(`loom: watching ${file} — re-tangling on change`)
     yield* Stream.runForEach(
       tangler.watch(resolvePath(process.cwd(), file)),
-      Result.match({
-        onSuccess: reportWritten,
-        onFailure: (error: TangleError) => Console.error(error.message),
-      }),
+      Result.match({ onSuccess: reportWritten, onFailure: tell }),
     )
   })
 
@@ -75,7 +68,7 @@ const tangle = (file: string, watch: boolean) => (watch ? tangleWatch(file) : ta
 
 ## Listing orphans
 
-The `orphans` command lists the files that lost their host, one path per line and nothing else, so a shell can act on them — `loom orphans | xargs rm` removes every one. It takes no path: the lock covers the whole workspace, so the command does too, found from the working directory. It reads the lock, tangles every loom the project holds to see what is still produced, and prints the recorded paths the build no longer yields. With `--prune` it removes them itself and rewrites the lock, instead of leaving removal to a pipe. Either way a broken corpus prints its error to standard error, exits non-zero, and lists no path, so a pipe into `rm` deletes nothing when the build is not whole.
+The `orphans` command lists the files that lost their host, one path per line and nothing else, so a shell can act on them — `loom orphans | xargs rm` removes every one. It takes no path: the lock covers the whole workspace, so the command does too, found from the working directory. It reads the lock, tangles every loom the project holds to see what is still produced, and prints the recorded paths the build no longer yields. With `--prune` it removes them itself and rewrites the lock, instead of leaving removal to a pipe. Either way a broken corpus fails the command with the tangler's error. The command then lists no path, so a pipe into `rm` deletes nothing when the build is not whole.
 
 =>
 
@@ -91,11 +84,7 @@ const orphans = (prune: boolean) =>
       const found = yield* tangler.orphans(process.cwd())
       yield* Effect.forEach(found, (path) => Console.log(path))
     }
-  }).pipe(
-    Effect.catchTag('TangleError', (e) =>
-      Console.error(e.message).pipe(Effect.andThen(Effect.sync(() => void (process.exitCode = 1)))),
-    ),
-  )
+  })
 
 ## Weaving a corpus
 
@@ -130,24 +119,137 @@ const refresh = (file: string) =>
       : Console.log('loom: every box is in step')
   })
 
+## Approving a loom's references
+
+The `approve` command approves references that point into another loom, as the section each points to stands now. The compiler records a relation for each and keeps the relations in the workspace, as the chapter "Fingerprints on relations" describes.
+
+The command names what to approve by a path, from one reference up to the corpus. A loom's path followed by a colon and a line, as in `billing.loom:12`, names the references that stand on that line. A loom's path alone names every reference of the loom, and a folder names every reference of the looms it holds, so the corpus folder names them all. `chosenAt` reads the path and the line apart, and `onLine` gives the test that chooses the references of a line, or every reference when no line is named.
+
+The command says how many references it approved, and says so when it found none to approve. A workspace that cannot keep relations, as remote storage cannot, makes the command fail with the reason.
+
+=>
+
+const chosenAt = (
+  target: string,
+): { readonly path: string; readonly line: Option.Option<number> } =>
+  Option.match(Option.fromNullishOr(/^(.*):(\d+)$/.exec(target)), {
+    onNone: () => ({ path: target, line: Option.none<number>() }),
+    onSome: (found) => ({ path: found[1] ?? target, line: Option.some(Number(found[2])) }),
+  })
+
+const onLine =
+  (line: Option.Option<number>) =>
+  (reference: { readonly at: { readonly start: { readonly line: number } } }): boolean =>
+    Option.match(line, {
+      onNone: () => true,
+      onSome: (named) => reference.at.start.line === named,
+    })
+
+const approve = (target: string) =>
+  Effect.gen(function* () {
+    const compiler = yield* LoomCompiler
+    const { path, line } = chosenAt(target)
+    const looms = yield* loomsCoveredBy(resolvePath(process.cwd(), path))
+    const approved = yield* Effect.forEach(looms, (loom) => compiler.approve(loom, onLine(line)))
+    const count = approved.flat().length
+    yield* count === 0
+      ? Console.log(`loom: found no reference to approve at ${target}`)
+      : Console.log(`loom: approved ${count} ${count === 1 ? 'reference' : 'references'}`)
+  })
+
+## Reviewing what drifted
+
+The `review` command lists the approved references that have drifted, so an author or an agent can read what changed and approve again. It takes the path `approve` takes: a loom, a loom and a line, or a folder. With no path it reviews every loom under the working directory.
+
+The compiler gives the relations of each loom the path covers. `driftsIn` groups the drifted ones by the section that changed, as the chapter "Fingerprints on relations" describes. The path says where the references stand, so a changed section may lie in a loom outside it.
+
+`reviewedFrom` writes one group the way the command shows it. The changed section goes by its title and its loom. Each reference goes by the path and line that `approve` takes, as `at`, beside the `kind` of its relation and the name the reference writes, as `to`. Paths are written from the working directory.
+
+`reviewText` gives what the command prints. For a person it is `driftText` for each changed section, a line for the section with a line for each reference beneath it, and a blank line between two sections. With `--json` it is the same groups as JSON, for an agent. When nothing has drifted the command says so, and the JSON is an empty list.
+
+With `--check` the command exits non-zero when anything has drifted. A CI step can then hold a book to its approvals, as `loom format --check` holds it to its format.
+
+=>
+
+type Reviewed = {
+  readonly loom: string
+  readonly section: string
+  readonly references: ReadonlyArray<{
+    readonly at: string
+    readonly kind: string
+    readonly to: string
+  }>
+}
+
+const reviewedFrom =
+  (cwd: string) =>
+  (drift: Drift): Reviewed => ({
+    loom: relative(cwd, drift.loom),
+    section: drift.section,
+    references: drift.relations.map((relation) => ({
+      at: `${relative(cwd, relation.loom)}:${relation.at.start.line}`,
+      kind: relation.kind,
+      to: relation.to,
+    })),
+  })
+
+const driftText = (drift: Reviewed): string =>
+  [
+    `\`${drift.section}\` in ${drift.loom} has changed since these references to it were approved:`,
+    ...drift.references.map((reference) => `  ${reference.at}  ${reference.kind}`),
+  ].join('\n')
+
+const reviewText = Match.fn(
+  (
+    drifts: ReadonlyArray<Reviewed>,
+    json: boolean,
+  ) => ({ json, drifted: Array.isReadonlyArrayNonEmpty(drifts) }),
+).pipe(
+  Match.withReturnType<string>(),
+  Match.when({ json: true }, (_facts, drifts) => JSON.stringify(drifts, null, 2)),
+  Match.when({ drifted: false }, () => 'loom: no approved reference has drifted'),
+  Match.orElse((_facts, drifts) => drifts.map(driftText).join('\n\n')),
+)
+
+const review = (target: Option.Option<string>, json: boolean, check: boolean) =>
+  Effect.gen(function* () {
+    const compiler = yield* LoomCompiler
+    const cwd = process.cwd()
+    const { path, line } = chosenAt(Option.getOrElse(target, () => '.'))
+    const looms = yield* loomsCoveredBy(resolvePath(cwd, path))
+    const relations = yield* Effect.forEach(looms, (loom) => compiler.relations(loom))
+    const drifts = driftsIn(relations.flat().filter(onLine(line)))
+    yield* Console.log(reviewText(drifts.map(reviewedFrom(cwd)), json))
+    if (check && Array.isReadonlyArrayNonEmpty(drifts)) yield* exitNonZero
+  })
+
 ## Formatting looms
 
 The `format` command formats looms the way an editor formats the one it has open: every prose paragraph on one line, and every code section laid out by its language's formatter. It takes a file or a folder, resolves it against the working directory, and lets `LoomFormatter` name the looms the path covers. Each loom it changes is rewritten in place and reported. With `--check` it rewrites nothing. It names each loom that would change, and exits non-zero when any would, so a CI step can hold a project to its format.
 
+The command reads each loom through the tangler's function `readText`, which fails with the error `ReadError` when the disk refuses the loom. The function `writing` runs one write of the command line, and fails with the tangler's error `NotWritten` when the disk refuses it. The commands `init`, `helix` and `nvim` write through it too, so a folder Loom may not write to is told by name. Those three also read a file that may not be there yet, an `.editorconfig` or an editor's own configuration. The function `readIfThere` reads such a file through `readText` when it exists, and gives nothing when it does not.
+
 =>
+
+const writing = <A>(path: string, write: (path: string) => A): Effect.Effect<A, NotWritten> =>
+  Effect.try({ try: () => write(path), catch: (cause) => new NotWritten({ path, cause }) })
+
+const readIfThere = (fs: FileSystem.FileSystem, path: string) =>
+  existsSync(path) ? Effect.map(readText(fs, path), Option.some) : Effect.succeedNone
 
 const format = (path: string, check: boolean) =>
   Effect.gen(function* () {
     const formatter = yield* LoomFormatter
+    const fs = yield* FileSystem.FileSystem
     const target = resolvePath(process.cwd(), path)
     const languages = yield* formatLanguages(target)
-    const looms = yield* formatter.looms(target)
+    const looms = yield* loomsCoveredBy(target)
     const changed = yield* Effect.filter(looms, (loom) =>
       Effect.gen(function* () {
-        const text = yield* Effect.sync(() => readFileSync(loom, 'utf8'))
+        const text = yield* readText(fs, loom)
         const formatted = yield* formatter.format(loom, text, languages)
         if (formatted === text) return false
-        if (!check) yield* Effect.sync(() => writeFileSync(loom, formatted))
+        if (!check) yield* writing(loom, (file) => writeFileSync(file, formatted))
         return true
       }),
     )
@@ -158,7 +260,7 @@ const format = (path: string, check: boolean) =>
           (loom) => Console.log(`loom: ${check ? 'would format' : 'formatted'} ${loom}`),
           { discard: true },
         )
-    if (check && changed.length > 0) yield* Effect.sync(() => void (process.exitCode = 1))
+    if (check && changed.length > 0) yield* exitNonZero
   })
 
 ~
@@ -243,6 +345,7 @@ const init = (dir: Option.Option<string>) =>
       Option.getOrElse(dir, () => '.'),
     )
     const config = yield* LoomConfig
+    const fs = yield* FileSystem.FileSystem
     yield* banner
 
     const configFile = resolvePath(root, '.loom', 'config.yaml')
@@ -270,8 +373,8 @@ const init = (dir: Option.Option<string>) =>
         primary: language,
         ignore: [],
       })
-      yield* Effect.sync(() =>
-        writeFileSync(resolvePath(root, '.loom', '.gitignore'), 'services/\n'),
+      yield* writing(resolvePath(root, '.loom', '.gitignore'), (file) =>
+        writeFileSync(file, 'services/\n'),
       )
       yield* Console.log(
         `\n   ${teal('✓')} wrote ${configFile}\n` +
@@ -282,18 +385,16 @@ const init = (dir: Option.Option<string>) =>
 
     const manifest = yield* config.manifest(root)
     const corpusDir = resolvePath(root, manifest?.corpus ?? 'corpus')
-    yield* Effect.sync(() => mkdirSync(corpusDir, { recursive: true }))
+    yield* writing(corpusDir, (dir) => mkdirSync(dir, { recursive: true }))
     yield* Console.log(`   ${teal('✓')} corpus at ${corpusDir}\n`)
 
     const editorconfig = resolvePath(root, '.editorconfig')
-    const current = yield* Effect.sync(() =>
-      existsSync(editorconfig) ? readFileSync(editorconfig, 'utf8') : '',
-    )
+    const current = Option.getOrElse(yield* readIfThere(fs, editorconfig), () => '')
     const block = editorconfigBlock(manifest?.width ?? defaultWidth)
     yield* Option.match(withManagedBlock(current, block), {
       onNone: () => Console.log(`   ${dim(`✓ kept the [*.loom] section in ${editorconfig}`)}\n`),
       onSome: (text) =>
-        Effect.sync(() => writeFileSync(editorconfig, text)).pipe(
+        writing(editorconfig, (file) => writeFileSync(file, text)).pipe(
           Effect.andThen(Console.log(`   ${teal('✓')} wrote ${editorconfig}\n`)),
         ),
     })
@@ -320,7 +421,7 @@ const updateEntries = (
   dir: string,
   key: Entries,
   change: (ids: ReadonlyArray<string>) => ReadonlyArray<string>,
-): Effect.Effect<void> =>
+): Effect.Effect<void, SettingsNotWritten> =>
   Effect.gen(function* () {
     const workspace = workspaceRoot(dir)
     const current = (yield* config.manifest(workspace))?.[key] ?? {}
@@ -334,7 +435,7 @@ const updateEntries = (
 
 ~
 
-A few small pieces serve `loom add` and `loom update`. `activatedIn` reads the ids one map of the configuration turns on. `installNote` says in one line what an install did to a package. `failedInstall` reports an install that failed and sets a non-zero exit. `alreadyOn` is what `loom add` says about a language or a trope that is on already, given the version of its package the store holds.
+A few small pieces serve `loom add` and `loom update`. `activatedIn` reads the ids one map of the configuration turns on. `installNote` says in one line what an install did to a package. `alreadyOn` is what `loom add` says about a language or a trope that is on already, given the version of its package the store holds.
 
 =>
 
@@ -353,9 +454,6 @@ const installNote = (packageName: string, change: PackageInstall): string =>
     Installed: () => `installed ${packageName} ${serviceVersion}`,
     Updated: ({ from }) => `updated ${packageName} from ${from} to ${serviceVersion}`,
   })
-
-const failedInstall = (error: StoreError) =>
-  refuse(`loom: could not install ${error.packageName} — ${String(error.cause)}`)
 
 const alreadyOn = (name: string, state: string, version: Option.Option<string>) =>
   Console.log(
@@ -390,7 +488,7 @@ const addLanguage = (language: string) =>
         `   ${dim(installNote(servicePackage(language), change))}\n` +
         `   ${dim(`store: ${storeDir(dir)}`)}\n`,
     )
-  }).pipe(Effect.catchTag('StoreError', failedInstall))
+  })
 
 const addTrope = (trope: string) =>
   Effect.gen(function* () {
@@ -406,7 +504,7 @@ const addTrope = (trope: string) =>
         `   ${dim(installNote(tropesPackage, change))}\n` +
         `   ${dim(`store: ${storeDir(dir)}`)}\n`,
     )
-  }).pipe(Effect.catchTag('StoreError', failedInstall))
+  })
 
 const removeLanguage = (language: string) =>
   Effect.gen(function* () {
@@ -435,13 +533,19 @@ const remove = (name: string) => (isLoomTrope(name) ? removeTrope(name) : remove
 
 `loom update <name>…` brings the packages of the named languages and tropes to this Loom's version, and `loom update --all` does the same for every activated language and every installed trope. After an upgrade of Loom, the store still holds the packages the older release installed, and this is the step that replaces them. Each name goes through `installService` or `installTropes`, as `installOf` chooses, so a current package stays as it is, one at another version is replaced, and a missing one is installed. A fresh clone is the common case of a missing package, since Git ignores the store. The command reports what it did for each name as it goes.
 
-The command never changes the configuration. A name it is asked to update must be on already, and one that is not is refused with the `loom add` that turns it on, so `update` never activates a language or installs a trope behind the reader's back. An install that fails stops the command with the reason and a non-zero exit, as it does for `loom add`.
+The command never changes the configuration. A name it is asked to update must be on already. The command fails with the error `NotActivated` for the names that are not, and the error's words name the `loom add` that turns each on. So `update` never activates a language or installs a trope behind the reader's back. An install that fails stops the command with the store's error, as it does for `loom add`.
 
-`loom update` alone names nothing, and a reader who types it may well mean Loom itself. So it prints the usage, points to `loom upgrade`, the command that upgrades Loom, and exits non-zero. Naming languages or tropes together with `--all` prints the usage too, since the two ask for different sets.
+The command `loom update` alone names nothing, and a reader who types it may well mean Loom itself. So the command fails with the error `NothingToUpdate`, whose words give the usage and point to `loom upgrade`, the command that upgrades Loom. Naming languages or tropes together with `--all` fails with the error `NamesWithAll`, since the two ask for different sets.
 
 =>
 
-const updateUsage = 'usage: loom update <language or trope>… | loom update --all'
+class NothingToUpdate extends Data.TaggedError('NothingToUpdate')<{}> {}
+
+class NamesWithAll extends Data.TaggedError('NamesWithAll')<{}> {}
+
+class NotActivated extends Data.TaggedError('NotActivated')<{
+  readonly names: ReadonlyArray<string>
+}> {}
 
 const installOf = (name: string, dir: string) =>
   isLoomTrope(name)
@@ -452,15 +556,8 @@ const installOf = (name: string, dir: string) =>
 
 const update = (names: ReadonlyArray<string>, all: boolean) =>
   Effect.gen(function* () {
-    if (names.length === 0 && !all)
-      return yield* refuse(
-        `loom: name the languages or tropes to update, or use --all — ${updateUsage}\n` +
-          '      To upgrade Loom itself, run `loom upgrade`.',
-      )
-    if (names.length > 0 && all)
-      return yield* refuse(
-        `loom: name languages or tropes, or use --all, not both — ${updateUsage}`,
-      )
+    if (names.length === 0 && !all) return yield* Effect.fail(new NothingToUpdate())
+    if (names.length > 0 && all) return yield* Effect.fail(new NamesWithAll())
     const config = yield* LoomConfig
     const dir = process.cwd()
     const on = [
@@ -468,12 +565,7 @@ const update = (names: ReadonlyArray<string>, all: boolean) =>
       ...(yield* activatedIn(config, dir, 'tropes')),
     ]
     const off = names.filter((id) => !on.includes(id))
-    if (off.length > 0)
-      return yield* Effect.forEach(
-        off,
-        (id) => refuse(`loom: ${id} is not activated; \`loom add ${id}\` turns it on`),
-        { discard: true },
-      )
+    if (off.length > 0) return yield* Effect.fail(new NotActivated({ names: off }))
     const ids = all ? on : names
     if (ids.length === 0)
       return yield* Console.log(`\n   ${dim('no languages or tropes are activated')}\n`)
@@ -484,7 +576,7 @@ const update = (names: ReadonlyArray<string>, all: boolean) =>
       ),
     )
     yield* Console.log(`   ${dim(`store: ${storeDir(dir)}`)}\n`)
-  }).pipe(Effect.catchTag('StoreError', failedInstall))
+  })
 
 ## Who installed Loom
 
@@ -539,20 +631,20 @@ const projectAt = (path: string): Option.Option<string> =>
 
 const marked = (mark: RegExp) => (path: string) => mark.test(path)
 
-const installationAt = (path: string, otherwise: Installation): Installation =>
-  Match.value(path).pipe(
-    Match.when(marked(/[\\/]Cellar[\\/]/), () => Installation.Homebrew()),
-    Match.when(marked(/[\\/]\.bun[\\/]/), () => Installation.Bun()),
-    Match.when(marked(/[\\/]pnpm[\\/]/), () => Installation.Pnpm()),
-    Match.when(marked(/[\\/]node_modules[\\/]/), (p) =>
-      Option.match(projectAt(p), {
-        onNone: () => Installation.Npm(),
-        onSome: (root) => Installation.Project({ root, manager: projectManager(root) }),
-      }),
-    ),
-    Match.when(marked(/[\\/]npm[\\/][^\\/]+$/), () => Installation.Npm()),
-    Match.orElse(() => otherwise),
-  )
+const installationAt = Match.fn((path: string, _otherwise: Installation) => path).pipe(
+  Match.withReturnType<Installation>(),
+  Match.when(marked(/[\\/]Cellar[\\/]/), () => Installation.Homebrew()),
+  Match.when(marked(/[\\/]\.bun[\\/]/), () => Installation.Bun()),
+  Match.when(marked(/[\\/]pnpm[\\/]/), () => Installation.Pnpm()),
+  Match.when(marked(/[\\/]node_modules[\\/]/), (p) =>
+    Option.match(projectAt(p), {
+      onNone: () => Installation.Npm(),
+      onSome: (root) => Installation.Project({ root, manager: projectManager(root) }),
+    }),
+  ),
+  Match.when(marked(/[\\/]npm[\\/][^\\/]+$/), () => Installation.Npm()),
+  Match.orElse((_matched, _path, otherwise) => otherwise),
+)
 
 ~
 
@@ -592,11 +684,29 @@ const quoted = (path: string): string => `"${path}"`
 
 ## Upgrading Loom itself
 
-`loom upgrade` replaces the installed Loom with its latest release. Who installed this Loom decides how.
+The command `loom upgrade` replaces the installed Loom with its latest release. Which releases count, and who installed this Loom, decide how.
 
-An installer that owns Loom's files upgrades them too, so the command leaves those files alone and names the installer's own command instead. `installerUpgrade` is that command for each installation. Homebrew upgrades its own package. npm, Bun and pnpm install the latest release for the whole machine, over the one they installed. A project's package manager installs the latest release into the project, from the project's folder. Neither the standalone executable nor a file no installer owns has an installer behind it, so neither has such a command.
+Loom has two lines of releases, and a channel names each line. The public channel holds the releases on npm and on GitHub, which anyone can install. The dev channel holds the dev releases that Part XI describes. A dev release is a build that one machine publishes to a registry running on that same machine, at `http://localhost:4873`, for that machine alone. Its version carries a prerelease, as `0.0.21-dev.4` does, so this Loom knows from its own version which line it belongs to. A dev build reads the dev channel. The `--dev` flag puts a public build on the dev channel too, for the one upgrade that moves it onto that line.
+
+The store of services knows both facts already, since it installs a dev build's services from the dev registry, so the command reads them from there. The constant `devBuild` says whether this Loom is a dev build, and `devRegistry` is the dev registry's address, which the variable `LOOM_DEV_REGISTRY` overrides when a test serves a registry of its own.
 
 {{ version = ${version} }}
+
+=>
+
+const loomVersion = '::[version]'
+
+type Channel = Data.TaggedEnum<{
+  Public: {}
+  Dev: {}
+}>
+const Channel = Data.taggedEnum<Channel>()
+
+const channelOf = (dev: boolean): Channel => (dev || devBuild ? Channel.Dev() : Channel.Public())
+
+~
+
+An installer that owns Loom's files upgrades them too, so the command leaves those files alone and names the installer's own command instead. The function `installerUpgrade` gives that command for each installation. Homebrew upgrades its own package. npm, Bun and pnpm install the channel's latest release for the whole machine, over the one they installed. A project's package manager installs it into the project, from the project's folder. The command names the package as `loomPackage` spells it for the channel. On the public channel that is the package's `latest` tag. On the dev channel it is the `dev` tag, fetched from the dev registry, where a dev build came from. Neither the standalone executable nor a file no installer owns has an installer behind it, so neither has such a command.
 
 =>
 
@@ -607,28 +717,77 @@ const projectCommands: Record<ProjectManager, { readonly add: string; readonly r
   yarn: { add: 'yarn add', remove: 'yarn remove' },
 }
 
-const installerUpgrade = Installation.$match({
-  Executable: () => Option.none<string>(),
-  Unowned: () => Option.none<string>(),
-  Homebrew: () => Option.some('brew upgrade loom'),
-  Npm: () => Option.some('npm install -g @athrio/loom@latest'),
-  Bun: () => Option.some('bun add -g @athrio/loom@latest'),
-  Pnpm: () => Option.some('pnpm add -g @athrio/loom@latest'),
-  Project: ({ root, manager }) =>
-    Option.some(`cd ${quoted(root)} && ${projectCommands[manager].add} @athrio/loom@latest`),
+const loomPackage = Channel.$match({
+  Public: () => '@athrio/loom@latest',
+  Dev: () => `@athrio/loom@dev --registry ${devRegistry}`,
 })
+
+const installerUpgrade = (installation: Installation, channel: Channel): Option.Option<string> =>
+  Installation.$match(installation, {
+    Executable: () => Option.none(),
+    Unowned: () => Option.none(),
+    Homebrew: () => Option.some('brew upgrade loom'),
+    Npm: () => Option.some(`npm install -g ${loomPackage(channel)}`),
+    Bun: () => Option.some(`bun add -g ${loomPackage(channel)}`),
+    Pnpm: () => Option.some(`pnpm add -g ${loomPackage(channel)}`),
+    Project: ({ root, manager }) =>
+      Option.some(`cd ${quoted(root)} && ${projectCommands[manager].add} ${loomPackage(channel)}`),
+  })
 
 ~
 
-The standalone executable replaces itself instead. Every release of Loom on GitHub carries a gzipped executable for each platform Loom builds for, named `loom-<system>-<architecture>.gz`. Beside them sits `SHA256SUMS`, a list of the SHA-256 checksum of each file. The command asks GitHub's API for the latest release and reads the part of its answer that `ReleaseSchema` describes: the release's tag, and the name and address of each file it carries. `LOOM_RELEASES` overrides the address the command asks, which is how a test serves a release of its own.
+The standalone executable replaces itself instead, with the latest release on its channel. It installs that release only when the release is newer than this Loom, so an upgrade never moves Loom back to an older version, on either channel.
 
-The tag is the version with a `v` in front. `versionOrder` compares two versions number by number, so `0.0.10` comes after `0.0.9`. A release no newer than this Loom leaves the executable as it is, and the command says so.
+Newer means what semantic versioning says it means. A version is three numbers, such as `0.0.21`, and may carry a prerelease after a hyphen, such as `-dev.4`. The numbers compare first, one by one, so `0.0.10` comes after `0.0.9`. When the numbers are equal, a prerelease comes before the release it leads up to. So `0.0.21-dev.4` comes after `0.0.20` and before `0.0.21`. Two prereleases of one version compare by their dot-separated parts, which semantic versioning calls identifiers. An identifier made only of digits compares as a number, so `dev.10` comes after `dev.9`, and it comes before any identifier that holds a letter.
+
+The function `precedenceOf` turns a version into the three things `versionOrder` compares, in order: the numbers, a mark that is `1` for a release and `0` for a prerelease, and the identifiers. The function `identifierOf` gives each identifier a kind, `0` for digits and `1` otherwise, so that digits come first. The function `isNewer` asks whether a version comes after this Loom's own.
 
 =>
 
-const loomVersion = '::[version]'
+type Identifier = readonly [kind: number, number: number, text: string]
 
-const releases = process.env.LOOM_RELEASES ?? 'https://api.github.com/repos/athrio-com/loom/releases'
+type Precedence = readonly [
+  numbers: ReadonlyArray<number>,
+  release: number,
+  identifiers: ReadonlyArray<Identifier>,
+]
+
+const identifierOf = (identifier: string): Identifier =>
+  /^\d+$/.test(identifier) ? [0, Number(identifier), ''] : [1, 0, identifier]
+
+const precedenceOf = (version: string): Precedence => {
+  const [numbers = '', ...prerelease] = version.split('-')
+  const identifiers = prerelease
+    .join('-')
+    .split('.')
+    .filter((identifier) => identifier !== '')
+  return [
+    numbers.split('.').map(Number),
+    identifiers.length === 0 ? 1 : 0,
+    identifiers.map(identifierOf),
+  ]
+}
+
+const versionOrder: Order.Order<string> = Order.mapInput(
+  Order.Tuple([
+    Order.Array(Order.Number),
+    Order.Number,
+    Order.Array(Order.Tuple([Order.Number, Order.Number, Order.String])),
+  ]),
+  precedenceOf,
+)
+
+const isNewer = (version: string): boolean =>
+  Order.isGreaterThan(versionOrder)(version, loomVersion)
+
+~
+
+On the public channel the releases live on GitHub. Every release carries a gzipped executable for each platform Loom builds for, named `loom-<system>-<architecture>.gz`. Beside them sits `SHA256SUMS`, a list of the SHA-256 checksum of each file. The command asks GitHub's API for the latest release and reads the part of its answer that `ReleaseSchema` describes: the release's tag, and the name and address of each file it carries. The tag is the version with a `v` in front. The variable `LOOM_RELEASES` overrides the address the command asks, which is how a test serves a release of its own.
+
+=>
+
+const releases =
+  process.env.LOOM_RELEASES ?? 'https://api.github.com/repos/athrio-com/loom/releases'
 
 const ReleaseSchema = Schema.Struct({
   tag_name: Schema.String,
@@ -637,14 +796,9 @@ const ReleaseSchema = Schema.Struct({
 
 type Release = typeof ReleaseSchema.Type
 
-const versionOrder: Order.Order<string> = Order.mapInput(
-  Order.Array(Order.Number),
-  (version: string) => version.split('.').map(Number),
-)
-
 ~
 
-Every request the command makes can fail. The network may be down, GitHub may answer with an error, or the answer may not be a release. Each of these fails with `ReleaseUnreachable`, which names the address that failed and why. `fetched` makes a request and fails unless the answer is a success. `latestRelease` decodes the latest release, and `bytesAt` reads a whole file.
+Every request the command makes can fail. The network may be down, a server may answer with an error, or the answer may not be what the command expects. Each of these fails with `ReleaseUnreachable`, which names the address that failed and why. The function `fetched` makes a request and fails unless the answer is a success. The function `decodedAt` reads an answer as JSON and decodes it with the decoder a caller gives. The effect `latestRelease` decodes the latest release on GitHub with it, and the function `bytesAt` reads a whole file.
 
 =>
 
@@ -665,17 +819,26 @@ const fetched = (url: string): Effect.Effect<Response, ReleaseUnreachable> =>
     ),
   )
 
-const latestRelease: Effect.Effect<Release, ReleaseUnreachable> = Effect.gen(function* () {
-  const url = `${releases}/latest`
-  const response = yield* fetched(url)
-  const body = yield* Effect.tryPromise({
-    try: () => response.json(),
-    catch: (cause) => new ReleaseUnreachable({ url, cause }),
-  })
-  return yield* Schema.decodeUnknownEffect(ReleaseSchema)(body).pipe(
-    Effect.mapError((cause) => new ReleaseUnreachable({ url, cause })),
+const decodedAt = <A>(
+  url: string,
+  decode: (body: unknown) => Effect.Effect<A, Schema.SchemaError>,
+): Effect.Effect<A, ReleaseUnreachable> =>
+  fetched(url).pipe(
+    Effect.flatMap((response) =>
+      Effect.tryPromise({
+        try: () => response.json(),
+        catch: (cause) => new ReleaseUnreachable({ url, cause }),
+      }),
+    ),
+    Effect.flatMap((body) =>
+      decode(body).pipe(Effect.mapError((cause) => new ReleaseUnreachable({ url, cause }))),
+    ),
   )
-})
+
+const latestRelease: Effect.Effect<Release, ReleaseUnreachable> = decodedAt(
+  `${releases}/latest`,
+  Schema.decodeUnknownEffect(ReleaseSchema),
+)
 
 const bytesAt = (url: string): Effect.Effect<Uint8Array, ReleaseUnreachable> =>
   fetched(url).pipe(
@@ -689,9 +852,9 @@ const bytesAt = (url: string): Effect.Effect<Uint8Array, ReleaseUnreachable> =>
 
 ~
 
-`executableName` is the name of the executable this platform needs, with `.exe` on Windows, and `assetName` is that name gzipped, the file the release carries. A release that lacks it, or lacks the list of checksums, fails with `ReleaseLacksAsset`.
+The constant `executableName` is the name of the executable this platform needs, with `.exe` on Windows, and `assetName` is that name gzipped, the file the release carries. A release that lacks it, or lacks the list of checksums, fails with `ReleaseLacksAsset`.
 
-The command checks the download before it writes a byte. It computes the file's SHA-256 checksum and looks it up in the list, where `listedChecksum` finds the line that names the file. A file whose checksum differs from the one listed fails with `ChecksumMismatch`, and the executable stays as it was. The list comes from the same release as the file, so the check catches a download that was cut short or corrupted on the way, but it cannot prove who built the file. That proof needs a signature, which Loom's releases do not carry yet.
+The command checks the download before it writes a byte. It computes the file's checksum and compares it with the checksum the release lists for the file. The function `verified` takes that listed checksum, when the release lists one, and the function that computes the same kind of checksum from the file. A file whose checksum differs from the one listed fails with `ChecksumMismatch`, and the executable stays as it was. On GitHub the list is `SHA256SUMS`, where `listedChecksum` finds the line that names the file, and `sha256Of` computes a file's SHA-256 checksum in the list's hexadecimal form. The list comes from the same release as the file, so the check catches a download that was cut short or corrupted on the way, but it cannot prove who built the file. That proof needs a signature, which Loom's releases do not carry yet.
 
 =>
 
@@ -722,18 +885,20 @@ const assetUrl = (release: Release, asset: string): Effect.Effect<string, Releas
 
 const listedChecksum = (sums: string, asset: string): Option.Option<string> =>
   pipe(
-    sums.split('\n'),
-    Array.map((line) => line.trim().split(/\s+/)),
+    sums.split('\n').map((line) => line.trim().split(/\s+/)),
     Array.findFirst((fields) => fields[1] === asset || fields[1] === `*${asset}`),
     Option.flatMap((fields) => Option.fromNullishOr(fields[0])),
   )
 
+const sha256Of = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
+
 const verified = (
   bytes: Uint8Array,
-  sums: string,
+  listed: Option.Option<string>,
+  checksumOf: (bytes: Uint8Array) => string,
   asset: string,
 ): Effect.Effect<Uint8Array, ChecksumMismatch> =>
-  Option.contains(listedChecksum(sums, asset), createHash('sha256').update(bytes).digest('hex'))
+  Option.contains(listed, checksumOf(bytes))
     ? Effect.succeed(bytes)
     : Effect.fail(new ChecksumMismatch({ asset }))
 
@@ -753,6 +918,122 @@ const unpacked = (archive: Uint8Array): Effect.Effect<Uint8Array, UnpackFailed> 
     try: () => new Uint8Array(gunzipSync(archive)),
     catch: (cause) => new UnpackFailed({ asset: assetName, cause }),
   })
+
+~
+
+A release is then an offer: the version it carries, and the steps that download its executable, check it and unpack it. The steps wait inside the offer, so nothing is downloaded until the command has compared the version with its own and found it newer. The effect `publicOffer` makes the offer from the latest release on GitHub.
+
+=>
+
+type Offer = {
+  readonly version: string
+  readonly executable: Effect.Effect<
+    Uint8Array,
+    ReleaseUnreachable | ReleaseLacksAsset | ChecksumMismatch | UnpackFailed
+  >
+}
+
+const publicOffer: Effect.Effect<Offer, ReleaseUnreachable> = latestRelease.pipe(
+  Effect.map((release): Offer => ({
+    version: release.tag_name.replace(/^v/, ''),
+    executable: Effect.gen(function* () {
+      const archive = yield* assetUrl(release, assetName).pipe(Effect.flatMap(bytesAt))
+      const sums = yield* assetUrl(release, 'SHA256SUMS').pipe(
+        Effect.flatMap(bytesAt),
+        Effect.map((bytes) => new TextDecoder().decode(bytes)),
+      )
+      const checked = yield* verified(archive, listedChecksum(sums, assetName), sha256Of, assetName)
+      return yield* unpacked(checked)
+    }),
+  })),
+)
+
+~
+
+On the dev channel the executable is a package in the dev registry, which each dev release publishes beside Loom's other packages. The constant `executablePackage` names the package for this platform, `@athrio/loom-darwin-x64` on an Intel Mac. The registry describes a package in one JSON document, and `DevPackageSchema` reads the part of it the command needs. The document's `dist-tags` say which version the `dev` tag points to. Under `versions`, each version names its tarball, the address of the packed package, and its integrity, the checksum the registry recorded when the package was published.
+
+The effect `latestDev` reads that document and gives the dev release that the `dev` tag points to. A registry that tags a version it holds no package for fails with `ReleaseLacksAsset`.
+
+=>
+
+const executablePackage = `@athrio/loom-${process.platform}-${process.arch}`
+
+const DevPackageSchema = Schema.Struct({
+  'dist-tags': Schema.Struct({ dev: Schema.String }),
+  versions: Schema.Record(
+    Schema.String,
+    Schema.Struct({ dist: Schema.Struct({ tarball: Schema.String, integrity: Schema.String }) }),
+  ),
+})
+
+type DevRelease = {
+  readonly version: string
+  readonly tarball: string
+  readonly integrity: string
+}
+
+const latestDev: Effect.Effect<DevRelease, ReleaseUnreachable | ReleaseLacksAsset> = decodedAt(
+  `${devRegistry}/${executablePackage.replace('/', '%2f')}`,
+  Schema.decodeUnknownEffect(DevPackageSchema),
+).pipe(
+  Effect.flatMap((held) => {
+    const version = held['dist-tags'].dev
+    return Option.match(Option.fromNullishOr(held.versions[version]), {
+      onNone: () => Effect.fail(new ReleaseLacksAsset({ version, asset: executablePackage })),
+      onSome: ({ dist }) =>
+        Effect.succeed<DevRelease>({ version, tarball: dist.tarball, integrity: dist.integrity }),
+    })
+  }),
+)
+
+~
+
+A tarball is a tar archive compressed with gzip, the form npm packs every package in, and the dev release's executable is the file `loom` inside it. The command checks the tarball against its integrity before it opens it. An integrity is `sha512-` followed by the tarball's SHA-512 checksum in base64, and `integrityOf` computes the same from the downloaded bytes.
+
+Bun reads the archive, and `unpackedFromPackage` takes the executable out of it from its place in the package, `package/loom`. Only the standalone executable reaches this step, since a Loom that an installer owns names the installer's command instead, and the standalone executable always runs on Bun. A package that holds no executable fails with `UnpackFailed`. The effect `devOffer` makes the offer from the latest dev release, and `offerOf` gives the offer of either channel.
+
+=>
+
+const integrityOf = (bytes: Uint8Array): string =>
+  `sha512-${createHash('sha512').update(bytes).digest('base64')}`
+
+const unpackedFromPackage = (tarball: Uint8Array): Effect.Effect<Uint8Array, UnpackFailed> =>
+  Effect.tryPromise({
+    try: () => new Bun.Archive(tarball).files(),
+    catch: (cause) => new UnpackFailed({ asset: executablePackage, cause }),
+  }).pipe(
+    Effect.flatMap((files) =>
+      Option.match(Option.fromNullishOr(files.get('package/loom')), {
+        onNone: () =>
+          Effect.fail(
+            new UnpackFailed({
+              asset: executablePackage,
+              cause: 'the package holds no package/loom',
+            }),
+          ),
+        onSome: (file) =>
+          Effect.tryPromise({
+            try: () => file.bytes(),
+            catch: (cause) => new UnpackFailed({ asset: executablePackage, cause }),
+          }),
+      }),
+    ),
+  )
+
+const devOffer: Effect.Effect<Offer, ReleaseUnreachable | ReleaseLacksAsset> = latestDev.pipe(
+  Effect.map((release): Offer => ({
+    version: release.version,
+    executable: bytesAt(release.tarball).pipe(
+      Effect.flatMap((tarball) =>
+        verified(tarball, Option.some(release.integrity), integrityOf, executablePackage),
+      ),
+      Effect.flatMap(unpackedFromPackage),
+    ),
+  })),
+)
+
+const offerOf: (channel: Channel) => Effect.Effect<Offer, ReleaseUnreachable | ReleaseLacksAsset> =
+  Channel.$match({ Public: () => publicOffer, Dev: () => devOffer })
 
 ~
 
@@ -788,65 +1069,77 @@ const replaceExecutable = (bytes: Uint8Array): Effect.Effect<void, ReplaceFailed
 
 ~
 
-A new Loom expects every service at its own version, and the store still holds the services the old one installed. So once the executable is replaced, the command names `loom update --all`, which brings a workspace's services in step. Each failure prints what went wrong and exits non-zero.
+A new Loom expects every service at its own version, and the store still holds the services the old one installed. So once the executable is replaced, the command names `loom update --all`, which brings a workspace's services in step. On the dev channel the same command serves, since a dev build installs its services from the dev registry by itself. The function `releaseKind` names what the channel releases, for the line that reports a Loom already up to date.
 
 =>
 
-const upgradeStandalone = Effect.gen(function* () {
-  const release = yield* latestRelease
-  const latest = release.tag_name.replace(/^v/, '')
-  if (!Order.isGreaterThan(versionOrder)(latest, loomVersion))
-    return yield* Console.log(
-      `\n   ${teal('✓')} Loom ${loomVersion} is up to date; the latest release is ${latest}\n`,
+const releaseKind = Channel.$match({ Public: () => 'release', Dev: () => 'dev release' })
+
+const upgradeStandalone = (channel: Channel) =>
+  Effect.gen(function* () {
+    const offer = yield* offerOf(channel)
+    if (!isNewer(offer.version))
+      return yield* Console.log(
+        `\n   ${teal('✓')} Loom ${loomVersion} is up to date; the latest ${releaseKind(channel)} is ${offer.version}\n`,
+      )
+    yield* offer.executable.pipe(Effect.flatMap(replaceExecutable))
+    yield* Console.log(
+      `\n   ${teal('✓')} upgraded Loom from ${loomVersion} to ${offer.version}\n` +
+        `   ${dim('run `loom update --all` in each workspace to bring its services along')}\n`,
     )
-  const archive = yield* assetUrl(release, assetName).pipe(Effect.flatMap(bytesAt))
-  const sums = yield* assetUrl(release, 'SHA256SUMS').pipe(
-    Effect.flatMap(bytesAt),
-    Effect.map((bytes) => new TextDecoder().decode(bytes)),
-  )
-  yield* verified(archive, sums, assetName).pipe(
-    Effect.flatMap(unpacked),
-    Effect.flatMap(replaceExecutable),
-  )
-  yield* Console.log(
-    `\n   ${teal('✓')} upgraded Loom from ${loomVersion} to ${latest}\n` +
-      `   ${dim('run `loom update --all` in each workspace to bring its services along')}\n`,
-  )
-})
+  })
 
 ~
 
-`upgrade` lets the installation choose. When `installerUpgrade` names a command, the command prints it, says who installed Loom, and names `loom update --all` as well, since an upgrade through an installer leaves the store just as behind. When it names none, the standalone executable replaces itself.
+The function `upgrade` takes the channel from the `--dev` flag and this Loom's own version, and then lets the installation choose. When `installerUpgrade` names a command, `upgrade` prints it, says who installed Loom, and names `loom update --all` as well, since an upgrade through an installer leaves the store just as behind. When it names none, the standalone executable replaces itself from its channel.
+
+An upgrade that cannot go on fails with the error that stopped it: an address that did not answer, a release that lacks a file, a checksum that does not match, a download that does not unpack, or an executable that cannot be replaced. The section "Telling a failure" words each one.
 
 =>
 
-const upgrade = Effect.gen(function* () {
-  const command = installerUpgrade(thisInstallation)
-  if (Option.isNone(command)) return yield* upgradeStandalone
-  yield* Console.log(
-    `\n   Loom was ${describedInstallation(thisInstallation)}. Upgrade it with:\n\n` +
-      `   ${command.value}\n\n` +
-      `   ${dim('then run `loom update --all` in each workspace to bring its services along')}\n`,
-  )
-}).pipe(
-  Effect.catchTags({
-    ReleaseUnreachable: (error) =>
-      refuse(`loom: could not reach the latest release at ${error.url} — ${String(error.cause)}`),
-    ReleaseLacksAsset: (error) =>
-      refuse(`loom: release ${error.version} carries no ${error.asset}`),
-    ChecksumMismatch: (error) =>
-      refuse(
-        `loom: the checksum of the downloaded ${error.asset} does not match the release's list, so Loom was left as it was`,
-      ),
-    UnpackFailed: (error) =>
-      refuse(`loom: could not unpack ${error.asset} — ${String(error.cause)}`),
-    ReplaceFailed: (error) =>
-      refuse(
-        `loom: could not replace ${error.path} — ${String(error.cause)}\n` +
-          '      Run the install script again, or move Loom somewhere you can write to.',
-      ),
-  }),
+const upgrade = (dev: boolean) =>
+  Effect.gen(function* () {
+    const channel = channelOf(dev)
+    const command = installerUpgrade(thisInstallation, channel)
+    if (Option.isNone(command)) return yield* upgradeStandalone(channel)
+    yield* Console.log(
+      `\n   Loom was ${describedInstallation(thisInstallation)}. Upgrade it with:\n\n` +
+        `   ${command.value}\n\n` +
+        `   ${dim('then run `loom update --all` in each workspace to bring its services along')}\n`,
+    )
+  })
+
+## A dev build that falls behind
+
+A dev release upgrades the `loom` of the machine that made it, as its last step. That step can fail, though, and a terminal may run a `loom` the step never reached. So a dev build checks for a newer dev release whenever it runs a command, and says so when it finds one. The check starts with the command and asks the dev registry for the latest dev release. It gives the registry `noticeWait` to answer, so a command that finishes sooner waits at most that long for the check. When a newer dev release is out, the notice prints one line to standard error after the command's own output, and names `loom upgrade`.
+
+A registry that does not answer leaves the notice out, so a dev build runs as before wherever no registry is running. A public build never asks. Neither `loom upgrade` nor `loom doctor` prints the notice, since each reports a newer dev release itself. The language server runs apart from the commands and never checks.
+
+=>
+
+const noticeWait = '300 millis'
+
+const newerDevRelease: Effect.Effect<Option.Option<string>> = latestDev.pipe(
+  Effect.map(({ version }) => Option.filter(Option.some(version), isNewer)),
+  Effect.orElseSucceed(() => Option.none<string>()),
+  Effect.timeoutOption(noticeWait),
+  Effect.map(Option.flatten),
 )
+
+const noticed = devBuild && !['upgrade', 'doctor'].includes(process.argv[2] ?? '')
+
+const devCheck: Effect.Effect<Option.Option<string>> = noticed
+  ? newerDevRelease
+  : Effect.succeedNone
+
+const devNotice = (newer: Option.Option<string>): Effect.Effect<void> =>
+  Option.match(newer, {
+    onNone: () => Effect.void,
+    onSome: (version) =>
+      Console.error(
+        `\n   ${amber('↑')} dev release ${version} is out, newer than this loom's ${loomVersion}; run \`loom upgrade\`\n`,
+      ),
+  })
 
 ## Reporting the workspace
 
@@ -878,7 +1171,7 @@ const status = Effect.gen(function* () {
 
 ## A check-up for Loom
 
-`loom doctor` looks for what goes wrong around Loom rather than inside it, and pairs each problem it finds with the command that fixes it. It asks four questions. Which `loom` does a terminal run, and who installed it? Does any other `loom` wait on `PATH`? Does the store hold each activated language's service at this Loom's version? Can a project with no TypeScript of its own get the TypeScript 7 Loom fetches for it? The first two concern the machine, so the doctor always asks them. The last two concern a workspace, so the doctor asks them only inside one.
+The command `loom doctor` looks for what goes wrong around Loom rather than inside it, and pairs each problem it finds with the command that fixes it. It asks four questions. Which `loom` does a terminal run, and who installed it? Does any other `loom` wait on `PATH`? Does the store hold each activated language's service at this Loom's version? Can a project with no TypeScript of its own get the TypeScript 7 Loom fetches for it? A dev build adds a fifth question: is a newer dev release out? The questions about the terminal's `loom`, the other looms on `PATH` and the dev release concern the machine, so the doctor always asks them. The questions about services and TypeScript concern a workspace, so the doctor asks them only inside one.
 
 Each answer is a `Finding`. A fine finding notes that something is in order. A problem carries its fix, the command a person runs to put it right, and the type admits no problem without one.
 
@@ -908,14 +1201,13 @@ const isProgram = (file: string): boolean =>
   )
 
 const programsOnPath = (command: string): ReadonlyArray<string> =>
-  pipe(
-    (process.env.PATH ?? '').split(delimiter),
-    Array.filter((folder) => folder !== ''),
-    Array.flatMap((folder) =>
-      Array.map(commandNames(command), (name) => resolvePath(folder, name)),
-    ),
-    Array.filter(isProgram),
-    Array.dedupeWith((one, other) => realOf(one) === realOf(other)),
+  Array.dedupeWith(
+    (process.env.PATH ?? '')
+      .split(delimiter)
+      .filter((folder) => folder !== '')
+      .flatMap((folder) => commandNames(command).map((name) => resolvePath(folder, name)))
+      .filter(isProgram),
+    (one, other) => realOf(one) === realOf(other),
   )
 
 const loomsOnPath = (): ReadonlyArray<string> => programsOnPath('loom')
@@ -936,7 +1228,7 @@ const isThisLoom = (file: string): boolean =>
 
 ~
 
-The doctor's first finding names this Loom, its version, its file, and who installed it. The findings after it read `PATH`.
+The doctor's first finding names this Loom, its version, its file, and who installed it. On a dev build the finding about the latest dev release comes next. The findings after those read `PATH`.
 
 When the first `loom` on `PATH` is this one, all is well. When it is another, a terminal runs that one instead, and its fix removes it. Every later `loom` that is not this one is a problem too. It is a stale copy, and a change to `PATH` could put it first again. Its fix removes it the same way. `installerRemoval` names the command that removes a copy, and it runs the installer's own uninstall, so the installer forgets the copy as well. A file no installer owns has no uninstall, so its removal deletes the file.
 
@@ -981,13 +1273,50 @@ const pathFindings = (looms: ReadonlyArray<string>): ReadonlyArray<Finding> =>
       isThisLoom(first)
         ? Finding.Fine({ note: `a terminal runs this loom, at ${first}` })
         : otherLoom(first, `a terminal runs ${first} instead`),
-      ...pipe(
-        rest,
-        Array.filter((file) => !isThisLoom(file)),
-        Array.map((file) => otherLoom(file, `${file} is on PATH too`)),
-      ),
+      ...rest
+        .filter((file) => !isThisLoom(file))
+        .map((file) => otherLoom(file, `${file} is on PATH too`)),
     ],
   })
+
+~
+
+On a dev build the doctor asks the dev registry for the latest dev release, as the notice does. A newer one is a problem, and `loom upgrade` fixes it. When none is newer, all is well. A registry that does not answer is a problem too, since the doctor then cannot tell, and a dev build installs its language services from that registry as well. Its fix starts the registry, from Loom's repository. A registry that tags a dev release it holds no executable for is a problem that a new dev release fixes. A public build gets none of these findings.
+
+=>
+
+const devReleaseFinding: Effect.Effect<Finding> = latestDev.pipe(
+  Effect.map(({ version }) =>
+    isNewer(version)
+      ? Finding.Problem({
+          note: `dev release ${version} is out, newer than this loom's ${loomVersion}`,
+          fix: 'loom upgrade',
+        })
+      : Finding.Fine({
+          note: `the registry at ${devRegistry} holds no dev release newer than this loom`,
+        }),
+  ),
+  Effect.catchTags({
+    ReleaseUnreachable: () =>
+      Effect.succeed(
+        Finding.Problem({
+          note: `no dev registry answers at ${devRegistry}, so whether a newer dev release is out cannot be told; start the registry from Loom's repository`,
+          fix: 'bun run registry',
+        }),
+      ),
+    ReleaseLacksAsset: ({ version }) =>
+      Effect.succeed(
+        Finding.Problem({
+          note: `the registry at ${devRegistry} tags dev release ${version} but holds no executable for it; release again from Loom's repository`,
+          fix: 'bun run release-local',
+        }),
+      ),
+  }),
+)
+
+const devFindings: Effect.Effect<ReadonlyArray<Finding>> = devBuild
+  ? devReleaseFinding.pipe(Effect.map((finding) => [finding]))
+  : Effect.succeed([])
 
 ~
 
@@ -1013,37 +1342,47 @@ const serviceFindings = (languages: ReadonlyArray<string>, root: string): Readon
     onEmpty: () => [
       Finding.Fine({ note: 'no language is activated, so the store needs no service' }),
     ],
-    onNonEmpty: (ids) => Array.map(ids, (id) => serviceFinding(id, root)),
+    onNonEmpty: (ids) => ids.map((id) => serviceFinding(id, root)),
   })
 
 ~
 
 The last question is the TypeScript 7 that Loom fetches for a project that installs no TypeScript. The language server fetches it the first time such a project asks, once per machine, into `~/.loom/typescript/<version>/`. Only a workspace that turns TypeScript on can ask, so the doctor asks this question only there. A machine that holds the fetched TypeScript already is in order.
 
-On a machine that does not, the fetch still lies ahead. The standalone executable fetches with the Bun it carries, which always runs. The npm package fetches with npm, which fails when npm is not on `PATH`, as on a Linux system whose Node came without it. That failure is the one problem here. The install script fixes it, because the standalone executable needs no npm.
+On a machine that does not, the fetch still lies ahead. The standalone executable fetches with the Bun it carries, which always runs. The npm package fetches with npm, which fails when npm is not on `PATH`, as on a Linux system whose Node came without it. That failure is the one problem here. The install script fixes it, because the standalone executable needs no npm. `fetchFinding` words the finding by what the machine has to fetch with.
 
 =>
 
+const fetchFinding = Match.fn(
+  (
+    _within: {
+      readonly fetchInto: string
+    },
+    has: { readonly standalone: boolean; readonly npm: boolean },
+  ) => has,
+).pipe(
+  Match.withReturnType<Finding>(),
+  Match.when({ standalone: true }, (_has, { fetchInto }) =>
+    Finding.Fine({
+      note: `the language server fetches ${fetchInto} the first time a project with no TypeScript asks`,
+    }),
+  ),
+  Match.when({ npm: true }, (_has, { fetchInto }) =>
+    Finding.Fine({
+      note: `the language server fetches ${fetchInto} with npm the first time a project with no TypeScript asks`,
+    }),
+  ),
+  Match.orElse((_has, { fetchInto }) =>
+    Finding.Problem({
+      note: `the language server has no npm to fetch ${fetchInto} with, for a project with no TypeScript`,
+      fix: installLine,
+    }),
+  ),
+)
+
 const unfetchedTypeScript = (): Finding => {
   const fetchInto = `TypeScript ${typeScriptVersion} into ${fetchedTypeScriptDir(typeScriptVersion)}`
-  return Match.value({ standalone, npm: programsOnPath('npm').length > 0 }).pipe(
-    Match.when({ standalone: true }, () =>
-      Finding.Fine({
-        note: `the language server fetches ${fetchInto} the first time a project with no TypeScript asks`,
-      }),
-    ),
-    Match.when({ npm: true }, () =>
-      Finding.Fine({
-        note: `the language server fetches ${fetchInto} with npm the first time a project with no TypeScript asks`,
-      }),
-    ),
-    Match.orElse(() =>
-      Finding.Problem({
-        note: `the language server has no npm to fetch ${fetchInto} with, for a project with no TypeScript`,
-        fix: installLine,
-      }),
-    ),
-  )
+  return fetchFinding({ fetchInto }, { standalone, npm: programsOnPath('npm').length > 0 })
 }
 
 const typeScriptFinding = (): Finding =>
@@ -1075,23 +1414,25 @@ The doctor prints its findings in two groups, the machine's and then the workspa
 const amber = (s: string): string => `\x1b[38;5;214m${s}${reset}`
 
 const findingLines = (findings: ReadonlyArray<Finding>): string =>
-  Array.map(
-    findings,
-    Finding.$match({
-      Fine: ({ note }) => `   ${teal('✓')} ${note}`,
-      Problem: ({ note, fix }) => `   ${amber('✗')} ${note}\n       ${fix}`,
-    }),
-  ).join('\n')
+  findings
+    .map(
+      Finding.$match({
+        Fine: ({ note }) => `   ${teal('✓')} ${note}`,
+        Problem: ({ note, fix }) => `   ${amber('✗')} ${note}\n       ${fix}`,
+      }),
+    )
+    .join('\n')
 
 const doctor = Effect.gen(function* () {
   const dir = process.cwd()
-  const machine = [thisLoomFinding, ...pathFindings(loomsOnPath())]
+  const dev = yield* devFindings
+  const machine = [thisLoomFinding, ...dev, ...pathFindings(loomsOnPath())]
   const workspace = workspaceOf(dir)
   const inWorkspace = yield* Option.match(workspace, {
     onNone: () => Effect.succeed([] as ReadonlyArray<Finding>),
     onSome: workspaceFindings,
   })
-  const problems = Array.filter([...machine, ...inWorkspace], Finding.$is('Problem')).length
+  const problems = [...machine, ...inWorkspace].filter(Finding.$is('Problem')).length
   yield* Console.log(
     `\n   ${dim('this machine')}\n${findingLines(machine)}\n\n` +
       Option.match(workspace, {
@@ -1101,45 +1442,32 @@ const doctor = Effect.gen(function* () {
   )
   if (problems === 0) return yield* Console.log(`   ${teal('✓')} no problems found\n`)
   yield* Console.log(`   ${problems === 1 ? '1 problem' : `${problems} problems`} found\n`)
-  yield* Effect.sync(() => void (process.exitCode = 1))
+  yield* exitNonZero
 })
 
 ## Setting a workspace variable
 
 `loom set <name> <value>` writes a workspace variable and re-tangles the corpus. Every variable lives under the configuration's `variables`, so the name alone identifies it and the command needs no `variables.` prefix. A variable feeds the value warps that interpolate it, so writing one without re-tangling would leave the composed output — a version in every manifest, say — behind the configuration. This command changes the one value and reconciles the whole corpus to it in a single step.
 
-The name and the value are two arguments with a space between them — `loom set version 0.0.4`, no `=`. A name that is not a plain word of letters, digits, and underscores, or a value written with a leading `=`, is rejected with the usage rather than bound, so a stray `=` never becomes the value. Given good input, the command changes the one variable in `.loom/config.yaml` through the configuration's `edit` method, which leaves every other line of the file as it was written. Then it tangles the corpus directory the configuration names.
+The name and the value are two arguments with a space between them — `loom set version 0.0.4`, no `=`. A name that is not a plain word of letters, digits, and underscores fails the command with the error `NotAVariableName`. The configuration gives both the error and its test, `isVariableName`, so the command and an application's edit judge a name alike. A value written with a leading `=` fails it with the error `ValueOpensOnEquals`, so a stray `=` never becomes the value. Neither binds anything. Given good input, the command changes the one variable in `.loom/config.yaml` through the configuration's `edit` method, which leaves every other line of the file as it was written. Then it tangles the corpus directory the configuration names.
 
 =>
+
+class ValueOpensOnEquals extends Data.TaggedError('ValueOpensOnEquals')<{}> {}
 
 const set = (name: string, value: string) =>
   Effect.gen(function* () {
     const config = yield* LoomConfig
     const tangler = yield* LoomTangler
     const workspace = workspaceRoot(process.cwd())
-    const usage = 'usage: loom set <name> <value>'
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-      yield* Console.error(`loom: \`${name}\` is not a variable name — ${usage}`)
-      yield* Effect.sync(() => void (process.exitCode = 1))
-      return
-    }
-    if (value.startsWith('=')) {
-      yield* Console.error(
-        `loom: a value cannot begin with \`=\`; give the name and value with a space, no \`=\` — ${usage}`,
-      )
-      yield* Effect.sync(() => void (process.exitCode = 1))
-      return
-    }
+    if (!isVariableName(name)) return yield* Effect.fail(new NotAVariableName({ name }))
+    if (value.startsWith('=')) return yield* Effect.fail(new ValueOpensOnEquals())
     const current = yield* config.manifest(workspace)
     yield* config.edit(workspace, ['variables', name], value)
     const corpus = resolvePath(workspace, current?.corpus ?? 'corpus')
     const written = yield* tangler.tangle(corpus)
     yield* Console.log(`loom: set ${name} = ${value} (re-tangled ${written.length} files)`)
-  }).pipe(
-    Effect.catchTag('TangleError', (e) =>
-      Console.error(e.message).pipe(Effect.andThen(Effect.sync(() => void (process.exitCode = 1)))),
-    ),
-  )
+  })
 
 ## The grammar the CLI carries
 
@@ -1159,18 +1487,18 @@ const embeddedGrammar: Effect.Effect<Option.Option<Readonly<Record<string, strin
 
 const unpackedGrammar = (
   files: Readonly<Record<string, string>>,
-): Effect.Effect<string, never, Scope.Scope> =>
+): Effect.Effect<string, NotWritten, Scope.Scope> =>
   Effect.acquireRelease(
-    Effect.sync(() => mkdtempSync(resolvePath(tmpdir(), 'loom-grammar-'))),
+    writing(tmpdir(), (temporary) => mkdtempSync(resolvePath(temporary, 'loom-grammar-'))),
     (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
   ).pipe(
     Effect.tap((dir) =>
       Effect.forEach(
         Object.entries(files),
         ([path, text]) =>
-          Effect.sync(() => {
-            mkdirSync(dirname(resolvePath(dir, path)), { recursive: true })
-            writeFileSync(resolvePath(dir, path), text)
+          writing(resolvePath(dir, path), (file) => {
+            mkdirSync(dirname(file), { recursive: true })
+            writeFileSync(file, text)
           }),
         { discard: true },
       ),
@@ -1196,18 +1524,20 @@ const workspaceGrammar = (): Option.Option<string> =>
     (manifest) => grammarIn(dirname(manifest)),
   )
 
-const shippedGrammar: Effect.Effect<string, GrammarMissing, Scope.Scope> = embeddedGrammar.pipe(
-  Effect.flatMap(
-    Option.match({
-      onSome: unpackedGrammar,
-      onNone: () =>
-        Option.match(workspaceGrammar(), {
-          onNone: () => Effect.fail(new GrammarMissing()),
-          onSome: (dir) => Effect.succeed(dir),
-        }),
-    }),
-  ),
-)
+const shippedGrammar: Effect.Effect<string, GrammarMissing | NotWritten, Scope.Scope> =
+  embeddedGrammar.pipe(
+    Effect.flatMap(
+      Option.match({
+        onSome: (files): Effect.Effect<string, GrammarMissing | NotWritten, Scope.Scope> =>
+          unpackedGrammar(files),
+        onNone: () =>
+          Option.match(workspaceGrammar(), {
+            onNone: () => Effect.fail(new GrammarMissing()),
+            onSome: (dir) => Effect.succeed(dir),
+          }),
+      }),
+    ),
+  )
 
 ~
 
@@ -1247,7 +1577,7 @@ const compileGrammar = (grammar: string, library: string) =>
       ),
     ).pipe(Effect.catchCause(() => Effect.succeed(-1)))
     if (code !== 0) return yield* Effect.fail(new GrammarCompileFailed({ compiler }))
-    yield* Effect.sync(() => renameSync(partial, library))
+    yield* writing(library, (file) => renameSync(partial, file))
   })
 
 ~
@@ -1258,13 +1588,13 @@ A person who chose the standalone executable may well have no C compiler. So the
 
 const grammarLibrary = process.platform === 'win32' ? 'loom.dll' : 'loom.so'
 
-const writeLibrary = (prebuilt: Blob, library: string): Effect.Effect<void> =>
+const writeLibrary = (prebuilt: Blob, library: string): Effect.Effect<void, NotWritten> =>
   Effect.promise(() => prebuilt.arrayBuffer()).pipe(
     Effect.flatMap((bytes) =>
-      Effect.sync(() => {
-        const partial = `${library}.${process.pid}`
+      writing(library, (file) => {
+        const partial = `${file}.${process.pid}`
         writeFileSync(partial, new Uint8Array(bytes), { mode: 0o755 })
-        renameSync(partial, library)
+        renameSync(partial, file)
       }),
     ),
   )
@@ -1277,18 +1607,7 @@ const buildGrammar = (grammar: string, library: string) =>
 
 ~
 
-Each command checks the editor's configuration before it touches anything, so a clash leaves the configuration as it was. It then builds the library, copies the queries, and writes the configuration, reporting each step, and ends by naming the check that confirms the result. A failure prints what went wrong and how to put it right, and exits non-zero. Both commands answer a failed compile with the same advice.
-
-=>
-
-const refuse = (message: string) =>
-  Console.error(message).pipe(Effect.andThen(Effect.sync(() => void (process.exitCode = 1))))
-
-const cannotCompile = (error: GrammarCompileFailed) =>
-  refuse(
-    `loom: could not compile the grammar with \`${error.compiler}\`.\n` +
-      '      Install a C compiler, or name one in the CC variable, then run this again.',
-  )
+Each command checks the editor's configuration before it touches anything, so a clash leaves the configuration as it was. It then builds the library, copies the queries, and writes the configuration, reporting each step, and ends by naming the check that confirms the result.
 
 ## Setting up Helix
 
@@ -1351,44 +1670,30 @@ The command settles `languages.toml` first, then builds the library and copies t
 =>
 
 const helix = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
   const config = helixConfigDir()
   const languagesFile = resolvePath(config, 'languages.toml')
   const grammar = yield* shippedGrammar
-  const current = yield* Effect.sync(() =>
-    existsSync(languagesFile) ? readFileSync(languagesFile, 'utf8') : '',
-  )
+  const current = Option.getOrElse(yield* readIfThere(fs, languagesFile), () => '')
   const languages = yield* withLoomLanguages(languagesFile, current)
 
   const library = resolvePath(config, 'runtime', 'grammars', grammarLibrary)
-  yield* Effect.sync(() => mkdirSync(dirname(library), { recursive: true }))
+  yield* writing(dirname(library), (dir) => mkdirSync(dir, { recursive: true }))
   yield* buildGrammar(grammar, library)
   yield* Console.log(`\n   ${teal('✓')} built the grammar into ${library}`)
 
   const queries = resolvePath(config, 'runtime', 'queries', 'loom')
-  yield* Effect.sync(() =>
-    cpSync(resolvePath(grammar, 'editors', 'helix', 'queries', 'loom'), queries, {
-      recursive: true,
-    }),
+  yield* writing(queries, (dir) =>
+    cpSync(resolvePath(grammar, 'editors', 'helix', 'queries', 'loom'), dir, { recursive: true }),
   )
   yield* Console.log(`   ${teal('✓')} copied the queries into ${queries}`)
 
-  yield* Effect.sync(() => writeFileSync(languagesFile, languages))
+  yield* writing(languagesFile, (file) => writeFileSync(file, languages))
   yield* Console.log(
     `   ${teal('✓')} added Loom to ${languagesFile}\n` +
       `   ${dim('check it with `hx --health loom`')}\n`,
   )
-}).pipe(
-  Effect.scoped,
-  Effect.catchTags({
-    GrammarMissing: () => refuse('loom: this installation of Loom carries no grammar for Helix.'),
-    GrammarCompileFailed: cannotCompile,
-    HelixConfigClash: (error) =>
-      refuse(
-        `loom: ${error.file} already sets up Loom.\n` +
-          '      Remove its Loom entries, then run this again to replace them with the managed block.',
-      ),
-  }),
-)
+}).pipe(Effect.scoped)
 
 ## Setting up Neovim
 
@@ -1463,48 +1768,200 @@ The command reads the plugin it would replace first, then builds the parser, cop
 =>
 
 const nvim = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
   const site = nvimSiteDir()
   const pluginFile = resolvePath(site, 'plugin', 'loom.lua')
   const grammar = yield* shippedGrammar
-  const current = yield* Effect.sync(() =>
-    existsSync(pluginFile) ? Option.some(readFileSync(pluginFile, 'utf8')) : Option.none<string>(),
-  )
+  const current = yield* readIfThere(fs, pluginFile)
   if (Option.exists(current, (text) => !text.startsWith(nvimHeader)))
     return yield* Effect.fail(new NvimConfigClash({ file: pluginFile }))
 
   const parser = resolvePath(site, 'parser', 'loom.so')
-  yield* Effect.sync(() => mkdirSync(dirname(parser), { recursive: true }))
+  yield* writing(dirname(parser), (dir) => mkdirSync(dir, { recursive: true }))
   yield* buildGrammar(grammar, parser)
   yield* Console.log(`\n   ${teal('✓')} built the grammar into ${parser}`)
 
   const queries = resolvePath(site, 'queries', 'loom')
-  yield* Effect.sync(() => cpSync(resolvePath(grammar, 'queries'), queries, { recursive: true }))
+  yield* writing(queries, (dir) =>
+    cpSync(resolvePath(grammar, 'queries'), dir, { recursive: true }),
+  )
   yield* Console.log(`   ${teal('✓')} copied the queries into ${queries}`)
 
-  yield* Effect.sync(() => {
-    mkdirSync(dirname(pluginFile), { recursive: true })
-    writeFileSync(pluginFile, nvimPlugin)
+  yield* writing(pluginFile, (file) => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, nvimPlugin)
   })
   yield* Console.log(
     `   ${teal('✓')} added Loom to ${pluginFile}\n` +
       `   ${dim('check it with `:checkhealth vim.treesitter` in Neovim')}\n`,
   )
-}).pipe(
-  Effect.scoped,
-  Effect.catchTags({
-    GrammarMissing: () => refuse('loom: this installation of Loom carries no grammar for Neovim.'),
-    GrammarCompileFailed: cannotCompile,
-    NvimConfigClash: (error) =>
-      refuse(
-        `loom: ${error.file} was not written by \`loom nvim\`.\n` +
-          '      Move it aside, then run this again.',
-      ),
+}).pipe(Effect.scoped)
+
+## Telling a failure
+
+A command that cannot go on fails with an error and writes no words about it. This section holds the words for every such error, and the one function that prints them.
+
+The chapter "The failure catalog" names the failures any program of Loom can meet, such as a loom the disk refuses or a tangle that was refused, and gathers them in the type `LoomFailure`. The command line meets failures of its own as well: an argument a command cannot take, a release it cannot reach, an editor's settings it will not overwrite. The type `CommandFailure` adds the errors of the sections above to the catalog's.
+
+=>
+
+type CommandFailure =
+  | LoomFailure
+  | NothingToUpdate
+  | NamesWithAll
+  | NotActivated
+  | ReleaseUnreachable
+  | ReleaseLacksAsset
+  | ChecksumMismatch
+  | UnpackFailed
+  | ReplaceFailed
+  | ValueOpensOnEquals
+  | GrammarMissing
+  | GrammarCompileFailed
+  | HelixConfigClash
+  | NvimConfigClash
+
+~
+
+A failure reaches a person as a problem, as the catalog shapes it: a summary that says what went wrong, and a detail that says why, or what to do. The table `commandWording` gives each failure its problem. It spreads the catalog's table `failureWording` and adds a case for each error of the command line, so the compiler demands words for both sets and refuses a case for an error neither set holds.
+
+A dev registry that does not answer is most often one that nobody started. So the words for an address under the dev registry also name the command that starts it. The constant `inWords` writes several names as a person lists them, with "and" before the last.
+
+=>
+
+const startTheRegistry =
+  "The dev registry answers while `bun run registry` runs in Loom's repository."
+
+const inWords = new Intl.ListFormat('en', { type: 'conjunction' })
+
+const commandWording: Wording<CommandFailure> = {
+  ...failureWording,
+  NothingToUpdate: () =>
+    problem(
+      '`loom update` names no language or trope to update.',
+      'Name them, as in `loom update <language or trope>…`, or use `loom update --all`. To upgrade Loom itself, run `loom upgrade`.',
+    ),
+  NamesWithAll: () =>
+    problem(
+      '`loom update` takes names or `--all`, not both.',
+      'Name them, as in `loom update <language or trope>…`, or use `loom update --all` alone.',
+    ),
+  NotActivated: ({ names }) => {
+    const one = names.length === 1
+    return problem(
+      `${inWords.format(names)} ${one ? 'is' : 'are'} not activated.`,
+      `${inWords.format(names.map((name) => `\`loom add ${name}\``))} ${one ? 'turns it on' : 'turn them on'}.`,
+    )
+  },
+  ReleaseUnreachable: ({ url, cause }) =>
+    problem(
+      `Loom could not reach ${url}.`,
+      url.startsWith(devRegistry) ? `${reasonOf(cause)} ${startTheRegistry}` : reasonOf(cause),
+    ),
+  ReleaseLacksAsset: ({ version, asset }) => problem(`Release ${version} carries no ${asset}.`),
+  ChecksumMismatch: ({ asset }) =>
+    problem(
+      `The downloaded ${asset} does not match the checksum its release lists.`,
+      'Loom was left as it was.',
+    ),
+  UnpackFailed: ({ asset, cause }) => problem(`Loom could not unpack ${asset}.`, reasonOf(cause)),
+  ReplaceFailed: ({ path, cause }) =>
+    problem(
+      `Loom could not replace ${path}.`,
+      `${reasonOf(cause)} Run the install script again, or move Loom somewhere you can write to.`,
+    ),
+  ValueOpensOnEquals: () =>
+    problem(
+      'A value cannot begin with `=`.',
+      'Give the name and the value with a space between them, as in `loom set version 0.0.4`.',
+    ),
+  GrammarMissing: () => problem('This installation of Loom carries no grammar.'),
+  GrammarCompileFailed: ({ compiler }) =>
+    problem(
+      `Loom could not compile the grammar with \`${compiler}\`.`,
+      'Install a C compiler, or name one in the CC variable, then run this again.',
+    ),
+  HelixConfigClash: ({ file }) =>
+    problem(
+      `${file} already sets up Loom.`,
+      'Remove its Loom entries, then run this again to replace them with the managed block.',
+    ),
+  NvimConfigClash: ({ file }) =>
+    problem(`${file} was not written by \`loom nvim\`.`, 'Move it aside, then run this again.'),
+}
+
+const describe: (failure: CommandFailure) => Problem = Match.type<CommandFailure>().pipe(
+  Match.tagsExhaustive(commandWording),
+)
+
+~
+
+The command line shows a failure on standard error. The summary stands after the program's own name, `loom:`, and the detail on the line below, set in under the summary. A tangle that was refused has more to show. The function `listedUnder` lists the diagnostics that refused it, each with its loom and its line, as the catalog's function `refusedBy` gives them. Every other failure lists nothing.
+
+The function `tell` prints a failure that way. The function `ended` is where a command's failure stops. It tells the failure and sets a non-zero exit code. It takes only a command whose failures the type `CommandFailure` names. So a command that can fail with an error this section has no words for does not compile.
+
+=>
+
+const listedUnder: (failure: CommandFailure) => ReadonlyArray<string> =
+  Match.type<CommandFailure>().pipe(
+    Match.withReturnType<ReadonlyArray<string>>(),
+    Match.tag('TangleError', (refused) => refusedBy(refused).map((line) => `  ${line}`)),
+    Match.orElse(() => []),
+  )
+
+const shown = (failure: CommandFailure): string => {
+  const { summary, detail } = describe(failure)
+  return [
+    `loom: ${summary}`,
+    ...(detail === '' ? [] : [`      ${detail}`]),
+    ...listedUnder(failure),
+  ].join('\n')
+}
+
+const tell = (failure: CommandFailure): Effect.Effect<void> => Console.error(shown(failure))
+
+const exitNonZero = Effect.sync(() => void (process.exitCode = 1))
+
+const ended = <A, R>(command: Effect.Effect<A, CommandFailure, R>): Effect.Effect<void, never, R> =>
+  command.pipe(
+    Effect.asVoid,
+    Effect.catch((failure) => tell(failure).pipe(Effect.andThen(exitNonZero))),
+  )
+
+~
+
+Some failures do not end a command. A workspace whose settings file does not read is built with Loom's own defaults, and a language whose package does not load goes unchecked. The step that meets one logs the error itself as a warning and goes on, as the chapter "The failure catalog" describes. The logger `commandLogger` words what was logged. The catalog's function `failureIn` finds the failure a log's message holds, and the logger prints it on standard error as `tell` prints any failure, without touching the exit code. A message that holds no failure goes to Effect's own logger, as before.
+
+=>
+
+const loggedFailure = failureIn(commandWording)
+
+const commandLogger = Logger.make((logged: Logger.Options<unknown>) =>
+  Option.match(loggedFailure(logged.message), {
+    onNone: () => Logger.defaultLogger.log(logged),
+    onSome: (failure) => console.error(shown(failure)),
   }),
 )
 
+~
+
+A defect is a mistake in Loom's own code, which no error of a command foresaw: an exception a library threw, or a file that was not where the code took it to be. Effect carries a defect in a cause, not in a type. The function `crashed` turns such a cause into the catalog's failure `Broke` and tells it as any other failure. The person can do nothing about a defect but report it, so `crashed` prints the whole cause beneath the problem, with the place in the code it came from.
+
+=>
+
+const crashed = <E>(cause: Cause.Cause<E>): Effect.Effect<void> =>
+  tell(broke('command', '', cause)).pipe(
+    Effect.andThen(Console.error(dim(Cause.pretty(cause)))),
+    Effect.andThen(exitNonZero),
+  )
+
 ## Where the world ends
 
-The command program is fifteen subcommands. `loom tangle <path>` emits a `.loom`'s files, the path a file or a directory of them, recording each in the lock; with `--watch` it stays running and re-tangles as the looms change, so a dev server watching the output reacts to a loom edit. `loom orphans` lists the files across the workspace that the lock records but no loom still produces, one path per line for a shell to pipe into `rm`, and `--prune` removes them and rewrites the lock. `loom weave <path> <out>` projects a corpus into a `WovenCorpus` and writes it as JSON to `out`. `loom refresh <path>` brings every box of a corpus back in step with the loom it points to. `loom format <path>` formats the looms a file or a folder holds, and with `--check` names the ones that would change instead. `loom init [dir]` scaffolds a `.loom/config.yaml` and an `.editorconfig`, defaulting to the working directory. `loom add <name>` and `loom remove <name>` turn a language on and off, or install and remove one of Loom's tropes, and `loom update <name>…` or `loom update --all` brings their packages to this Loom's version. `loom upgrade` replaces Loom with its latest release, or names the installer's command that does. `loom status` reports what the workspace has activated and what the store holds, and `loom doctor` checks the install, `PATH` and the workspace's services, naming the command that fixes each problem it finds. `loom set <name> <value>` writes a workspace variable and re-tangles the corpus, so a version bump is one command. `loom helix` sets the Helix editor up for looms, and `loom nvim` sets up Neovim. `@effect/cli` parses the line, dispatches to the matching command, and prints help when none matches. The run site provides every service the commands reach for — the tangler and its disk source, the weaver, the formatter, the package config, the configuration, and the Node platform behind the prompts and the filesystem.
+The command program is seventeen subcommands. `loom tangle <path>` emits a `.loom`'s files, the path a file or a directory of them, recording each in the lock; with `--watch` it stays running and re-tangles as the looms change, so a dev server watching the output reacts to a loom edit. `loom orphans` lists the files across the workspace that the lock records but no loom still produces, one path per line for a shell to pipe into `rm`, and `--prune` removes them and rewrites the lock. `loom weave <path> <out>` projects a corpus into a `WovenCorpus` and writes it as JSON to `out`. `loom refresh <path>` brings every box of a corpus back in step with the loom it points to. `loom approve <path>` approves references as the sections they point to stand now: the references on one line of a loom, every reference of a loom, or every reference of the looms a folder holds. `loom review [path]` lists the approved references that have drifted under a path, grouped by the section that changed. With `--json` it prints the list for an agent, and with `--check` it exits non-zero when any has drifted. `loom format <path>` formats the looms a file or a folder holds, and with `--check` names the ones that would change instead. `loom init [dir]` scaffolds a `.loom/config.yaml` and an `.editorconfig`, defaulting to the working directory. `loom add <name>` and `loom remove <name>` turn a language on and off, or install and remove one of Loom's tropes, and `loom update <name>…` or `loom update --all` brings their packages to this Loom's version. The command `loom upgrade` replaces Loom with the latest release on its channel, or names the installer's command that does, and with `--dev` it puts a public build on the dev channel. `loom status` reports what the workspace has activated and what the store holds, and `loom doctor` checks the install, `PATH` and the workspace's services, naming the command that fixes each problem it finds. `loom set <name> <value>` writes a workspace variable and re-tangles the corpus, so a version bump is one command. `loom helix` sets the Helix editor up for looms, and `loom nvim` sets up Neovim. `@effect/cli` parses the line, dispatches to the matching command, and prints help when none matches. The run site provides every service the commands reach for — the tangler and its disk source, the weaver, the formatter, the package config, the configuration, and the Node platform behind the prompts and the filesystem.
+
+On a dev build the program runs the check for a newer dev release beside the command, and prints its notice once the command is done.
+
+Every command runs through the function `ended`, so the failure of any command is told in one place. The program runs under the logger `commandLogger`, so a warning a step logs is told on standard error as well. The program catches a defect once, with the function `crashed`, after its services are provided. A mistake in the setup of a service is then told the same way as one inside a command. The program states its own type, so the one failure left to it is an error of the command line's parser, which Effect's CLI toolkit reports itself. A command that can fail and does not run through `ended` then does not compile.
 
 One entry point sits outside the command program. `loom lsp --stdio` starts the language server for any editor. It loads Volar only when it is reached, so a plain `tangle` never pays to bundle it, and it runs on its own Bun runtime rather than nesting one inside a command. Volar is CommonJS and calls `require` at runtime for the built-in modules; this bundle is an ES module, where `require` is absent, so before loading the server the `lsp` branch exposes one through `createRequire` on `globalThis` — the shim Volar's bundled code reaches for. That cost lands only on the `lsp` path.
 
@@ -1513,41 +1970,57 @@ One entry point sits outside the command program. `loom lsp --stdio` starts the 
 const tangleCommand = Command.make(
   'tangle',
   { path: Argument.String('path'), watch: Flag.Boolean('watch').pipe(Flag.withDefault(false)) },
-  ({ path, watch }) => tangle(path, watch),
+  ({ path, watch }) => ended(tangle(path, watch)),
 )
 
 const orphansCommand = Command.make(
   'orphans',
   { prune: Flag.Boolean('prune').pipe(Flag.withDefault(false)) },
-  ({ prune }) => orphans(prune),
+  ({ prune }) => ended(orphans(prune)),
 )
 
 const weaveCommand = Command.make(
   'weave',
   { path: Argument.String('path'), out: Argument.String('out') },
-  ({ path, out }) => weave(path, out),
+  ({ path, out }) => ended(weave(path, out)),
 )
 
 const formatCommand = Command.make(
   'format',
   { path: Argument.String('path'), check: Flag.Boolean('check').pipe(Flag.withDefault(false)) },
-  ({ path, check }) => format(path, check),
+  ({ path, check }) => ended(format(path, check)),
 )
 
 const refreshCommand = Command.make('refresh', { path: Argument.String('path') }, ({ path }) =>
-  refresh(path),
+  ended(refresh(path)),
+)
+
+const approveCommand = Command.make('approve', { path: Argument.String('path') }, ({ path }) =>
+  ended(approve(path)),
+)
+
+const reviewCommand = Command.make(
+  'review',
+  {
+    path: Argument.optional(Argument.String('path')),
+    json: Flag.Boolean('json').pipe(Flag.withDefault(false)),
+    check: Flag.Boolean('check').pipe(Flag.withDefault(false)),
+  },
+  ({ path, json, check }) => ended(review(path, json, check)),
 )
 
 const initCommand = Command.make(
   'init',
   { dir: Argument.optional(Argument.Directory('dir')) },
-  ({ dir }) => init(dir),
+  ({ dir }) => ended(init(dir)),
 )
 
-const addCommand = Command.make('add', { name: Argument.String('name') }, ({ name }) => add(name))
+const addCommand = Command.make('add', { name: Argument.String('name') }, ({ name }) =>
+  ended(add(name)),
+)
 
 const removeCommand = Command.make('remove', { name: Argument.String('name') }, ({ name }) =>
-  remove(name),
+  ended(remove(name)),
 )
 
 const updateCommand = Command.make(
@@ -1556,24 +2029,28 @@ const updateCommand = Command.make(
     names: Argument.String('name').pipe(Argument.variadic()),
     all: Flag.Boolean('all').pipe(Flag.withDefault(false)),
   },
-  ({ names, all }) => update(names, all),
+  ({ names, all }) => ended(update(names, all)),
 )
 
-const upgradeCommand = Command.make('upgrade', {}, () => upgrade)
+const upgradeCommand = Command.make(
+  'upgrade',
+  { dev: Flag.Boolean('dev').pipe(Flag.withDefault(false)) },
+  ({ dev }) => ended(upgrade(dev)),
+)
 
-const statusCommand = Command.make('status', {}, () => status)
+const statusCommand = Command.make('status', {}, () => ended(status))
 
-const doctorCommand = Command.make('doctor', {}, () => doctor)
+const doctorCommand = Command.make('doctor', {}, () => ended(doctor))
 
 const setCommand = Command.make(
   'set',
   { name: Argument.String('name'), value: Argument.String('value') },
-  ({ name, value }) => set(name, value),
+  ({ name, value }) => ended(set(name, value)),
 )
 
-const helixCommand = Command.make('helix', {}, () => helix)
+const helixCommand = Command.make('helix', {}, () => ended(helix))
 
-const nvimCommand = Command.make('nvim', {}, () => nvim)
+const nvimCommand = Command.make('nvim', {}, () => ended(nvim))
 
 const loom = Command.make('loom').pipe(
   Command.withSubcommands([
@@ -1581,6 +2058,8 @@ const loom = Command.make('loom').pipe(
     orphansCommand,
     weaveCommand,
     refreshCommand,
+    approveCommand,
+    reviewCommand,
     formatCommand,
     initCommand,
     addCommand,
@@ -1595,17 +2074,25 @@ const loom = Command.make('loom').pipe(
   ]),
 )
 
-const program = Command.run(loom, { version: loomVersion }).pipe(
+const program: Effect.Effect<void, CliError.CliError> = Effect.zip(
+  Command.run(loom, { version: loomVersion }),
+  devCheck,
+  { concurrent: true },
+).pipe(
+  Effect.flatMap(([, newer]) => devNotice(newer)),
   Effect.provide(LoomTangler.layer),
   Effect.provide(LoomWeaver.layer),
   Effect.provide(LoomSummaries.layer),
+  Effect.provide(LoomCompiler.layer),
   Effect.provide(LoomFormatter.layer),
   Effect.provide(DocumentSource.layer),
-  Effect.provide(LanguagePackages.layer),
-  Effect.provide(TropePackages.layer),
+  Effect.provide(LanguagePackagesFromStore),
+  Effect.provide(TropePackagesFromStore),
   Effect.provide(FileSystemEnvironment),
   Effect.provide(LoomConfig.layer),
   Effect.provide(NodeServices.layer),
+  Effect.provide(Logger.layer([commandLogger])),
+  Effect.catchCauseIf(Cause.hasDies, crashed),
 )
 
 if (process.argv[2] === 'lsp') {
@@ -1620,22 +2107,25 @@ if (process.argv[2] === 'lsp') {
 
 The program is built on Effect, a functional TypeScript library for composing and running effectful programs. Effect's CLI toolkit parses the command line and drives the interactive prompts, and the Node platform supplies the runtime, the terminal, and filesystem access. `Stream` drives `tangle --watch`, draining the tangler's watch as a sequence of passes, and `Result` carries each pass's outcome.
 
-Node's `path` resolves a workspace directory for `init`. `node:fs` writes the configuration and the `.editorconfig`, creates the corpus folder, unpacks the grammar into a temporary folder and removes it again, copies and renames the files Helix and Neovim read, and writes the executable `loom upgrade` downloads. Effect's child-process module runs the C compiler for `helix` and `nvim`, `Data` types their failures, and `Scope` keeps the unpacked grammar until the command that unpacked it is done. `node:module` supplies the resolver that finds the workspace's grammar — the same resolver the `lsp` branch borrows to give Volar a `require`. `pipe` threads each search through `Option`, `node:os` supplies the home folder that Helix's configuration and Neovim's data live under and the temporary folder the grammar unpacks into, and `node:url` turns the bundle's own address into a path.
+Node's `path` resolves a workspace directory for `init`. `node:fs` writes the `.editorconfig`, creates the corpus folder, unpacks the grammar into a temporary folder and removes it again, copies and renames the files Helix and Neovim read, and writes the executable `loom upgrade` downloads. Effect's child-process module runs the C compiler for `helix` and `nvim`, `Data` types the errors a command fails with, `Cause` reads a defect, and `Scope` keeps the unpacked grammar until the command that unpacked it is done. `node:module` supplies the resolver that finds the workspace's grammar — the same resolver the `lsp` branch borrows to give Volar a `require`. `pipe` threads each search through `Option`, `node:os` supplies the home folder that Helix's configuration and Neovim's data live under and the temporary folder the grammar unpacks into, and `node:url` turns the bundle's own address into a path.
 
-For `loom upgrade`, `Schema` decodes the release GitHub describes, `Array` finds a file in it, `Order` compares two versions, `node:crypto` computes the checksum of a download, and `node:zlib` unpacks it. `Match` reads an installer's marks in a path, and `realpathSync` follows the links that lead to a file. For `loom doctor`, `delimiter` splits `PATH` into its folders, `statSync` tells whether a file in one of them is a program, and `Equal` compares two installations by what they hold.
+For `loom upgrade`, `Schema` decodes the release GitHub describes and the package the dev registry describes, `Array` finds a file in a release, `Order` compares two versions, and `node:crypto` computes the checksum of a download. Node's `zlib` module unpacks a release's executable from its gzip, and Bun's own `Bun.Archive`, which needs no import, unpacks a dev release's executable from its package. `Match` reads an installer's marks in a path, and `realpathSync` follows the links that lead to a file. For `loom doctor`, `delimiter` splits `PATH` into its folders, `statSync` tells whether a file in one of them is a program, and `Equal` compares two installations by what they hold. For `loom review`, `relative` writes a loom's path from the working directory, and `driftsIn` groups the drifted relations, each group a `Drift`.
 
-The language server contributes seven services: `LoomTangler`, which walks a `.loom` file, emits the tangled output, and watches it for changes; `LoomWeaver`, which projects a corpus and writes the woven data; `LoomSummaries`, which brings every box back in step with the loom it points to; `LoomFormatter`, which formats a loom and names the looms a folder holds; `DocumentSource`, which feeds them source text; `LanguagePackages`, which loads a workspace's language packages the first time the compiler asks them to write the path a reference names; `TropePackages`, which reads the kinds of the tropes a workspace installs the first time the compiler judges a loom of it; and `FileSystemEnvironment`, the file system's environment: the `WorkspaceSource` service, which reads that text and lists each corpus from disk, the `WorkspaceSettings` service, which resolves a `.loom`'s settings from `.loom/config.yaml`, and the build cache on disk. `TangledFile` and `TangleError` ride along from the compiler, typing the files a pass writes and the error a broken corpus raises. From `@athrio/loom-config` comes `LoomConfig`, which resolves a file's configuration, reads the whole compiled manifest, and writes it back, and `defaultWidth`, the width a loom's lines keep to when its project names none.
+The language server contributes eight services: `LoomTangler`, which walks a `.loom` file, emits the tangled output, and watches it for changes; `LoomWeaver`, which projects a corpus and writes the woven data; `LoomSummaries`, which brings every box back in step with the loom it points to; `LoomCompiler`, which approves a loom's references, keeps the relations, and gives them for a review; `LoomFormatter`, which formats a loom; `DocumentSource`, which feeds them source text; `LanguagePackagesFromStore`, the `LanguagePackages` service that loads a workspace's language packages from its store the first time the compiler asks them to write the path a module anchor names; `TropePackagesFromStore`, the `TropePackages` service that reads the kinds of the tropes a workspace installs from its store the first time the compiler judges a loom of it; and `FileSystemEnvironment`, the file system's environment: the `WorkspaceSource` service, which reads that text and lists each corpus from disk, the `WorkspaceSettings` service, which resolves a `.loom`'s settings from `.loom/config.yaml`, and the build cache on disk. The function `loomsCoveredBy`, beside the formatter, names the looms a folder holds. The type `TangledFile` rides along from the compiler, typing the files a pass writes. From the failure catalog come the type `LoomFailure` and the table `failureWording`, which this program widens with its own failures, the type `Wording` that shapes such a table, the type `Problem` and the function `problem` that makes one, the function `reasonOf`, which reads a cause as a sentence, the function `refusedBy`, which lists what refused a tangle, the function `failureIn`, which finds a failure in a log's message, and the function `broke`, which turns a defect into a failure. Effect's `Logger` makes the logger that words a logged warning. From the tangler come the error `NotWritten` and the function `readText`, and Effect's `FileSystem` is what `readText` reads through. From `@athrio/loom-config` comes `LoomConfig`, which resolves a file's configuration, reads the whole compiled manifest, and writes it back. Its manifest's module gives `defaultWidth`, the width a loom's lines keep to when its project names none, and `isVariableName` and the error `NotAVariableName`, which judge the name `loom set` is given.
 
-From `@athrio/loom-lang-services` come the store operations behind activation: `installService` and `removeService` install and uninstall a language's package, and `installTropes` and `removeTropes` the package of Loom's tropes, with `PackageInstall` saying what an install did and `StoreError` the reason one failed, `installedVersion` and `installedTropeVersion` read the version of a package the store holds, `isLoomTrope` tells a trope's name from a language's, `tropesPackage` names the package of Loom's tropes, and `serviceVersion` is the version this Loom expects. `storeDir` locates the store, `workspaceRoot` finds the workspace it sits in, `workspaceOf` says whether any workspace holds a folder, and `servicePackage` names a language's package. `typeScriptVersion` is the TypeScript 7 Loom fetches for a project with none, which `fetchedTypeScriptDir` and `fetchedExecutable` locate, `standalone` says whether Loom runs as the standalone executable, and `embeddedFile` finds the grammar library an executable carries. For `format`, `loadActive` loads the project's language services from the store and `installHostRuntime` lends them the host's Effect and service contract, both imported only when `format` reaches them; `LanguageService` types what the loader returns.
+From `@athrio/loom-lang-services` come the store operations behind activation: `installService` and `removeService` install and uninstall a language's package, and `installTropes` and `removeTropes` the package of Loom's tropes, with `PackageInstall` saying what an install did, `installedVersion` and `installedTropeVersion` read the version of a package the store holds, `isLoomTrope` tells a trope's name from a language's, `tropesPackage` names the package of Loom's tropes, and `serviceVersion` is the version this Loom expects. `storeDir` locates the store, `workspaceRoot` finds the workspace it sits in, `workspaceOf` says whether any workspace holds a folder, and `servicePackage` names a language's package. `typeScriptVersion` is the TypeScript 7 Loom fetches for a project with none, which `fetchedTypeScriptDir` and `fetchedExecutable` locate, `standalone` says whether Loom runs as the standalone executable, and `embeddedFile` finds the grammar library an executable carries. The constant `devBuild` says whether this Loom is a dev build, and `devRegistry` names the registry its dev releases come from. For `format`, `loadActive` loads the project's language services from the store and `installHostRuntime` lends them the host's Effect and service contract, both imported only when `format` reaches them; `LanguageService` types what the loader returns.
 
 =>
 
 import {
   Array,
+  Cause,
   Console,
   Data,
   Effect,
   Equal,
+  FileSystem,
+  Logger,
   Match,
   Option,
   Order,
@@ -1645,7 +2135,7 @@ import {
   Stream,
   pipe,
 } from 'effect'
-import { Argument, Command, Flag, Prompt } from 'effect/cli'
+import { Argument, type CliError, Command, Flag, Prompt } from 'effect/cli'
 import { ChildProcess } from 'effect/process'
 import { NodeRuntime, NodeServices } from '@effect/platform-node'
 import { createHash } from 'node:crypto'
@@ -1654,7 +2144,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -1663,31 +2152,51 @@ import {
 } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, dirname, resolve as resolvePath } from 'node:path'
+import { delimiter, dirname, relative, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
-import { DocumentSource, type TangledFile, type TangleError } from '@athrio/loom-lang/LoomCompiler'
-import { FileSystemEnvironment } from '@athrio/loom-lang/WorkspaceSource'
-import { LanguagePackages } from '@athrio/loom-lang/LanguagePackages'
-import { TropePackages } from '@athrio/loom-lang/TropePackages'
-import { LoomTangler } from '@athrio/loom-lang/LoomTangler'
+import { DocumentSource, LoomCompiler, type TangledFile } from '@athrio/loom-lang/LoomCompiler'
+import {
+  broke,
+  failureIn,
+  failureWording,
+  type LoomFailure,
+  type Problem,
+  problem,
+  reasonOf,
+  refusedBy,
+  type Wording,
+} from '@athrio/loom-lang/ast/LoomFailure'
+import { FileSystemEnvironment } from '@athrio/loom-lang/FileSystemSource'
+import { type Drift, driftsIn } from '@athrio/loom-lang/ast/Relations'
+import { LanguagePackagesFromStore } from '@athrio/loom-lang/LanguagePackagesFromStore'
+import { TropePackagesFromStore } from '@athrio/loom-lang/TropePackagesFromStore'
+import { LoomTangler, NotWritten, readText } from '@athrio/loom-lang/LoomTangler'
 import { LoomWeaver } from '@athrio/loom-lang/weave/LoomWeaver'
 import { LoomSummaries } from '@athrio/loom-lang/LoomSummaries'
 import { LoomFormatter } from '@athrio/loom-lang/LoomFormatter'
-import { defaultWidth, LoomConfig } from '@athrio/loom-config/LoomConfig'
+import { loomsCoveredBy } from '@athrio/loom-lang/LoomsCovered'
+import { LoomConfig } from '@athrio/loom-config/LoomConfig'
+import {
+  defaultWidth,
+  isVariableName,
+  NotAVariableName,
+  type SettingsNotWritten,
+} from '@athrio/loom-config/WorkspaceManifest'
 import {
   installedTropeVersion,
   installedVersion,
   installService,
   installTropes,
   isLoomTrope,
+  devBuild,
+  devRegistry,
   embeddedFile,
   fetchedExecutable,
   fetchedTypeScriptDir,
   removeService,
   removeTropes,
   PackageInstall,
-  type StoreError,
   servicePackage,
   serviceVersion,
   standalone,
@@ -1715,6 +2224,10 @@ import type { LanguageService } from '@athrio/loom-lang-services/LanguageService
 
 ::[Refreshing the summaries]
 
+::[Approving a loom's references]
+
+::[Reviewing what drifted]
+
 ::[Formatting looms]
 
 ::[Scaffolding a workspace]
@@ -1727,6 +2240,8 @@ import type { LanguageService } from '@athrio/loom-lang-services/LanguageService
 
 ::[Upgrading Loom itself]
 
+::[A dev build that falls behind]
+
 ::[Reporting the workspace]
 
 ::[A check-up for Loom]
@@ -1738,5 +2253,7 @@ import type { LanguageService } from '@athrio/loom-lang-services/LanguageService
 ::[Setting up Helix]
 
 ::[Setting up Neovim]
+
+::[Telling a failure]
 
 ::[Where the world ends]

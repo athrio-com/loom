@@ -63,7 +63,7 @@ describe('the page', () => {
   it('draws the woven documentation on the docs route', () => {
     const html = render(at('docs'))
     expect(html).toContain('class="menu-card thin-scroll"')
-    expect(html).toContain('<h1 id="quick-start">Quick start</h1>')
+    expect(html).toContain('<h1 id="loom-documentation">Loom documentation</h1>')
   })
 
   it('draws the source page through the docs shell, its anchors as links', () => {
@@ -200,6 +200,39 @@ describe('the page', () => {
     const html = render(at('source', { book: Option.some(book) }))
     expect(html).toContain(
       'one of a customer&#39;s <a href="/source/corpus/billing#account" title="A ledger &quot;of&quot; money.">accounts</a>.',
+    )
+  })
+
+  it('marks a word the prose recognises, with the definition of its concept', () => {
+    const orders = { number: '2', title: 'Orders', slug: 'corpus/orders' }
+    const book: Corpus = {
+      nav: [{ number: 'I', name: 'Money', chapters: [orders] }],
+      pages: [
+        {
+          slug: orders.slug,
+          title: 'Orders',
+          blocks: [
+            { type: 'heading', level: 1, title: 'Orders', id: 'orders', unsettled: false },
+            {
+              type: 'prose',
+              markdown: 'An account stays open while it owes.',
+              links: [],
+              recognised: [
+                {
+                  offset: 3,
+                  length: 7,
+                  concept: 'Account',
+                  definition: 'A ledger "of" money & <debts>.',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const html = render(at('source', { book: Option.some(book) }))
+    expect(html).toContain(
+      'An <span class="concept-word" title="A ledger &quot;of&quot; money &amp; &lt;debts&gt;.">account</span> stays open',
     )
   })
 

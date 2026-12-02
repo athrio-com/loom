@@ -3,13 +3,14 @@ import {
   checkAnchorDelims,
   defaultAnchorDelims,
   type AnchorDelims,
-  type InvalidAnchorDelims,
 } from '@athrio/loom-ast/LoomTokens'
 import { LoomSourceRanges } from '#ast/LineRanges'
 import { WeftClassifier } from '#ast/WeftClassifier'
 import { WeftTokeniser } from '#ast/WeftTokeniser'
 import { LoomAstBuilder, emptyDocument, emptyDocumentFor } from '#ast/LoomAstBuilder'
-import type { LoomDocument } from '@athrio/loom-ast/LoomAst'
+import { describe, lineOf, type ReadingFailure } from '#ast/LoomFailure'
+import type { ParsedDocument } from '@athrio/loom-ast/LoomAst'
+import { type Declared, LoomDocumentBuilder, nothingDeclared } from '#ast/LoomDocumentBuilder'
 import { ProductBuilder } from '#ast/ProductBuilder'
 import type { LoomModule, Location } from '@athrio/loom-ast/LoomCorpusAst'
 
@@ -21,13 +22,16 @@ export interface Source {
 export class ReadError extends Data.TaggedError('ReadError')<{
   readonly path: Location
   readonly cause: unknown
-}> {
-  get message(): string {
-    return `Cannot read ${this.path}: ${
-      this.cause instanceof Error ? this.cause.message : String(this.cause)
-    }`
-  }
+}> {}
+
+export interface ParsedLoom {
+  readonly path: Location
+  readonly text: string
+  readonly tree: ParsedDocument
 }
+
+const unread = (text: string, failure: ReadingFailure): ParsedDocument =>
+  emptyDocument(text, lineOf(describe(failure)))
 
 export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>()(
   'LoomCorpusAstBuilder',
@@ -37,20 +41,19 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
       const classify = yield* WeftClassifier
       const tokenise = yield* WeftTokeniser
       const astBuilder = yield* LoomAstBuilder
+      const documents = yield* LoomDocumentBuilder
       const products = yield* ProductBuilder
 
-      const parsed = (
+      const parse = (
         source: Source,
         path: Location,
-        delims: AnchorDelims,
-      ): Effect.Effect<{ readonly text: string; readonly doc: LoomDocument }> =>
+        delims: AnchorDelims = defaultAnchorDelims,
+      ): Effect.Effect<ParsedLoom> =>
         source.read(path).pipe(
-          Effect.flatMap((text) => {
-            const onBadDelims = (err: InvalidAnchorDelims) =>
-              Effect.succeed(emptyDocument(text, err.message))
-            return checkAnchorDelims(delims).pipe(
-              Effect.andThen(sourceRanges.stream(text)),
-              Effect.flatMap((ranges) =>
+          Effect.flatMap((text) =>
+            checkAnchorDelims(delims).pipe(
+              Effect.andThen(sourceRanges.rangesOf(text)),
+              Effect.map((ranges) =>
                 pipe(
                   ranges,
                   classify.classifyWefts(text),
@@ -59,19 +62,26 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
                 ),
               ),
               Effect.catchTag('MixedEOL', (err) => Effect.succeed(emptyDocumentFor(text, err))),
-              Effect.catchTags({
-                EmptyAnchorDelims: onBadDelims,
-                IdenticalAnchorDelims: onBadDelims,
-                WhitespaceAnchorDelims: onBadDelims,
-                ReservedAnchorDelims: onBadDelims,
-              }),
-              Effect.map((doc) => ({ text, doc })),
-            )
-          }),
-          Effect.catchTag('ReadError', (err) =>
-            Effect.succeed({ text: '', doc: emptyDocument('', err.message) }),
+              Effect.catch((failure) => Effect.succeed(unread(text, failure))),
+              Effect.map((tree): ParsedLoom => ({ path, text, tree })),
+            ),
+          ),
+          Effect.catchTag('ReadError', (failure) =>
+            Effect.succeed<ParsedLoom>({ path, text: '', tree: unread('', failure) }),
           ),
         )
+
+      const finish = (
+        loom: ParsedLoom,
+        primaryLanguage?: string,
+        variables: Record<string, string> = {},
+        declared: Declared = nothingDeclared,
+      ): Effect.Effect<LoomModule> => {
+        const doc = documents.build(loom.tree, declared)
+        return products
+          .build(doc, loom.path, primaryLanguage, variables)
+          .pipe(Effect.map((product) => ({ path: loom.path, text: loom.text, doc, product })))
+      }
 
       const build = (
         source: Source,
@@ -79,14 +89,13 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
         delims: AnchorDelims = defaultAnchorDelims,
         primaryLanguage?: string,
         variables: Record<string, string> = {},
+        declared: Declared = nothingDeclared,
       ): Effect.Effect<LoomModule> =>
-        Effect.gen(function* () {
-          const { text, doc } = yield* parsed(source, path, delims)
-          const product = yield* products.build(doc, path, primaryLanguage, variables)
-          return { path, text, doc, product }
-        })
+        parse(source, path, delims).pipe(
+          Effect.flatMap((loom) => finish(loom, primaryLanguage, variables, declared)),
+        )
 
-      return { build }
+      return { parse, finish, build }
     }),
   },
 ) {
@@ -97,6 +106,7 @@ export class LoomCorpusAstBuilder extends Context.Service<LoomCorpusAstBuilder>(
         WeftClassifier.layer,
         WeftTokeniser.layer,
         LoomAstBuilder.layer,
+        LoomDocumentBuilder.layer,
         ProductBuilder.layer,
       ),
     ),

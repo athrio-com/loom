@@ -41,25 +41,8 @@ export interface FetchedTypeScript {
   readonly fetch: () => Promise<void>
 }
 
-export class ClassicTypeScriptMissing extends Data.TaggedError('ClassicTypeScriptMissing')<{
-  readonly folder: string
-  readonly tsdk: Option.Option<string>
-  readonly cause?: unknown
-}> {
-  get message(): string {
-    return Option.match(this.tsdk, {
-      onNone: () =>
-        `found no TypeScript 6 for ${this.folder}, in the project or beside Loom; ` +
-        'install it in the project with `npm install -D typescript@6`',
-      onSome: (tsdk) => `the TypeScript in ${tsdk} did not load: ${String(this.cause)}`,
-    })
-  }
-}
-
 export interface TypescriptSdkApi {
-  readonly classic: (
-    folder: string,
-  ) => Result.Result<typeof import('typescript'), ClassicTypeScriptMissing>
+  readonly classic: (folder: string) => Result.Result<typeof import('typescript'), Error>
   readonly fetched: FetchedTypeScript
 }
 
@@ -90,6 +73,22 @@ export interface FrameSymbol {
 export interface FrameHover {
   readonly range: FrameLocation['range']
   readonly markdown: string
+}
+
+export interface FrameFix {
+  readonly title: string
+  readonly edits: ReadonlyArray<FrameEdit>
+}
+
+export interface FrameApproval {
+  readonly title: string
+  readonly file: string
+  readonly text: string
+}
+
+export interface FrameMove {
+  readonly concept: string
+  readonly targets: ReadonlyArray<FrameFix>
 }
 
 export interface FrameToken {
@@ -125,6 +124,9 @@ export interface FrameQueryApi {
   readonly definition: (path: string, offset: number) => FrameLocation | undefined
   readonly references: (path: string, offset: number) => ReadonlyArray<FrameLocation>
   readonly hover: (path: string, offset: number) => FrameHover | undefined
+  readonly links: (path: string, start: number, end: number) => ReadonlyArray<FrameFix>
+  readonly approvals: (path: string, start: number, end: number) => ReadonlyArray<FrameApproval>
+  readonly moves: (path: string, offset: number) => ReadonlyArray<FrameMove>
   readonly symbols: (query: string) => ReadonlyArray<FrameSymbol>
   readonly rename: (path: string, offset: number) => ReadonlyArray<FrameEdit>
   readonly renameRange: (path: string, offset: number) => FrameLocation | undefined

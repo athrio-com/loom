@@ -6,7 +6,7 @@ import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import { DocumentSource, LoomCompiler, type SummaryEdit } from '../src/LoomCompiler'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
@@ -99,7 +99,6 @@ const roomsLoom = (opening: string) =>
   lines(
     '---',
     'Part II, Chapter 3: Rooms',
-    'Status: Canvas',
     'Language: TypeScript',
     '---',
     '',
@@ -165,7 +164,6 @@ describe('a chapter box whose chapter is not written', () => {
             '---',
             'Part: Work in progress',
             'Chapter: Rooms',
-            'Status: Canvas',
             '---',
             '',
             '# Rooms',

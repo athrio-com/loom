@@ -18,10 +18,19 @@ const CodeLink = S.Struct({
 })
 export type CodeLink = typeof CodeLink.Type
 
+const RecognisedWord = S.Struct({
+  offset: S.Number,
+  length: S.Number,
+  concept: S.String,
+  definition: S.String,
+})
+export type RecognisedWord = typeof RecognisedWord.Type
+
 const ProseBlock = S.Struct({
   type: S.Literal('prose'),
   markdown: S.String,
   links: S.optional(S.Array(CodeLink)),
+  recognised: S.optional(S.Array(RecognisedWord)),
 })
 export type ProseBlock = typeof ProseBlock.Type
 
@@ -94,6 +103,7 @@ export type Page = typeof Page.Type
 export const Corpus = S.Struct({
   nav: S.Array(Part),
   books: S.optional(S.Array(Book)),
+  opening: S.optional(Chapter),
   pages: S.Array(Page),
 })
 export type Corpus = typeof Corpus.Type
@@ -153,16 +163,15 @@ export const Model = S.Struct({
 })
 export type Model = typeof Model.Type
 
-export const pathOf = (route: Route): string =>
-  Match.value(route).pipe(
-    Match.when('home', () => '/'),
-    Match.when('docs', () => '/docs'),
-    Match.when('why-loom', () => '/why-loom'),
-    Match.when('community', () => '/community'),
-    Match.when('source', () => '/source'),
-    Match.when('license', () => '/license'),
-    Match.exhaustive,
-  )
+export const pathOf: (route: Route) => string = Match.type<Route>().pipe(
+  Match.when('home', () => '/'),
+  Match.when('docs', () => '/docs'),
+  Match.when('why-loom', () => '/why-loom'),
+  Match.when('community', () => '/community'),
+  Match.when('source', () => '/source'),
+  Match.when('license', () => '/license'),
+  Match.exhaustive,
+)
 
 export const routeOf = (pathname: string): Option.Option<Route> =>
   Array.findFirst(Route.literals, (route) => pathOf(route) === pathname)

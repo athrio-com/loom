@@ -1,22 +1,26 @@
-import { Array, Config, Context, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
-import { readFileSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
+import {
+  Array,
+  Context,
+  Data,
+  Deferred,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+} from 'effect'
+import { HttpClient, HttpClientRequest } from 'effect/http'
 import { URI } from 'vscode-uri'
 import {
-  defaultCorpus,
-  findWorkspace,
-  LoomConfig,
-  type ResolvedConfig,
   type WorkspaceManifest,
   WorkspaceManifestSchema,
-} from '@athrio/loom-config/LoomConfig'
+} from '@athrio/loom-config/WorkspaceManifest'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
 import { ReadError } from '#ast/LoomCorpusAstBuilder'
-import { holds, loomsIn, projectIn, type Path } from './LoomProject'
+import { type KeptRelation, KeptRelationSchema } from '#ast/Relations'
 import { LoomDiskCache } from './LoomDiskCache'
 import {
-  FileSystemSettings,
   settingsOfManifest,
   WorkspaceSettings,
   type WorkspaceSettingsApi,
@@ -26,16 +30,44 @@ export interface Workspace {
   readonly location: Location
   readonly manifest: Option.Option<WorkspaceManifest>
   readonly looms: ReadonlyMap<Location, string>
+  readonly relations: ReadonlyArray<KeptRelation>
 }
+
+export class RelationsNotKept extends Data.TaggedError('RelationsNotKept')<{
+  readonly workspace: Location
+  readonly cause: unknown
+}> {}
+
+export class StorageTakesNoWrite extends Data.TaggedError('StorageTakesNoWrite')<{
+  readonly workspace: Location
+}> {}
+
+export interface KeptFile {
+  readonly file: Location
+  readonly text: string
+}
+
+export type PlaceOf = (loom: Location, sink: string) => Location
 
 export interface WorkspaceSourceApi {
   readonly open: (workspace: Location) => Effect.Effect<Workspace, ReadError>
   readonly read: (loom: Location) => Effect.Effect<string, ReadError>
   readonly corpusOf: (loom: Location) => Effect.Effect<ReadonlyArray<Location>>
   readonly workspaceOf: (loom: Location) => Location
-  readonly placeOf: (loom: Location, sink: string) => Effect.Effect<Location>
+  readonly placesOf: (looms: ReadonlyArray<Location>) => Effect.Effect<PlaceOf>
   readonly locationOf: (uri: URI) => Location
   readonly uriOf: (loom: Location) => URI
+  readonly relist: (loom: Location, held: boolean) => Effect.Effect<void>
+  readonly close: (workspace: Location) => Effect.Effect<void>
+  readonly keptRelationsOf: (loom: Location) => Effect.Effect<ReadonlyArray<KeptRelation>>
+  readonly keepRelations: (
+    loom: Location,
+    relations: ReadonlyArray<KeptRelation>,
+  ) => Effect.Effect<void, RelationsNotKept | StorageTakesNoWrite>
+  readonly relationsFileOf: (
+    loom: Location,
+    relations: ReadonlyArray<KeptRelation>,
+  ) => Option.Option<KeptFile>
 }
 
 export class WorkspaceSource extends Context.Service<WorkspaceSource>()('WorkspaceSource', {
@@ -44,93 +76,11 @@ export class WorkspaceSource extends Context.Service<WorkspaceSource>()('Workspa
   static readonly layer = Layer.effect(this, this.make)
 }
 
-export const fromDisk = (path: Path): Effect.Effect<string, ReadError> =>
-  Effect.try({
-    try: () => readFileSync(path, 'utf8'),
-    catch: (cause) => new ReadError({ path, cause }),
-  })
-
-const corpusFolderOf = (workspace: Location, manifest: Option.Option<WorkspaceManifest>): Location =>
-  Option.match(manifest, {
-    onNone: () => workspace,
-    onSome: (m) => join(workspace, m.corpus ?? defaultCorpus),
-  })
-
-const corpusWalk = (resolved: ResolvedConfig, loom: Location): ReadonlyArray<Location> =>
-  Option.match(
-    Option.filter(projectIn(resolved), (project) => holds(project, loom)),
-    {
-      onNone: () => loomsIn(dirname(loom), Option.none()),
-      onSome: (project) =>
-        loomsIn(
-          Option.getOrElse(Option.fromNullishOr(resolved.corpusDir), () => dirname(loom)),
-          Option.some(project),
-        ),
-    },
-  )
-
-export const outputPath = (packageRoot: Option.Option<string>, entry: Path, sink: string): Path =>
-  Option.match(packageRoot, {
-    onNone: () => resolvePath(dirname(entry), sink),
-    onSome: (root) => resolvePath(root, sink),
-  })
-
-const folderOf = (location: Path): Path =>
-  statSync(location, { throwIfNoEntry: false })?.isDirectory() === true
-    ? location
-    : dirname(location)
-
-const locationOfUri = (uri: URI): Location => (uri.scheme === 'file' ? uri.fsPath : uri.toString())
-
-const uriOfLocation = (loom: Location): URI => (isAbsolute(loom) ? URI.file(loom) : URI.parse(loom))
-
-export const FileSystemSource = Layer.effect(
-  WorkspaceSource,
-  Effect.gen(function* () {
-    const config = yield* LoomConfig
-    const open = (workspace: Location): Effect.Effect<Workspace, ReadError> =>
-      Effect.gen(function* () {
-        const manifest = Option.fromNullishOr(yield* config.manifest(workspace))
-        const resolved = yield* config.resolve(workspace)
-        const paths = yield* Effect.sync(() =>
-          loomsIn(corpusFolderOf(workspace, manifest), projectIn(resolved)),
-        )
-        const looms = yield* Effect.forEach(paths, (loom) =>
-          fromDisk(loom).pipe(Effect.map((text) => [loom, text] as const)),
-        )
-        return { location: workspace, manifest, looms: new Map(looms) }
-      })
-    const source: WorkspaceSourceApi = {
-      open,
-      read: fromDisk,
-      corpusOf: (loom) =>
-        config
-          .resolve(loom)
-          .pipe(Effect.flatMap((resolved) => Effect.sync(() => corpusWalk(resolved, loom)))),
-      workspaceOf: (location) =>
-        Option.getOrElse(
-          Option.fromNullishOr(findWorkspace(folderOf(location))),
-          () => folderOf(location),
-        ),
-      placeOf: (loom, sink) =>
-        config
-          .resolve(loom)
-          .pipe(
-            Effect.map(({ packageRoot }) =>
-              outputPath(Option.fromNullishOr(packageRoot), loom, sink),
-            ),
-          ),
-      locationOf: locationOfUri,
-      uriOf: uriOfLocation,
-    }
-    return source
-  }),
-).pipe(Layer.provide(LoomConfig.layer))
-
 export const WorkspaceJson = Schema.Struct({
   contract: Schema.Number,
   manifest: Schema.optional(WorkspaceManifestSchema),
   looms: Schema.Record(Schema.String, Schema.String),
+  relations: Schema.optional(Schema.Array(KeptRelationSchema)),
 })
 
 const fetchText = (
@@ -159,45 +109,173 @@ const workspaceFrom = (url: string, text: string): Effect.Effect<Workspace, Read
       location: url,
       manifest: Option.fromNullishOr(decoded.manifest),
       looms: new Map(Object.entries(decoded.looms)),
+      relations: decoded.relations ?? [],
     })),
   )
 
-export const RemoteSource = (address: StorageAddress): Layer.Layer<WorkspaceSource> =>
+export interface StorageReaderApi {
+  readonly read: (address: string) => Effect.Effect<string, ReadError>
+}
+
+export class StorageReader extends Context.Service<StorageReader>()('StorageReader', {
+  make: Effect.die('StorageReader must be provided by an environment') as Effect.Effect<StorageReaderApi>,
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+}
+
+export const storageOverHttp = (
+  key: Redacted.Redacted<string>,
+): Layer.Layer<StorageReader, never, HttpClient.HttpClient> =>
+  Layer.effect(
+    StorageReader,
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient
+      const reader: StorageReaderApi = { read: (address) => fetchText(client, key, address) }
+      return reader
+    }),
+  )
+
+const firstStepBeneath = (storage: string, location: Location): Option.Option<string> =>
+  location.startsWith(`${storage}/`)
+    ? Option.filter(
+        Array.head(location.slice(storage.length + 1).split('/')),
+        (step) => step !== '',
+      )
+    : Option.none()
+
+const workspaceBeneath = (storage: string, location: Location): Location =>
+  Option.match(firstStepBeneath(storage, location), {
+    onNone: () => location,
+    onSome: (step) => `${storage}/${step}`,
+  })
+
+export interface OpenedWorkspace {
+  readonly looms: ReadonlyArray<Location>
+  readonly relations: ReadonlyArray<KeptRelation>
+  readonly manifest: Option.Option<WorkspaceManifest>
+}
+
+export class RemoteWorkspaces extends Context.Service<RemoteWorkspaces>()('RemoteWorkspaces', {
+  make: Effect.gen(function* () {
+    const opened = yield* Ref.make<ReadonlyMap<Location, OpenedWorkspace>>(new Map())
+    return {
+      keptOf: (workspace: Location): Effect.Effect<Option.Option<OpenedWorkspace>> =>
+        Ref.get(opened).pipe(Effect.map((all) => Option.fromNullishOr(all.get(workspace)))),
+      keep: (workspace: Location, kept: OpenedWorkspace): Effect.Effect<void> =>
+        Ref.update(opened, (all) => new Map(all).set(workspace, kept)),
+      update: (
+        workspace: Location,
+        change: (kept: OpenedWorkspace) => OpenedWorkspace,
+      ): Effect.Effect<void> =>
+        Ref.update(opened, (all) =>
+          Option.match(Option.fromNullishOr(all.get(workspace)), {
+            onNone: () => all,
+            onSome: (kept) => new Map(all).set(workspace, change(kept)),
+          }),
+        ),
+      forget: (workspace: Location): Effect.Effect<void> =>
+        Ref.update(opened, (all) => new Map([...all].filter(([key]) => key !== workspace))),
+    }
+  }),
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+}
+
+const relisted = (
+  looms: ReadonlyArray<Location>,
+  loom: Location,
+  held: boolean,
+): ReadonlyArray<Location> =>
+  held ? Array.dedupe([...looms, loom]) : looms.filter((listed) => listed !== loom)
+
+export const RemoteSource = (
+  url: string,
+): Layer.Layer<WorkspaceSource, never, RemoteWorkspaces | StorageReader> =>
   Layer.effect(
     WorkspaceSource,
     Effect.gen(function* () {
-      const client = yield* HttpClient.HttpClient
-      const listed = yield* Ref.make<ReadonlyArray<Location>>([])
-      const read = (loom: Location): Effect.Effect<string, ReadError> =>
-        fetchText(client, address.key, loom)
+      const reader = yield* StorageReader
+      const workspaces = yield* RemoteWorkspaces
+      const storage = url.replace(/\/+$/, '')
+      const workspaceOf = (location: Location): Location => workspaceBeneath(storage, location)
+      const keptOf = (loom: Location): Effect.Effect<Option.Option<OpenedWorkspace>> =>
+        workspaces.keptOf(workspaceOf(loom))
+      const read = (loom: Location): Effect.Effect<string, ReadError> => reader.read(loom)
       const source: WorkspaceSourceApi = {
         open: (workspace) =>
           read(workspace).pipe(
             Effect.flatMap((text) => workspaceFrom(workspace, text)),
-            Effect.tap((opened) => Ref.set(listed, Array.fromIterable(opened.looms.keys()))),
+            Effect.tap((opened) =>
+              workspaces.keep(workspaceOf(workspace), {
+                looms: Array.fromIterable(opened.looms.keys()),
+                relations: opened.relations,
+                manifest: opened.manifest,
+              }),
+            ),
           ),
         read,
-        corpusOf: () => Ref.get(listed),
-        workspaceOf: () => address.url,
-        placeOf: (_loom, sink) => Effect.succeed(sink),
+        corpusOf: (loom) =>
+          keptOf(loom).pipe(
+            Effect.map(
+              Option.match({
+                onNone: (): ReadonlyArray<Location> => [],
+                onSome: (kept) => kept.looms,
+              }),
+            ),
+          ),
+        workspaceOf,
+        placesOf: () => Effect.succeed((_loom, sink) => sink),
         locationOf: (uri) => uri.toString(),
         uriOf: (loom) => URI.parse(loom),
+        relist: (loom, held) =>
+          workspaces.update(workspaceOf(loom), (kept) => ({
+            ...kept,
+            looms: relisted(kept.looms, loom, held),
+          })),
+        close: (workspace) => workspaces.forget(workspaceOf(workspace)),
+        keptRelationsOf: (loom) =>
+          keptOf(loom).pipe(
+            Effect.map(
+              Option.match({
+                onNone: (): ReadonlyArray<KeptRelation> => [],
+                onSome: (kept) => kept.relations,
+              }),
+            ),
+          ),
+        keepRelations: (loom) =>
+          Effect.fail(new StorageTakesNoWrite({ workspace: workspaceOf(loom) })),
+        relationsFileOf: () => Option.none(),
       }
       return source
     }),
-  ).pipe(Layer.provide(FetchHttpClient.layer))
+  )
 
-export const RemoteSettings = Layer.effect(
+export const RemoteSettings: Layer.Layer<
+  WorkspaceSettings,
+  never,
+  WorkspaceSource | RemoteWorkspaces
+> = Layer.effect(
   WorkspaceSettings,
   Effect.gen(function* () {
     const source = yield* WorkspaceSource
-    const kept = yield* Ref.make(Option.none<WorkspaceManifest>())
+    const workspaces = yield* RemoteWorkspaces
     const settings: WorkspaceSettingsApi = {
-      resolve: () => Ref.get(kept).pipe(Effect.map(settingsOfManifest)),
+      resolve: (loom) =>
+        workspaces
+          .keptOf(source.workspaceOf(loom))
+          .pipe(
+            Effect.map((kept) =>
+              settingsOfManifest(Option.flatMap(kept, (opened) => opened.manifest)),
+            ),
+          ),
       manifest: (workspace) =>
-        source.open(workspace).pipe(
-          Effect.map((opened) => opened.manifest),
-          Effect.tap((manifest) => Ref.set(kept, manifest)),
+        workspaces.keptOf(source.workspaceOf(workspace)).pipe(
+          Effect.flatMap(
+            Option.match({
+              onSome: (kept) => Effect.succeed(kept.manifest),
+              onNone: () => source.open(workspace).pipe(Effect.map((opened) => opened.manifest)),
+            }),
+          ),
         ),
     }
     return settings
@@ -205,34 +283,92 @@ export const RemoteSettings = Layer.effect(
 )
 
 export const RemoteEnvironment = (
-  address: StorageAddress,
-): Layer.Layer<WorkspaceSource | WorkspaceSettings | LoomDiskCache> =>
+  url: string,
+): Layer.Layer<WorkspaceSource | WorkspaceSettings | LoomDiskCache, never, StorageReader> =>
   Layer.mergeAll(
-    RemoteSettings.pipe(Layer.provideMerge(RemoteSource(address))),
+    RemoteSettings.pipe(Layer.provideMerge(RemoteSource(url))),
     LoomDiskCache.none,
-  )
+  ).pipe(Layer.provide(RemoteWorkspaces.layer))
 
-export interface StorageAddress {
-  readonly url: string
-  readonly key: Redacted.Redacted<string>
-}
+export const PortRequest = Schema.Struct({ id: Schema.Number, address: Schema.String })
+export type PortRequest = typeof PortRequest.Type
 
-export const FileSystemEnvironment = Layer.mergeAll(
-  FileSystemSource,
-  FileSystemSettings,
-  LoomDiskCache.layer,
-)
+export const PortReply = Schema.Struct({
+  id: Schema.Number,
+  status: Schema.Number,
+  text: Schema.String,
+})
+export type PortReply = typeof PortReply.Type
 
-export const Environment = Layer.unwrap(
-  Config.option(Config.String('LOOM_STORAGE_URL')).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed(FileSystemEnvironment),
-        onSome: (url) =>
-          Config.Redacted('LOOM_STORAGE_KEY').pipe(
-            Effect.map((key) => RemoteEnvironment({ url, key })),
+const portReplyWithin = '30 seconds'
+
+const isSuccess = (status: number): boolean => status >= 200 && status < 300
+
+const replyArrived =
+  (waiting: Ref.Ref<ReadonlyMap<number, Deferred.Deferred<PortReply>>>) =>
+  (reply: PortReply): Effect.Effect<void> =>
+    Ref.get(waiting).pipe(
+      Effect.flatMap((all) =>
+        Option.match(Option.fromNullishOr(all.get(reply.id)), {
+          onNone: () => Effect.void,
+          onSome: (deferred) => Effect.asVoid(Deferred.succeed(deferred, reply)),
+        }),
+      ),
+    )
+
+const replyText =
+  (address: string) =>
+  (reply: PortReply): Effect.Effect<string, ReadError> =>
+    isSuccess(reply.status)
+      ? Effect.succeed(reply.text)
+      : Effect.fail(
+          new ReadError({ path: address, cause: `the page answered with status ${reply.status}` }),
+        )
+
+export const storageOverPort = (port: MessagePort): Layer.Layer<StorageReader> =>
+  Layer.effect(
+    StorageReader,
+    Effect.gen(function* () {
+      const waiting = yield* Ref.make<ReadonlyMap<number, Deferred.Deferred<PortReply>>>(new Map())
+      const asked = yield* Ref.make(0)
+      const arrived = replyArrived(waiting)
+      yield* Effect.sync(() => {
+        port.onmessage = (event) =>
+          void Effect.runFork(
+            Schema.decodeUnknownEffect(PortReply)(event.data).pipe(
+              Effect.flatMap(arrived),
+              Effect.ignore,
+            ),
+          )
+      })
+      const answered = (id: number, address: string): Effect.Effect<PortReply, ReadError> =>
+        Deferred.make<PortReply>().pipe(
+          Effect.tap((awaited) => Ref.update(waiting, (all) => new Map(all).set(id, awaited))),
+          Effect.tap(() =>
+            Effect.sync(() => port.postMessage({ id, address } satisfies PortRequest)),
           ),
-      }),
-    ),
-  ),
-)
+          Effect.flatMap(Deferred.await),
+          Effect.timeoutOrElse({
+            duration: portReplyWithin,
+            orElse: () =>
+              Effect.fail(
+                new ReadError({
+                  path: address,
+                  cause: `the page gave no answer within ${portReplyWithin}`,
+                }),
+              ),
+          }),
+          Effect.ensuring(
+            Ref.update(waiting, (all) => new Map([...all].filter(([held]) => held !== id))),
+          ),
+        )
+      const reader: StorageReaderApi = {
+        read: (address) =>
+          Ref.getAndUpdate(asked, (count) => count + 1).pipe(
+            Effect.flatMap((id) => answered(id, address)),
+            Effect.flatMap(replyText(address)),
+          ),
+      }
+      return reader
+    }),
+  )

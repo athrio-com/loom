@@ -3,6 +3,7 @@ Part: Work in progress
 Chapter: Small passes over the tree
 Status: Planned
 Priority: 2
+Package: packages/loom-lang/
 Language: TypeScript
 ---
 
@@ -37,7 +38,7 @@ They differ from nanopasses in four ways:
 
 The front of the pipeline stays as it is. Text becomes lines, lines become wefts, and wefts become a tree, and each of those steps changes the shape of the whole. Splitting them gains little, and nanopass compilers also begin with a parser that writes their first language.
 
-Small passes begin once the tree exists. The Loom AST, the `LoomDocument` and its nodes, is the core language, a union of tagged node classes in Effect Schema. A small pass is a pure function from one tree to the next. It runs over a generic fold of the tree: it matches only the tags of the nodes it changes, and the fold rebuilds every other node as it was.
+Small passes begin once the tree exists. The Loom AST is the core language: every node of a loom's tree is a tagged struct in Effect Schema. A small pass is a pure function from one tree to the next. It writes a case for each kind of node it changes, and the `rewritten` function walks the tree for it and rebuilds every other node as it was, as the chapter "A fold over the tree" describes.
 
 Each pass's output has a schema of its own: the core language, edited by that pass. A test decodes what a pass returns against that schema, so it catches a pass that leaves behind a node it should have changed.
 
@@ -47,11 +48,13 @@ The first passes apply the specifier grammar of the chapter "Parameters in brace
 
 1. **Expanding short forms.** A lone label becomes its full parameter, so `{Bash}` becomes `{lang=Bash}` and a box's `{Mermaid}` becomes `{kind=Mermaid}`. No later pass ever handles a label.
 2. **Claiming kinds.** Each kind named in an identity line or a specifier is looked up in the registry, among the core's own kinds and the declared ones. A section of kind `Term` becomes a node of that kind, and a kind that nothing declares is a fault.
-3. **Checking parameters and bodies.** Each parameter is decoded against the type its kind declares. A key that the kind does not declare, a repeated key, and a value of the wrong type are each a fault on that parameter. A box whose kind declares a data body is decoded against the body's schema, and each fault sits on the field that is wrong.
-4. **Resolving references.** Each parameter whose value is a reference resolves through `resolveAnchor`, as an anchor does, and a reference to nothing is a fault. The book's graph then shows the parameter as a relation, named by its key.
-5. **Setting data apart.** A data section leaves the book's reading order. It shapes no nesting, takes no number, and gives the product and the weave nothing. It stays in the tree, for the editor and for any program that reads the loom.
+3. **Checking parameters.** Each parameter is decoded against the type its kind declares. A key that the kind does not declare, a repeated key, and a value of the wrong type are each a fault on that parameter.
+4. **Marking references.** Each parameter whose key holds references is marked. The corpus then resolves each of its values through the book, as it resolves an anchor's name, and a reference to nothing is a fault. The book's relations then hold the parameter, named by its key.
+5. **Keeping an anchor to its place.** A kind of anchor may keep to prose or to code. An anchor of such a kind written in the other place is a fault, and it composes nothing.
 
-`ProductBuilder` and `WeaveBuilder` then read the last pass's tree. That tree differs from today's only by the claimed kinds and the data set apart, so neither pass loses anything it does today.
+The row judges no box by its body. A box is not a node of the tree. It is a pair of marks on two lines, and its body is the lines between them. The registry judges a box's kind over those lines, and it judges a body of data against its schema there too, as Part XIII's chapter "The kinds tropes declare" describes.
+
+`ProductBuilder` and `WeaveBuilder` then read the last pass's tree. The row removes nothing from the tree the parser built. It claims kinds, sets marks, and puts a fault on each node that earns one, and every section stays where its author wrote it. So neither pass loses anything it reads.
 
 ## Synchronous by construction
 
@@ -61,16 +64,1919 @@ A trope's code never joins the row. What a trope's code adds, such as a decorato
 
 A walk over one loom's tree costs far less than reading the loom's lines, so a row of small walks adds little to a keystroke.
 
+## One service runs the row
+
+Each pass is a plain function from one tree to the next. A pass is not an Effect, so its type rules out reading a file, calling the network, and waiting. A pass takes what it needs as arguments, such as the registry of kinds, and it returns a tree whose nodes carry the faults it found.
+
+One service runs the passes in order. It takes the tree the parser built, the `ParsedDocument`, and returns the tree the last pass wrote, the `LoomDocument`. The product pass, the weave, and the editor read the `LoomDocument` and no other tree, so a pass added to the row renames nothing they read.
+
+`LoomDocumentBuilder` is that service. Its `build` method hands a parsed tree to each pass in turn.
+
+The passes read the tree against two things. The first is the core's own: its kinds of section, and `coreKeys`, the keys the core lets a heading, an anchor, and a box take. The second is what the workspace's tropes declare, which the caller hands in as `declared`, since the registry is gathered from the book and not from one loom, as Part XIII, Tropes, describes.
+
+A `Declared` holds what the row reads of the registry. A `KeyedKind` is one declared kind: its name, and the `parameters` its braces may hold beside the core's keys. A kind of box is no more than that. A `SectionKind` adds whether the kind is `codeless`, and an `AnchorKind` adds where the kind `standsIn`, when it keeps to prose or to code. A `KindOfLoom` is a declared kind of loom, which braces never name: its name, whether a loom of the kind is `numbered`, the `zone` of the book it sits in, whether the kind is `codeless`, and the kinds of section it `holds`. `Declared` holds the declared kinds of section, of anchor, of box, and of loom, and `headings`, the keys that any heading may carry. `kindsOf` gives the names of a list of kinds. A loom read with `nothingDeclared` is read with core Loom alone.
+
+=>
+
+export type KeyedKind = { readonly kind: string; readonly parameters: Keys }
+
+export type SectionKind = KeyedKind & { readonly codeless: boolean }
+
+export type AnchorKind = KeyedKind & { readonly standsIn: Option.Option<Standing> }
+
+export type KindOfLoom = {
+  readonly kind: string
+  readonly numbered: boolean
+  readonly zone: Zone
+  readonly codeless: boolean
+  readonly holds: ReadonlyArray<string>
+}
+
+export type Declared = {
+  readonly section: ReadonlyArray<SectionKind>
+  readonly anchor: ReadonlyArray<AnchorKind>
+  readonly box: ReadonlyArray<KeyedKind>
+  readonly loom: ReadonlyArray<KindOfLoom>
+  readonly headings: Keys
+}
+
+export const nothingDeclared: Declared = {
+  section: [],
+  anchor: [],
+  box: [],
+  loom: [],
+  headings: {},
+}
+
+const kindsOf = (declared: ReadonlyArray<{ readonly kind: string }>): ReadonlyArray<string> =>
+  declared.map((each) => each.kind)
+
+export class LoomDocumentBuilder extends Context.Service<LoomDocumentBuilder>()(
+  'LoomDocumentBuilder',
+  {
+    make: Effect.succeed({
+      build: (parsed: ParsedDocument, declared: Declared = nothingDeclared): LoomDocument => {
+        const kinds = [...sectionKinds, ...kindsOf(declared.section)]
+        const codeless = [
+          ...codelessKinds,
+          ...kindsOf(declared.section.filter((each) => each.codeless)),
+        ]
+        return pipe(
+          parsed,
+          expandedDocument(kinds),
+          claimedDocument(kinds, codeless, declared.loom),
+          checkedDocument(coreKeys, declared),
+          referringDocument(coreKeys, declared),
+          placedDocument(declared.anchor),
+        )
+      },
+    }),
+  },
+) {
+  static readonly layer = Layer.effect(this, this.make)
+}
+
+## Expanding short forms
+
+The first pass writes every label of a heading in full. A label that names a kind of section states the `kind`, and any other label states the `lang`, by the rule the chapter "The leaf tokens" gives. So `{Bash}` becomes `{lang=Bash}` and `{Tangle}` becomes `{kind=Tangle}`. After the pass a heading's braces hold parameters only.
+
+The rule asks whether a label names a kind, so the pass takes the kinds a label may name. `expandedDocument` returns the `ExpandedDocument`, whose schema the chapter "The container nodes" defines. It hands the fold a case for a heading, which it expands. It hands the fold a case for an anchor and a case for a box as well, since the pass also faults a label that stands beside parameters, on any bearer of braces.
+
+=>
+
+export const expandedDocument =
+  (kinds: ReadonlyArray<string>) =>
+  (parsed: ParsedDocument): ExpandedDocument =>
+    rewritten(parsed, {
+      LoomHeading: expandedHeading(kinds),
+      WarpAnchor: (anchor: WarpAnchorToken): WarpAnchorToken => judged(besideParameters(kindKey))(anchor),
+      Box: (box: BoxToken): BoxToken => judged(besideParameters(kindKey))(box),
+    })
+
+## A label written in full
+
+`expandedHeading` writes a heading's braces as parameters, through `inFull`. Braces that hold parameters already pass through as they are. Braces that hold a label become a `Parameters` token with one parameter, which `labelParameter` builds from the key the label stands for and the label as its value.
+
+That parameter has no key in the text. Its key token stands at the start of the label and has no width, so a colour or a fault placed on the parameter lands on the author's own words.
+
+A label the tokeniser could not read states nothing, and `expandedLabel` gives it no parameters. The label's fault and the text the tokeniser rejected move to the braces themselves, so the author still sees both.
+
+=>
+
+const expandedHeading =
+  (kinds: ReadonlyArray<string>) =>
+  (heading: ParsedHeading): ExpandedHeading =>
+    judged(besideParameters(labelKey(kinds)))({
+      ...heading,
+      specifier: Option.getOrUndefined(
+        Option.map(Option.fromNullishOr(heading.specifier), (specifier) =>
+          inFull(specifier, kinds),
+        ),
+      ),
+    })
+
+const inFull = byType<SpecifierToken | ParametersToken, [kinds: ReadonlyArray<string>]>()<ParametersToken>({
+  Parameters: (held) => held,
+  Specifier: (labelled, kinds) => expandedLabel(kinds)(labelled),
+})
+
+const expandedLabel =
+  (kinds: ReadonlyArray<string>) =>
+  (labelled: SpecifierToken): ParametersToken =>
+    nodeOf(ParametersTokenSchema, {
+      position: labelled.position,
+      source: labelled.source,
+      health: {
+        status: labelled.health.status,
+        diagnostics: [...labelled.health.diagnostics, ...labelled.label.health.diagnostics],
+      },
+      unexpected: [...(labelled.unexpected ?? []), ...(labelled.label.unexpected ?? [])],
+      open: labelled.open,
+      parameters:
+        labelled.label.health.status === 'ok' ? [labelParameter(kinds)(labelled.label)] : [],
+      labels: [],
+      close: labelled.close,
+    })
+
+const labelParameter =
+  (kinds: ReadonlyArray<string>) =>
+  (label: SpecifierLabelToken): ParameterToken =>
+    nodeOf(ParameterTokenSchema, {
+      position: label.position,
+      source: label.source,
+      health: okHealth,
+      key: nodeOf(ParameterKeyTokenSchema, {
+        position: { start: label.position.start, end: label.position.start },
+        source: '',
+        health: okHealth,
+        value: labelKey(kinds)(label.value),
+      }),
+      values: [
+        nodeOf(ParameterValueTokenSchema, {
+          position: label.position,
+          source: label.source,
+          health: okHealth,
+          value: label.value,
+        }),
+      ],
+    })
+
+## A label beside parameters
+
+A label stands alone. Braces that hold a parameter write every parameter in full, so a label beside a parameter is a fault, as the chapter "Parameters in braces" describes. The tokeniser keeps such words on the braces as `labels`, and judges nothing.
+
+The first pass gives each of them the `LabelBesideParameter` fault, on the label itself. The fault's fix writes the label in full under the key it stands for. On an anchor and on a box that key is `kind`, which `kindKey` gives, and on a heading it is the key `labelKey` gives. `faultedLabels` gives the braces with their labels faulted, or nothing when the braces hold no label, and `besideParameters` applies it to braces that hold parameters.
+
+=>
+
+const kindKey = (): string => 'kind'
+
+const faultedLabels =
+  (keyOf: (label: string) => string) =>
+  (held: ParametersToken): Option.Option<ParametersToken> =>
+    Array.match(held.labels, {
+      onEmpty: () => Option.none(),
+      onNonEmpty: (labels) => {
+        const faulted = Array.map(labels, (label) => ({
+          ...label,
+          health: faulty(
+            LabelBesideParameter({ label: label.value, key: keyOf(label.value) }),
+            label.position,
+          ),
+        }))
+        return Option.some({
+          ...held,
+          health: { ...held.health, status: Array.headNonEmpty(faulted).health.status },
+          labels: faulted,
+        })
+      },
+    })
+
+const besideParameters =
+  (keyOf: (label: string) => string) =>
+  (braces: Braces): Option.Option<Braces> =>
+    braces.type === 'Parameters' ? faultedLabels(keyOf)(braces) : Option.none()
+
+## Claiming kinds
+
+The second pass gives each section the kind its heading names. A heading names a kind under its `kind` key, which the first pass has written in full. The pass looks the name up among the kinds it is handed, in any case of letters, and the section carries the kind under the name the core gives it. So `{tangle}` and `{kind=Tangle}` both claim `Tangle`. Every later reader takes a section's kind from the section, and none reads it from the braces.
+
+`claimedDocument` hands the fold two cases, one for a section and one for the frontmatter, where a loom names its own kind. `kindStated` finds the parameter that names a kind and the value it holds. A section whose heading names no kind passes through as it is.
+
+A kind may hold no code. A concept holds none, and a trope may say the same of a kind it declares. The pass is handed the names of such kinds, and a section that claims one carries `codeless` beside its kind. The product pass reads that mark to fault an arrow in the section, and an anchor that composes it, as the chapter "The product pass" describes.
+
+A kind of loom is a scope. The kinds of section it holds exist in its looms alone, so the pass first works out the `Scope` of the loom it reads, through `scopeOf`. `ownKind` finds the declared kind the loom's identity line names, through `loomNamed`, which finds a kind of loom by a word in any case of letters, as `sameWord` compares two. `heldElsewhere` lists the kinds of section that some kind of loom holds and this loom's kind does not, each a `Held` with the kinds of loom that hold it. `holdsKind` tells whether a kind of loom holds a kind of section, and `isHeld` finds a kind in that list. A section claims only a kind outside that list. When the loom's own kind holds no code, `inCodelessLoom` marks every section `codeless` for the loom's kind, unless the section's own kind marked it already.
+
+=>
+
+type Held = { readonly kind: string; readonly looms: ReadonlyArray<string> }
+
+type Scope = {
+  readonly kinds: ReadonlyArray<string>
+  readonly codeless: ReadonlyArray<string>
+  readonly elsewhere: ReadonlyArray<Held>
+  readonly loom: Option.Option<KindOfLoom>
+}
+
+const sameWord = (one: string, other: string): boolean => one.toLowerCase() === other.toLowerCase()
+
+const holdsKind =
+  (kind: string) =>
+  (loom: KindOfLoom): boolean =>
+    loom.holds.some((held) => sameWord(held, kind))
+
+const loomNamed = (looms: ReadonlyArray<KindOfLoom>, word: string): Option.Option<KindOfLoom> =>
+  Array.findFirst(looms, (loom) => sameWord(loom.kind, word))
+
+const ownKind = (
+  looms: ReadonlyArray<KindOfLoom>,
+  expanded: ExpandedDocument,
+): Option.Option<KindOfLoom> =>
+  Option.flatMap(Option.fromNullishOr(expanded.frontmatter?.kind), (named) =>
+    loomNamed(looms, named.value),
+  )
+
+const heldElsewhere = (
+  looms: ReadonlyArray<KindOfLoom>,
+  own: Option.Option<KindOfLoom>,
+): ReadonlyArray<Held> =>
+  pipe(
+    looms.flatMap((loom) => loom.holds),
+    Array.dedupeWith(sameWord),
+    Array.filter((kind) => !Option.exists(own, holdsKind(kind))),
+    Array.map((kind): Held => ({ kind, looms: kindsOf(looms.filter(holdsKind(kind))) })),
+  )
+
+const isHeld =
+  (kind: string) =>
+  (held: Held): boolean =>
+    sameWord(held.kind, kind)
+
+const scopeOf = (
+  kinds: ReadonlyArray<string>,
+  codeless: ReadonlyArray<string>,
+  looms: ReadonlyArray<KindOfLoom>,
+  expanded: ExpandedDocument,
+): Scope => {
+  const loom = ownKind(looms, expanded)
+  const elsewhere = heldElsewhere(looms, loom)
+  return {
+    kinds: kinds.filter((kind) => !elsewhere.some(isHeld(kind))),
+    codeless,
+    elsewhere,
+    loom,
+  }
+}
+
+export const claimedDocument =
+  (
+    kinds: ReadonlyArray<string>,
+    codeless: ReadonlyArray<string> = codelessKinds,
+    looms: ReadonlyArray<KindOfLoom> = [],
+  ) =>
+  (expanded: ExpandedDocument): ClaimedDocument =>
+    rewritten(expanded, {
+      LoomFrontmatter: claimedFrontmatter(looms),
+      LoomSection: claimedSection(scopeOf(kinds, codeless, looms, expanded)),
+    })
+
+type KindStated = {
+  readonly held: ParametersToken
+  readonly parameter: ParameterToken
+  readonly value: ParameterValueToken
+}
+
+const kindStated = (heading: ExpandedHeading): Option.Option<KindStated> =>
+  pipe(
+    Option.fromNullishOr(heading.specifier),
+    Option.flatMap((held) =>
+      pipe(
+        Array.findFirst(held.parameters, (parameter) => parameter.key.value === 'kind'),
+        Option.flatMap((parameter) =>
+          Option.map(Array.head(parameter.values), (value) => ({ held, parameter, value })),
+        ),
+      ),
+    ),
+  )
+
+const inCodelessLoom =
+  (loom: Option.Option<KindOfLoom>) =>
+  (section: ClaimedSection): ClaimedSection =>
+    Option.match(
+      Option.filter(loom, (own) => own.codeless && section.codeless === undefined),
+      {
+        onNone: () => section,
+        onSome: (own) => ({ ...section, codeless: { kind: own.kind, of: 'loom' as const } }),
+      },
+    )
+
+const claimedSection =
+  (scope: Scope) =>
+  (section: ExpandedSection): ClaimedSection =>
+    inCodelessLoom(scope.loom)(
+      Option.match(kindStated(section.heading), {
+        onNone: (): ClaimedSection => section,
+        onSome: (stated) =>
+          Option.match(kindNamed(scope.kinds)(stated.value.value), {
+            onSome: (kind): ClaimedSection =>
+              Array.contains(scope.codeless, kind)
+                ? { ...section, kind, codeless: { kind, of: 'section' as const } }
+                : { ...section, kind },
+            onNone: (): ClaimedSection => ({
+              ...section,
+              heading: unclaimed(scope)(section.heading, stated),
+            }),
+          }),
+      }),
+    )
+
+## A kind nothing declares
+
+A kind that is none of the kinds in scope claims nothing, and the section has no kind. `unclaimed` gives the value that names it a fault. A kind that belongs to another kind of loom gets the `KindOutsideLoom` fault, which names the kinds of loom that hold it. Any other gets the `UnknownKind` fault, whose message lists the kinds a heading takes here. The fault stands on the parameter, and the braces and the heading take its status, as they do for a fault the tokeniser raises.
+
+The pass is the one place that judges a heading's kind. The tokeniser reads a heading's braces without judging the kind they name.
+
+=>
+
+const unclaimed =
+  (scope: Scope) =>
+  (heading: ExpandedHeading, stated: KindStated): ExpandedHeading => {
+    const fault = faulty(
+      Option.match(Array.findFirst(scope.elsewhere, isHeld(stated.value.value)), {
+        onNone: (): LoomFault =>
+          UnknownKind({ kind: stated.value.value, kinds: scope.kinds, on: 'heading' }),
+        onSome: (held): LoomFault => KindOutsideLoom(held),
+      }),
+      stated.value.position,
+    )
+    return {
+      ...heading,
+      health: { ...heading.health, status: fault.status },
+      specifier: {
+        ...stated.held,
+        health: { ...stated.held.health, status: fault.status },
+        parameters: stated.held.parameters.map((parameter) =>
+          parameter === stated.parameter ? { ...parameter, health: fault } : parameter,
+        ),
+      },
+    }
+  }
+
+## A loom names its kind
+
+A loom of a kind a trope declares names the kind in its identity line, and the tokeniser reads the line into a `FrontmatterKind` without judging it, as the chapter "The leaf tokens" describes. `claimedFrontmatter` judges it. A kind some trope declares is claimed: `claimedKind` writes the kind under the name its trope gives it, and marks the token with the `zone` the kind sits in, so the corpus places the loom without asking any trope. A kind that takes no number and is written with one gets the `NumberOnKind` fault. A kind that no trope declares gets the `UnknownKind` fault, which lists the kinds a loom takes: the core's `Chapter` and `Discussion`, and the declared ones. Such a token carries no `zone`, and the loom reads as a chapter.
+
+=>
+
+const claimedKind =
+  (looms: ReadonlyArray<KindOfLoom>) =>
+  (named: FrontmatterKindToken): FrontmatterKindToken =>
+    Option.match(loomNamed(looms, named.value), {
+      onNone: () => ({
+        ...named,
+        health: faulty(
+          UnknownKind({ kind: named.value, kinds: [...loomKinds, ...kindsOf(looms)], on: 'loom' }),
+          named.position,
+        ),
+      }),
+      onSome: (loom) => ({
+        ...named,
+        value: loom.kind,
+        zone: loom.zone,
+        health:
+          loom.numbered || named.number === ''
+            ? named.health
+            : faulty(NumberOnKind({ kind: loom.kind }), named.position),
+      }),
+    })
+
+const claimedFrontmatter =
+  (looms: ReadonlyArray<KindOfLoom>) =>
+  (frontmatter: LoomFrontmatter): LoomFrontmatter =>
+    Option.match(Option.fromNullishOr(frontmatter.kind), {
+      onNone: () => frontmatter,
+      onSome: (named) => ({ ...frontmatter, kind: claimedKind(looms)(named) }),
+    })
+
+## Checking parameters
+
+The third pass checks what braces hold against what their bearer takes. A heading, an anchor, and a box each take keys of their own, and each key has a type, as the chapter "The leaf tokens" describes. The pass is handed one table of keys for each bearer. `coreKeys` holds the three tables of the core: a heading takes `lang` and `kind`, an anchor takes `kind` and `provides`, and a box takes `kind`, `provides`, and `anchors`.
+
+A parameter can be wrong in four ways, and the pass looks for them in this order. A parameter carries the first fault the pass finds, and no other.
+
+- **A key written twice.** A key written a second time in one pair of braces is a `RepeatedKey` fault on the key.
+- **A key the bearer does not take.** Such a key is an `UnknownKey` fault on the key, and the fault lists the keys the bearer takes.
+- **A value that is not of the key's type.** A key that holds one value and is given a list is a `ManyValues` fault on the parameter. A value that does not read through the key's type is a `WrongValue` fault on that value, as `wide` is under a key that holds a number.
+- **A kind an anchor does not take.** An anchor's `kind` takes one of the core's kinds of anchor, `To be settled` or `Module`, or one a trope declares. A value that names none of them is an `UnknownKind` fault on the value, whether the author wrote it as a parameter or as a label alone. Without the fault, braces such as `{x}` after an anchor would leave the tangle without a word.
+
+A value may also be a name the kind went by before, as `Reference` is a former name of `Module`. Such a value is a `RenamedKind` fault, which names the kind as it is written now and offers a fix that writes it.
+
+The pass judges the kind of an anchor alone. A box's kind is judged against the registry, beside the roots Loom refuses, as Part XIII, Tropes, describes. A heading's kind is claimed by the second pass. So `takesOn` gives kinds for an anchor and for no other bearer. It gives a heading the keys that tropes let any heading carry, beside the core's.
+
+The keys a bearer takes depend on its kind as well. A bearer of a kind a trope declares takes that kind's parameters beside the keys it takes already, and `withKind` adds them. `bracedKind` reads the kind an anchor's or a box's braces name, in any case of letters. A heading is checked through its section, which carries the kind it claimed.
+
+The pass changes the shape of no node, so the tree it returns is the tree it was given, with faults added. It walks the tree twice. The fold stops at a node that a case rewrites, so a walk that rewrites sections never reaches the anchors and boxes inside them. The first walk reaches every anchor and every box, and the second reaches each heading through its section.
+
+The pass that marks references walks the same way and needs the same keys, so the walk is written once. `overBraces` takes what to do with one bearer, once it is told what the bearer takes, and does it to every anchor, box, and heading. `OnBearer` is the type of such a step, and `bracedSection` applies one to a section's heading. `checkedDocument` hands `overBraces` the step that judges braces.
+
+=>
+
+type Takes = {
+  readonly on: BracesOn
+  readonly keys: Keys
+  readonly kinds: Option.Option<ReadonlyArray<string>>
+}
+
+export const coreKeys: Record<BracesOn, Keys> = {
+  heading: headingKeys,
+  anchor: anchorKeys,
+  box: boxKeys,
+}
+
+const takesOn = Match.fn(
+  (_keys: Record<BracesOn, Keys>, _declared: Declared, on: BracesOn) => on,
+).pipe(
+  Match.withReturnType<Takes>(),
+  Match.when('heading', (on, keys, declared) => ({
+    on,
+    keys: { ...keys.heading, ...declared.headings },
+    kinds: Option.none(),
+  })),
+  Match.when('anchor', (on, keys, declared) => ({
+    on,
+    keys: keys.anchor,
+    kinds: Option.some([...anchorKinds, ...kindsOf(declared.anchor)]),
+  })),
+  Match.when('box', (on, keys) => ({ on, keys: keys.box, kinds: Option.none() })),
+  Match.exhaustive,
+)
+
+const withKind = (
+  takes: Takes,
+  declared: ReadonlyArray<KeyedKind>,
+  kind: Option.Option<string>,
+): Takes =>
+  pipe(
+    kind,
+    Option.flatMap((named) =>
+      Array.findFirst(declared, (each) => each.kind.toLowerCase() === named.toLowerCase()),
+    ),
+    Option.match({
+      onNone: () => takes,
+      onSome: (found) => ({ ...takes, keys: { ...takes.keys, ...found.parameters } }),
+    }),
+  )
+
+const bracedKind = (bearer: Braced): Option.Option<string> =>
+  Option.flatMap(Option.fromNullishOr(bearer.specifier), specifierKind)
+
+type OnBearer = (takes: Takes) => <Bearer extends Braced>(bearer: Bearer) => Bearer
+
+const bracedSection =
+  (takes: Takes, declared: ReadonlyArray<KeyedKind>, step: OnBearer) =>
+  (section: ClaimedSection): ClaimedSection => {
+    const ofKind = withKind(takes, declared, Option.fromNullishOr(section.kind))
+    const heading = step(ofKind)(section.heading)
+    return heading === section.heading ? section : { ...section, heading }
+  }
+
+const overBraces =
+  (keys: Record<BracesOn, Keys>, declared: Declared, step: OnBearer) =>
+  (claimed: ClaimedDocument): ClaimedDocument => {
+    const takes = (on: BracesOn): Takes => takesOn(keys, declared, on)
+    const inside: ClaimedDocument = rewritten(claimed, {
+      WarpAnchor: (anchor: WarpAnchorToken): WarpAnchorToken =>
+        step(withKind(takes('anchor'), declared.anchor, bracedKind(anchor)))(anchor),
+      Box: (box: BoxToken): BoxToken =>
+        step(withKind(takes('box'), declared.box, bracedKind(box)))(box),
+    })
+    return rewritten(inside, {
+      LoomSection: bracedSection(takes('heading'), declared.section, step),
+    })
+  }
+
+export const checkedDocument = (
+  keys: Record<BracesOn, Keys>,
+  declared: Declared = nothingDeclared,
+): ((claimed: ClaimedDocument) => ClaimedDocument) =>
+  overBraces(keys, declared, (takes) => judged((braces) => faultedBraces(braces, takes)))
+
+~
+
+`faultedBraces` judges one pair of braces, parameters or a label. `parameterFault` judges one parameter against what the bearer takes and against the parameters written before it.
+
+`valueFault` judges a parameter's values against the type of its key. It faults a list under a key that holds one value. Otherwise `unreadValue` finds the first value that does not read through the type, with `readAs` from the chapter "The leaf tokens", and its fault carries what the type wanted in the value's place.
+
+`unknownKind` finds the first value that names none of the bearer's kinds, when the bearer has kinds of its own, and `namedKindFault` asks it about a `kind` parameter alone. `kindFault` gives the fault of such a value: `RenamedKind` when `renamedTo` knows the value as a former name, and `UnknownKind` otherwise.
+
+=>
+
+const faultedBraces = byType<Braces, [takes: Takes]>()<Option.Option<Braces>>({
+  Parameters: (held, takes) => faultedParameters(takes)(held),
+  Specifier: (labelled, takes) => faultedLabel(takes)(labelled),
+})
+
+type Valued = { readonly value: string; readonly position: Position }
+
+const kindFault = (takes: Takes, kinds: ReadonlyArray<string>, kind: string): LoomFault =>
+  Option.match(renamedTo(kind), {
+    onNone: () => UnknownKind({ kind, kinds, on: takes.on }),
+    onSome: (now) => RenamedKind({ kind, now }),
+  })
+
+const unknownKind = (takes: Takes, values: ReadonlyArray<Valued>): Option.Option<Health> =>
+  Option.flatMap(takes.kinds, (kinds) =>
+    Option.map(
+      Array.findFirst(values, (stated) => Option.isNone(kindNamed(kinds)(stated.value))),
+      (stated) => faulty(kindFault(takes, kinds, stated.value), stated.position),
+    ),
+  )
+
+const namedKindFault = (takes: Takes, parameter: ParameterToken): Option.Option<Health> =>
+  parameter.key.value === 'kind' ? unknownKind(takes, parameter.values) : Option.none()
+
+const unreadValue = (
+  key: string,
+  type: ScalarType,
+  values: ReadonlyArray<ParameterValueToken>,
+): Option.Option<Health> =>
+  Array.findFirst(values, (value) =>
+    Result.match(readAs(value.value, type), {
+      onSuccess: () => Option.none(),
+      onFailure: (unread) =>
+        Option.some(faulty(WrongValue({ key, value: value.value, unread }), value.position)),
+    }),
+  )
+
+const valueFault = (type: ValueType, parameter: ParameterToken): Option.Option<Health> =>
+  !isList(type) && parameter.values.length > 1
+    ? Option.some(faulty(ManyValues({ key: parameter.key.value }), parameter.position))
+    : unreadValue(parameter.key.value, eachType(type), parameter.values)
+
+const parameterFault = (
+  takes: Takes,
+  parameter: ParameterToken,
+  earlier: ReadonlyArray<ParameterToken>,
+): Option.Option<Health> => {
+  const key = parameter.key.value
+  return earlier.some((before) => before.key.value === key)
+    ? Option.some(faulty(RepeatedKey({ key }), parameter.key.position))
+    : Option.match(keyType(takes.keys, key), {
+        onNone: () =>
+          Option.some(
+            faulty(
+              UnknownKey({ key, keys: Object.keys(takes.keys), on: takes.on }),
+              parameter.key.position,
+            ),
+          ),
+        onSome: (type) =>
+          Option.orElse(valueFault(type, parameter), () => namedKindFault(takes, parameter)),
+      })
+}
+
+const faultedParameters =
+  (takes: Takes) =>
+  (held: ParametersToken): Option.Option<ParametersToken> => {
+    const faults = held.parameters.map((parameter, at) =>
+      parameterFault(takes, parameter, Array.take(held.parameters, at)),
+    )
+    return Option.map(Array.head(Array.getSomes(faults)), (first) => ({
+      ...held,
+      health: { ...held.health, status: first.status },
+      parameters: Array.zipWith(held.parameters, faults, (parameter, fault) =>
+        Option.match(fault, {
+          onNone: () => parameter,
+          onSome: (health) => ({ ...parameter, health }),
+        }),
+      ),
+    }))
+  }
+
+const faultedLabel =
+  (takes: Takes) =>
+  (labelled: SpecifierToken): Option.Option<SpecifierToken> =>
+    pipe(
+      Option.liftPredicate(labelled.label, (label) => label.health.status === 'ok'),
+      Option.flatMap((label) => unknownKind(takes, [label])),
+      Option.map((fault) => ({
+        ...labelled,
+        health: { ...labelled.health, status: fault.status },
+        label: { ...labelled.label, health: fault },
+      })),
+    )
+
+## A fault reaches the bearer
+
+A fault in a pair of braces fails the braces and their bearer, as a fault the tokeniser raises does. An anchor whose braces failed composes nothing, so braces never leave the tangle without a word.
+
+`judged` applies one judgement to a bearer's braces. The judgement gives the braces with their faults, or nothing when it finds no fault, and `judged` then returns the bearer it was given. So a loom with sound braces keeps every node it had. The first pass and the third pass both judge braces through it.
+
+=>
+
+type Braces = SpecifierToken | ParametersToken
+
+type Braced = { readonly health: Health; readonly specifier?: Braces | undefined }
+
+const judged =
+  (faulted: (braces: Braces) => Option.Option<Braces>) =>
+  <Bearer extends Braced>(bearer: Bearer): Bearer =>
+    pipe(
+      Option.fromNullishOr(bearer.specifier),
+      Option.flatMap(faulted),
+      Option.match({
+        onNone: () => bearer,
+        onSome: (braces) => ({
+          ...bearer,
+          health: { ...bearer.health, status: braces.health.status },
+          specifier: braces,
+        }),
+      }),
+    )
+
+## What a bearer takes
+
+The passes judge braces an author has written. The editor asks the same question earlier, while the author writes them: which keys may these braces hold, and which kinds? The function `takenBy` answers for one `Bearer`, from what the workspace's tropes declare and from the document the bearer stands in. So the offer an editor makes and the fault a pass raises follow one rule.
+
+Its answer is a `Taken`: the keys with their types, and the kinds. The keys are the ones the third pass checks against. They are the core's keys for the bearer, the keys tropes let any heading carry, and the parameters of the bearer's own kind. The function `namedKind` reads that kind: a heading's from the section that claimed it, and an anchor's or a box's from its braces. Braces an author is still writing may read as nothing yet, so a caller may hand in the kind as it is `written` so far, and that kind comes first. Either kind counts only when the bearer takes it, so a kind out of its scope brings no keys. The table `declaredFor` picks the declared kinds of the bearer's sort, since a heading takes a kind of section.
+
+The kinds differ by bearer, and `kindsTaken` lists them.
+
+- **A heading** takes the kinds of section in the scope of its loom, which `sectionsIn` reads from the scope that the second pass works out.
+- **An anchor** takes the core's kinds of anchor, and each declared kind that may stand where the anchor stands. The function `standsAt` tells whether a kind may stand in a place.
+- **A box** takes the core's kinds of box and the declared ones.
+
+=>
+
+export type Taken = { readonly keys: Keys; readonly kinds: ReadonlyArray<string> }
+
+type Within = { readonly declared: Declared; readonly document: LoomDocument }
+
+export const namedKind = Match.type<Bearer>().pipe(
+  Match.withReturnType<Option.Option<string>>(),
+  Match.when({ on: 'heading' }, ({ section }) => Option.fromNullishOr(section.kind)),
+  Match.when({ on: 'anchor' }, ({ anchor }) => bracedKind(anchor)),
+  Match.when({ on: 'box' }, ({ box }) => bracedKind(box)),
+  Match.exhaustive,
+)
+
+const declaredFor: Record<BracesOn, (declared: Declared) => ReadonlyArray<KeyedKind>> = {
+  heading: (declared) => declared.section,
+  anchor: (declared) => declared.anchor,
+  box: (declared) => declared.box,
+}
+
+const sectionsIn = ({ declared, document }: Within): ReadonlyArray<string> =>
+  scopeOf([...sectionKinds, ...kindsOf(declared.section)], [], declared.loom, document).kinds
+
+const standsAt =
+  (standing: Standing) =>
+  (kind: AnchorKind): boolean =>
+    !Option.exists(kind.standsIn, (place) => place !== standing)
+
+const kindsTaken = Match.fn((_within: Within, bearer: Bearer) => bearer).pipe(
+  Match.withReturnType<ReadonlyArray<string>>(),
+  Match.when({ on: 'heading' }, (_heading, within) => sectionsIn(within)),
+  Match.when({ on: 'anchor' }, ({ standing }, { declared }) => [
+    ...anchorKinds,
+    ...kindsOf(declared.anchor.filter(standsAt(standing))),
+  ]),
+  Match.when({ on: 'box' }, (_box, { declared }) => [...boxKinds, ...kindsOf(declared.box)]),
+  Match.exhaustive,
+)
+
+export const takenBy = (
+  within: Within,
+  bearer: Bearer,
+  written: Option.Option<string> = Option.none(),
+): Taken => {
+  const kinds = kindsTaken(within, bearer)
+  const kind = pipe(
+    written,
+    Option.orElse(() => namedKind(bearer)),
+    Option.flatMap(kindNamed(kinds)),
+  )
+  return {
+    keys: withKind(
+      takesOn(coreKeys, within.declared, bearer.on),
+      declaredFor[bearer.on](within.declared),
+      kind,
+    ).keys,
+    kinds,
+  }
+}
+
+## Marking references
+
+The fourth pass marks the parameters that hold references. A key's type says whether its values name sections, as `replaces` does under a key declared as a reference. Loom treats such a value as it treats an anchor's name: it resolves the value through the book, rewrites it when the section is renamed, and faults a value that names nothing. All of that needs the whole book, which no pass over one loom has. So this pass only sets `refers` on each such parameter, and the corpus reads the mark, as the chapter "The multi-file AST" describes.
+
+The mark keeps the corpus free of the registry. Which keys hold references depends on what tropes declare, and the row is the one place that is handed that. Once the tree carries the mark, every later reader finds a loom's references without asking what any trope declares.
+
+`referringBraces` marks the parameters of one pair of braces, and gives nothing for braces that hold no reference. `refersIn` tells a parameter whose key holds references, by what the bearer takes. `rebraced` puts rewritten braces back on their bearer and touches nothing else of it, so a bearer that carries a fault keeps it. `referringDocument` hands `overBraces` that step.
+
+=>
+
+const refersIn =
+  (takes: Takes) =>
+  (parameter: ParameterToken): boolean =>
+    Option.exists(keyType(takes.keys, parameter.key.value), holdsReferences)
+
+const referringBraces = byType<Braces, [takes: Takes]>()<Option.Option<Braces>>({
+  Parameters: (held, takes) =>
+    held.parameters.some(refersIn(takes))
+      ? Option.some<Braces>({
+          ...held,
+          parameters: held.parameters.map((parameter) =>
+            refersIn(takes)(parameter) ? { ...parameter, refers: true as const } : parameter,
+          ),
+        })
+      : Option.none<Braces>(),
+  Specifier: () => Option.none<Braces>(),
+})
+
+const rebraced =
+  (rewrite: (braces: Braces) => Option.Option<Braces>) =>
+  <Bearer extends Braced>(bearer: Bearer): Bearer =>
+    pipe(
+      Option.fromNullishOr(bearer.specifier),
+      Option.flatMap(rewrite),
+      Option.match({
+        onNone: () => bearer,
+        onSome: (braces) => ({ ...bearer, specifier: braces }),
+      }),
+    )
+
+export const referringDocument = (
+  keys: Record<BracesOn, Keys>,
+  declared: Declared = nothingDeclared,
+): ((claimed: ClaimedDocument) => ClaimedDocument) =>
+  overBraces(keys, declared, (takes) => rebraced((braces) => referringBraces(braces, takes)))
+
+## Keeping an anchor to its place
+
+The fifth pass keeps each anchor of a declared kind to the place its kind is for. An anchor stands in code, where it composes its section, or in prose, where it is a link a reader follows. A kind may keep to one of the two: an anchor that cites a decision belongs in prose, and composing it into a file would never be meant. An anchor of such a kind written in the other place carries the `MisplacedAnchor` fault, on the word that names its kind, and the anchor fails with it, so it composes nothing.
+
+The line an anchor is written on says where it stands, and `standingOf`, from the chapter "Wefts", reads it: a line of a preamble, a line after a tilde, and the tilde's own line are prose, and every other line that carries anchors is code. `placedDocument` hands the fold one case for each sort of line, and `placedLine` judges the anchors of one line, returning the line it was given when none is misplaced. A book whose tropes keep no kind to a place skips the walk.
+
+`placedAnchor` finds the kind an anchor's braces name among the declared ones, and `kindFaulted` puts a fault on the word that names the kind, a label or the value of a `kind` parameter.
+
+=>
+
+const kindFaulted = byType<Braces, [fault: LoomFault]>()<Option.Option<Braces>>({
+  Specifier: (labelled, fault) => {
+    const health = faulty(fault, labelled.label.position)
+    return Option.some<Braces>({
+      ...labelled,
+      health: { ...labelled.health, status: health.status },
+      label: { ...labelled.label, health },
+    })
+  },
+  Parameters: (held, fault) =>
+    Option.map(
+      Array.findFirst(held.parameters, (parameter) => parameter.key.value === 'kind'),
+      (stated): Braces => {
+        const health = faulty(
+          fault,
+          Option.getOrElse(
+            Option.map(Array.head(stated.values), (value) => value.position),
+            () => stated.position,
+          ),
+        )
+        return {
+          ...held,
+          health: { ...held.health, status: health.status },
+          parameters: held.parameters.map((parameter) =>
+            parameter === stated ? { ...parameter, health } : parameter,
+          ),
+        }
+      },
+    ),
+})
+
+const placedAnchor =
+  (kinds: ReadonlyArray<AnchorKind>, standing: Standing) =>
+  (anchor: WarpAnchorToken): WarpAnchorToken =>
+    pipe(
+      bracedKind(anchor),
+      Option.flatMap((named) =>
+        Array.findFirst(kinds, (each) => each.kind.toLowerCase() === named.toLowerCase()),
+      ),
+      Option.flatMap((kind) =>
+        Option.map(
+          Option.filter(kind.standsIn, (place) => place !== standing),
+          (place) => MisplacedAnchor({ kind: kind.kind, standsIn: place }),
+        ),
+      ),
+      Option.match({
+        onNone: () => anchor,
+        onSome: (fault) => judged((braces) => kindFaulted(braces, fault))(anchor),
+      }),
+    )
+
+type Lined = { readonly anchors: ReadonlyArray<WarpAnchorToken> }
+
+const placedLine =
+  (kinds: ReadonlyArray<AnchorKind>, standing: Standing) =>
+  <Line extends Lined>(line: Line): Line => {
+    const anchors = line.anchors.map(placedAnchor(kinds, standing))
+    return anchors.every((anchor, at) => anchor === line.anchors[at]) ? line : { ...line, anchors }
+  }
+
+export const placedDocument =
+  (kinds: ReadonlyArray<AnchorKind>) =>
+  (claimed: ClaimedDocument): ClaimedDocument => {
+    const placed = <Line extends PreambleWeft | SectionBodyWeft>(line: Line): Line =>
+      placedLine(kinds, standingOf(line))(line)
+    return kinds.some((each) => Option.isSome(each.standsIn))
+      ? rewritten(claimed, {
+          PreambleWeft: (line: PreambleWeft): PreambleWeft => placed(line),
+          TildeWeft: (line: TildeWeft): TildeWeft => placed(line),
+          ProseWeft: (line: ProseWeft): ProseWeft => placed(line),
+          ArrowWeft: (line: ArrowWeft): ArrowWeft => placed(line),
+          CodeWeft: (line: CodeWeft): CodeWeft => placed(line),
+          FenceWeft: (line: FenceWeft): FenceWeft => placed(line),
+        })
+      : claimed
+  }
+
+## What the row draws on
+
+The passes rewrite the tree with `rewritten`, from the chapter "A fold over the tree". The trees before and after each pass come from the chapter "The container nodes", with the `Bearer` an editor asks about, the lines that carry anchors from the chapter "Wefts", and the tokens, the label rule, and the former names of kinds from the chapter "The leaf tokens". The node foundation gives `nodeOf`, which constructs the parameters a label expands to, and `byType`, which tells a label in braces from parameters. The fault catalog gives `faulty`, the faults the passes raise, and `BracesOn`, which names a bearer of braces. Effect supplies `Context` and `Layer` for the service, `Array`, `Match`, `Option`, and `pipe` for the passes, and `Result` for a value read through its type.
+
+=>
+
+import { Array, Context, Effect, Layer, Match, Option, pipe, Result } from 'effect'
+import { type Health, nodeOf, okHealth, type Position, byType } from '@athrio/loom-ast/LoomNode'
+import type {
+  Bearer,
+  ClaimedDocument,
+  ClaimedSection,
+  ExpandedDocument,
+  ExpandedHeading,
+  ExpandedSection,
+  LoomDocument,
+  LoomFrontmatter,
+  ParsedDocument,
+  ParsedHeading,
+} from '@athrio/loom-ast/LoomAst'
+import {
+  anchorKeys,
+  anchorKinds,
+  boxKeys,
+  boxKinds,
+  type BoxToken,
+  codelessKinds,
+  eachType,
+  type FrontmatterKindToken,
+  headingKeys,
+  holdsReferences,
+  isList,
+  type Keys,
+  keyType,
+  kindNamed,
+  labelKey,
+  loomKinds,
+  ParameterKeyTokenSchema,
+  type ParameterToken,
+  ParameterTokenSchema,
+  type ParameterValueToken,
+  ParameterValueTokenSchema,
+  type ParametersToken,
+  ParametersTokenSchema,
+  readAs,
+  renamedTo,
+  type ScalarType,
+  sectionKinds,
+  specifierKind,
+  type SpecifierLabelToken,
+  type SpecifierToken,
+  type Standing,
+  type ValueType,
+  type WarpAnchorToken,
+  type Zone,
+} from '@athrio/loom-ast/LoomTokens'
+import { rewritten } from '@athrio/loom-ast/TreeFold'
+import {
+  type ArrowWeft,
+  type CodeWeft,
+  type FenceWeft,
+  type PreambleWeft,
+  type ProseWeft,
+  type SectionBodyWeft,
+  standingOf,
+  type TildeWeft,
+} from '@athrio/loom-ast/Weft'
+import {
+  type BracesOn,
+  faulty,
+  KindOutsideLoom,
+  LabelBesideParameter,
+  type LoomFault,
+  ManyValues,
+  MisplacedAnchor,
+  NumberOnKind,
+  RenamedKind,
+  RepeatedKey,
+  UnknownKey,
+  UnknownKind,
+  WrongValue,
+} from '#ast/LoomFault'
+
+## The row's module [src/ast/LoomDocumentBuilder.ts]
+
+=>
+
+::[What the row draws on]
+
+::[One service runs the row]
+
+::[Expanding short forms]
+
+::[A label written in full]
+
+::[A label beside parameters]
+
+::[Claiming kinds]
+
+::[A kind nothing declares]
+
+::[A loom names its kind]
+
+::[Checking parameters]
+
+::[A fault reaches the bearer]
+
+::[What a bearer takes]
+
+::[Marking references]
+
+::[Keeping an anchor to its place]
+
+## Testing the row
+
+The tests read one loom the way a build does: they parse it and run the row over the tree. `built` gives the document, `bracesOf` gives the braces of its first heading, and `statedBy` lists what those braces state, each key with its value. `textAt` reads the text a position covers, so a test can check that a parameter points at the author's own words.
+
+`anchorIn` gives the first anchor of a section's code, and `boxIn` the box a line opens. `greeting` builds an anchor with braces from its pieces, so the code of this chapter holds no anchor of its own. `messagesIn` gathers the messages of the faults that stand in a pair of braces: on its parameters, on a label beside them, or on its label alone. `fixesIn` gathers the fixes those faults offer.
+
+=>
+
+import { describe, expect, it } from 'bun:test'
+import { Effect, Match, Option, pipe, Schema } from 'effect'
+import type { Fix, Health, Position } from '@athrio/loom-ast/LoomNode'
+import { type Bearer, LoomDocumentSchema, type LoomDocument } from '@athrio/loom-ast/LoomAst'
+import {
+  type Keys,
+  type ParametersToken,
+  sectionKinds,
+  type SpecifierToken,
+} from '@athrio/loom-ast/LoomTokens'
+import {
+  checkedDocument,
+  claimedDocument,
+  coreKeys,
+  type Declared,
+  expandedDocument,
+  LoomDocumentBuilder,
+  nothingDeclared,
+  takenBy,
+} from '#ast/LoomDocumentBuilder'
+import { parseDocument, parsedDocument, ParseLayer } from './parse'
+
+const built = (text: string): LoomDocument =>
+  Effect.runSync(parseDocument(text).pipe(Effect.provide(ParseLayer)))
+
+const bracesOf = (heading: string): ParametersToken | undefined =>
+  built(`${heading}\n\nProse.\n`).sections[0]?.heading.specifier
+
+const statedBy = (heading: string): ReadonlyArray<readonly [string, string | undefined]> =>
+  (bracesOf(heading)?.parameters ?? []).map(
+    (parameter) => [parameter.key.value, parameter.values[0]?.value] as const,
+  )
+
+const textAt = (text: string, position: Position): string =>
+  text.slice(position.start.offset, position.end.offset)
+
+const greeting = (braces: string): string => `::${'['}Greeting]${braces}`
+
+const anchorIn = (line: string) =>
+  built(`# A\n\n=>\n\n${line}\n`).sections[0]?.code.flatMap((weft) => weft.anchors)[0]
+
+const boxIn = (line: string) =>
+  built(`# A\n\n${line}\nBody.\n:::\n`).sections[0]?.preamble.flatMap((weft) =>
+    weft.box ? [weft.box] : [],
+  )[0]
+
+const judgedIn: (
+  braces: SpecifierToken | ParametersToken | undefined,
+) => ReadonlyArray<{ readonly health: Health }> =
+  Match.type<SpecifierToken | ParametersToken | undefined>().pipe(
+    Match.when(Match.undefined, () => []),
+    Match.when({ type: 'Parameters' }, (held) => [...held.parameters, ...held.labels]),
+    Match.when({ type: 'Specifier' }, (labelled) => [labelled.label]),
+    Match.exhaustive,
+  )
+
+const messagesIn = (braces: SpecifierToken | ParametersToken | undefined): ReadonlyArray<string> =>
+  judgedIn(braces).flatMap((judged) => judged.health.diagnostics.map((found) => found.message))
+
+const fixesIn = (braces: SpecifierToken | ParametersToken | undefined): ReadonlyArray<Fix> =>
+  judgedIn(braces).flatMap((judged) =>
+    judged.health.diagnostics.flatMap((found) => found.fixes ?? []),
+  )
+
+## A label becomes a parameter
+
+A label that names a language becomes a `lang` parameter, and a label that names a kind becomes a `kind` parameter, in any case of letters. A language named by two words stays one parameter. Parameters the author wrote in full stay as they are.
+
+=>
+
+describe("expanding a heading's label", () => {
+  it('writes a language in full', () => {
+    expect(statedBy('# Build {Bash}')).toEqual([['lang', 'Bash']])
+  })
+
+  it('writes a kind in full, in any case of letters', () => {
+    expect(statedBy('# Install {Tangle}')).toEqual([['kind', 'Tangle']])
+    expect(statedBy('# Install {tangle}')).toEqual([['kind', 'tangle']])
+  })
+
+  it('keeps a language of two words whole', () => {
+    expect(statedBy('# Build {Emacs Lisp}')).toEqual([['lang', 'Emacs Lisp']])
+  })
+
+  it('leaves parameters as the author wrote them', () => {
+    expect(statedBy('# Install {kind=Tangle lang=sh}')).toEqual([
+      ['kind', 'Tangle'],
+      ['lang', 'sh'],
+    ])
+  })
+})
+
+## A written parameter points at the author's words
+
+The parameter the pass writes covers the label in the loom. Its key covers nothing, and stands where the label starts.
+
+=>
+
+describe('a parameter the pass writes', () => {
+  const text = '# Install {Tangle}\n\nProse.\n'
+  const [kind] = built(text).sections[0]?.heading.specifier?.parameters ?? []
+
+  it('covers the label the author wrote', () => {
+    expect(kind && textAt(text, kind.position)).toBe('Tangle')
+  })
+
+  it('has a key with no width, where the label starts', () => {
+    expect(kind?.key.source).toBe('')
+    expect(kind?.key.position.start.offset).toBe(kind?.position.start.offset)
+    expect(kind?.key.position.end.offset).toBe(kind?.position.start.offset)
+  })
+})
+
+## A label nobody could read keeps its fault
+
+Empty braces hold a label the tokeniser faults, since it cannot read one. The pass gives such braces no parameters, and the fault stays on the braces.
+
+=>
+
+describe('a label the tokeniser could not read', () => {
+  it('states nothing and keeps its fault', () => {
+    const braces = bracesOf('# Build {}')
+    expect(braces?.parameters).toEqual([])
+    expect(braces?.health.diagnostics.map((found) => found.message)).toEqual([
+      'These braces are empty. Write a label in them, or remove them.',
+    ])
+  })
+})
+
+## A label beside parameters is a fault
+
+A label written beside parameters is a fault on the label, on any bearer of braces. The fault's fix writes the label in full under the key it stands for: `lang` or `kind` on a heading, and `kind` on an anchor. The fault fails the braces and their bearer.
+
+=>
+
+describe('a label beside parameters', () => {
+  it('is written in full under the key it stands for, on a heading', () => {
+    expect(messagesIn(bracesOf('# Build {Bash kind=Tangle}'))).toEqual([
+      'A label stands alone only in braces that hold nothing else. Write it in full here, as `lang="Bash"`.',
+    ])
+    expect(messagesIn(bracesOf('# Build {Tangle lang=sh}'))).toEqual([
+      'A label stands alone only in braces that hold nothing else. Write it in full here, as `kind="Tangle"`.',
+    ])
+  })
+
+  it('offers the full form as its fix, and fails the anchor that bears it', () => {
+    const anchor = anchorIn(greeting('{To be settled provides=greet}'))
+    const [label] = anchor?.specifier?.type === 'Parameters' ? anchor.specifier.labels : []
+    expect(label?.health.diagnostics[0]?.fixes?.map((fix) => fix.text)).toEqual([
+      'kind="To be settled"',
+    ])
+    expect(anchor?.specifier?.health.status).toBe('error')
+    expect(anchor?.health.status).toBe('error')
+  })
+})
+
+## A section carries the kind it claimed
+
+A section claims a kind by a label or by a parameter, in any case of letters, and carries the core's name for it. A heading that names a language alone, or nothing, claims no kind.
+
+=>
+
+describe('claiming a kind', () => {
+  const kindOf = (heading: string): string | undefined =>
+    built(`${heading}\n\nProse.\n`).sections[0]?.kind
+
+  it('claims the kind a label names', () => {
+    expect(kindOf('# Install {Tangle}')).toBe('Tangle')
+    expect(kindOf('# An idea {concept}')).toBe('Concept')
+  })
+
+  it('claims the kind a parameter names', () => {
+    expect(kindOf('# Install {kind=tangle lang=sh}')).toBe('Tangle')
+  })
+
+  it('claims nothing for a language, or for no braces', () => {
+    expect(kindOf('# Build {Bash}')).toBeUndefined()
+    expect(kindOf('# Plain')).toBeUndefined()
+  })
+})
+
+## A kind nothing declares is a fault
+
+A kind the core does not know claims nothing. Its value carries the fault, and the braces and the heading carry its status.
+
+=>
+
+describe('a kind nothing declares', () => {
+  const heading = built('# Build {kind=Bogus}\n\nProse.\n').sections[0]?.heading
+
+  it('claims nothing', () => {
+    expect(built('# Build {kind=Bogus}\n\nProse.\n').sections[0]?.kind).toBeUndefined()
+  })
+
+  it('is a fault on the value that names it', () => {
+    expect(messagesIn(heading?.specifier)).toEqual([
+      'A heading takes no `Bogus` kind. It takes `Tangle`, `Concept`, and `Manifest`.',
+    ])
+    expect(heading?.specifier?.health.status).toBe('error')
+    expect(heading?.health.status).toBe('error')
+  })
+})
+
+## A key no bearer takes, and a key written twice
+
+Each bearer of braces takes its own keys. A key it does not take is a fault on that key, and so is a key written a second time. The fault fails the braces and their bearer. A repeated key carries the fault for the repeat alone.
+
+=>
+
+describe('checking the keys of braces', () => {
+  it("faults a key a heading does not take, and fails the heading's braces", () => {
+    const heading = built('# Build {flavour=dry}\n\nProse.\n').sections[0]?.heading
+    expect(messagesIn(heading?.specifier)).toEqual([
+      'A heading takes no `flavour` key. It takes `lang` and `kind`.',
+    ])
+    expect(heading?.specifier?.health.status).toBe('error')
+    expect(heading?.health.status).toBe('error')
+  })
+
+  it('faults a key written twice', () => {
+    expect(messagesIn(bracesOf('# Build {lang=Bash lang=sh}'))).toEqual([
+      '`lang` is written twice in these braces. Keep one.',
+    ])
+  })
+
+  it("checks an anchor's keys, and fails the anchor", () => {
+    const anchor = anchorIn(greeting('{provides=a colour=red}'))
+    expect(messagesIn(anchor?.specifier)).toEqual([
+      'An anchor takes no `colour` key. It takes `kind` and `provides`.',
+    ])
+    expect(anchor?.health.status).toBe('error')
+    expect(messagesIn(anchorIn(greeting('{provides=a provides=b}'))?.specifier)).toEqual([
+      '`provides` is written twice in these braces. Keep one.',
+    ])
+  })
+
+  it("checks a box's keys", () => {
+    expect(messagesIn(boxIn('::: Cells {kind=Note width=480}')?.specifier)).toEqual([
+      'A box takes no `width` key. It takes `kind`, `provides`, and `anchors`.',
+    ])
+  })
+
+  it('gives a repeated key the fault for the repeat alone', () => {
+    expect(messagesIn(anchorIn(greeting('{kind=Module kind=Bogus}'))?.specifier)).toEqual([
+      '`kind` is written twice in these braces. Keep one.',
+    ])
+  })
+
+  it('leaves sound braces as they were', () => {
+    const text = '# Build {kind=Tangle lang=sh}\n\nProse.\n'
+    const parsed = Effect.runSync(parsedDocument(text).pipe(Effect.provide(ParseLayer)))
+    expect<unknown>(built(text).sections[0]?.heading.specifier).toEqual(
+      parsed.sections[0]?.heading.specifier,
+    )
+  })
+})
+
+## A value is read through its key's type
+
+A key's type decides how its values read. The core's own keys hold text, so the tests hand the pass a table in which a heading takes keys of every other type as well, the way a trope's keys reach the pass. `typed` runs the row over one heading with that table.
+
+A value that reads raises nothing. A value that does not read carries a fault that says what the type wanted, and the fault stands on that value, so one bad value in a list is marked where it stands. A key that holds one value faults a list, and a key that holds a list takes one value alone.
+
+=>
+
+describe('checking the values of braces', () => {
+  const keys: typeof coreKeys = {
+    ...coreKeys,
+    heading: {
+      ...coreKeys.heading,
+      width: 'number',
+      draft: 'boolean',
+      status: { choice: ['draft', 'done'] },
+      locale: 'locale',
+      related: { list: 'reference' },
+      sizes: { list: 'number' },
+    } satisfies Keys,
+  }
+
+  const typed = (braces: string) => {
+    const text = `# Plan ${braces}\n\nProse.\n`
+    const parsed = Effect.runSync(parsedDocument(text).pipe(Effect.provide(ParseLayer)))
+    const checked = pipe(
+      parsed,
+      expandedDocument(sectionKinds),
+      claimedDocument(sectionKinds),
+      checkedDocument(keys),
+    )
+    return { text, heading: checked.sections[0]?.heading }
+  }
+
+  const saidOf = (braces: string) => messagesIn(typed(braces).heading?.specifier)
+
+  it('reads a value of each type without a fault', () => {
+    expect(
+      saidOf('{width=480 draft=true status=done locale=pt-BR related=[Anchor, Sink] sizes=[1, 2.5]}'),
+    ).toEqual([])
+  })
+
+  it('faults a value that is no number', () => {
+    expect(saidOf('{width=wide}')).toEqual([
+      '`width` takes a number, and `wide` is not one. Write a number, such as `480`.',
+    ])
+  })
+
+  it('faults a word that a boolean or a choice does not take', () => {
+    expect(saidOf('{draft=yes}')).toEqual(['`draft` takes no `yes`. It takes `true` and `false`.'])
+    expect(saidOf('{status=maybe}')).toEqual([
+      '`status` takes no `maybe`. It takes `draft` and `done`.',
+    ])
+  })
+
+  it('faults a value that is no language tag', () => {
+    expect(saidOf('{locale=pt_BR}')).toEqual([
+      '`locale` takes a language tag, and `pt_BR` is not one. Write a tag such as `et` or `pt-BR`.',
+    ])
+  })
+
+  it('marks the one value of a list that does not read, and fails the heading', () => {
+    const { text, heading } = typed('{sizes=[1, two]}')
+    const [found] = (heading?.specifier?.parameters ?? []).flatMap(
+      (parameter) => parameter.health.diagnostics,
+    )
+    expect(found && textAt(text, found.position)).toBe('two')
+    expect(heading?.health.status).toBe('error')
+  })
+
+  it('faults a list under a key that holds one value', () => {
+    expect(messagesIn(bracesOf('# Build {lang=[Bash, sh]}'))).toEqual([
+      '`lang` takes one value, and these braces give it several. Keep one.',
+    ])
+  })
+
+  it('lets a key that holds a list hold one value', () => {
+    expect(messagesIn(anchorIn(greeting('{provides=greet}'))?.specifier)).toEqual([])
+  })
+})
+
+## A kind of section a trope declares
+
+What tropes declare reaches the row as `declared`. The tests hand it one kind of section, `Option`, whose headings take a `status` that is one of two words. `builtWith` runs the row over a loom with given kinds declared, and `sectionWith` gives the first section of one heading.
+
+A label that names the declared kind states a kind, where the same label states a language when nothing is declared. A heading of the kind takes the kind's parameters, each read through its type, and no heading of another kind takes them. A kind that nothing declares lists the declared kinds after the core's.
+
+=>
+
+const builtWith = (text: string, declared: Declared): LoomDocument =>
+  Effect.runSync(
+    Effect.gen(function* () {
+      const documents = yield* LoomDocumentBuilder
+      return documents.build(yield* parsedDocument(text), declared)
+    }).pipe(Effect.provide(ParseLayer)),
+  )
+
+describe('a kind of section a trope declares', () => {
+  const options: Declared = {
+    ...nothingDeclared,
+    section: [
+      {
+        kind: 'Option',
+        parameters: { status: { choice: ['chosen', 'rejected'] } },
+        codeless: false,
+      },
+    ],
+  }
+
+  const sectionWith = (heading: string, declared: Declared = options) =>
+    builtWith(`${heading}\n\nProse.\n`, declared).sections[0]
+
+  const stated = (heading: string, declared?: Declared) =>
+    (sectionWith(heading, declared)?.heading.specifier?.parameters ?? []).map(
+      (parameter) => [parameter.key.value, parameter.values[0]?.value] as const,
+    )
+
+  const said = (heading: string) => messagesIn(sectionWith(heading)?.heading.specifier)
+
+  it('is claimed by a label, which states a language when nothing declares the kind', () => {
+    expect(stated('## Postgres {Option}')).toEqual([['kind', 'Option']])
+    expect(sectionWith('## Postgres {option}')?.kind).toBe('Option')
+    expect(stated('## Postgres {Option}', nothingDeclared)).toEqual([['lang', 'Option']])
+  })
+
+  it("takes the kind's parameters, read through their types", () => {
+    expect(said('## Postgres {kind=Option status=chosen}')).toEqual([])
+    expect(said('## Postgres {kind=Option status=maybe}')).toEqual([
+      '`status` takes no `maybe`. It takes `chosen` and `rejected`.',
+    ])
+  })
+
+  it('lists the parameters of the kind among the keys its heading takes', () => {
+    expect(said('## Postgres {kind=Option flavour=dry}')).toEqual([
+      'A heading takes no `flavour` key. It takes `lang`, `kind`, and `status`.',
+    ])
+  })
+
+  it("keeps the kind's parameters from a heading of another kind", () => {
+    expect(said('## Postgres {status=chosen}')).toEqual([
+      'A heading takes no `status` key. It takes `lang` and `kind`.',
+    ])
+  })
+
+  it('lists the declared kinds after the core kinds, for a kind nothing declares', () => {
+    expect(said('## Postgres {kind=Bogus}')).toEqual([
+      'A heading takes no `Bogus` kind. It takes `Tangle`, `Concept`, `Manifest`, and `Option`.',
+    ])
+  })
+})
+
+## Keys any heading may carry
+
+A trope may let any heading carry a key, whatever kind its section claims. The tests declare two such keys, the `translates` and `locale` of a trope for translations. A heading of no kind takes them alone in its braces, and a heading of a kind takes them beside the kind's own. Each is read through its type, and the keys a heading takes list them after the core's.
+
+=>
+
+describe('keys any heading may carry', () => {
+  const translations: Declared = {
+    ...nothingDeclared,
+    section: [{ kind: 'Option', parameters: { status: 'text' }, codeless: false }],
+    headings: { translates: 'reference', locale: 'locale' },
+  }
+
+  const said = (heading: string) =>
+    messagesIn(builtWith(`${heading}\n\nProse.\n`, translations).sections[0]?.heading.specifier)
+
+  it('stand on a heading of no kind and of any kind', () => {
+    expect(said('## Tere {translates=Hello locale=et}')).toEqual([])
+    expect(said('## Tere {kind=Option status=chosen locale=et}')).toEqual([])
+    expect(said('## Tere {lang=Bash locale=et}')).toEqual([])
+  })
+
+  it('are read through their types', () => {
+    expect(said('## Tere {locale=pt_BR}')).toEqual([
+      '`locale` takes a language tag, and `pt_BR` is not one. Write a tag such as `et` or `pt-BR`.',
+    ])
+  })
+
+  it('are listed after the keys of the core', () => {
+    expect(said('## Tere {flavour=dry}')).toEqual([
+      'A heading takes no `flavour` key. It takes `lang`, `kind`, `translates`, and `locale`.',
+    ])
+  })
+})
+
+## A kind of anchor a trope declares
+
+A trope may declare a kind of anchor, with the parameters its braces may hold. The tests declare `Decision`, whose anchors take a `weight` that is a number. An anchor of the kind raises nothing, written as a label or as a parameter, in any case of letters. Its braces take the kind's parameters beside an anchor's own, and an anchor of another kind takes none of them. A kind that nothing declares lists the declared kinds after the core's.
+
+=>
+
+describe('a kind of anchor a trope declares', () => {
+  const decisions: Declared = {
+    ...nothingDeclared,
+    anchor: [{ kind: 'Decision', parameters: { weight: 'number' }, standsIn: Option.none() }],
+  }
+
+  const said = (braces: string) =>
+    messagesIn(
+      builtWith(`# A\n\n=>\n\n${greeting(braces)}\n`, decisions).sections[0]?.code.flatMap(
+        (weft) => weft.anchors,
+      )[0]?.specifier,
+    )
+
+  it('is no fault, as a label or as a parameter', () => {
+    expect(said('{Decision}')).toEqual([])
+    expect(said('{decision}')).toEqual([])
+    expect(said('{kind=Decision}')).toEqual([])
+  })
+
+  it("takes the kind's parameters beside an anchor's own", () => {
+    expect(said('{kind=Decision weight=3 provides=greet}')).toEqual([])
+    expect(said('{kind=Decision weight=heavy}')).toEqual([
+      '`weight` takes a number, and `heavy` is not one. Write a number, such as `480`.',
+    ])
+  })
+
+  it("keeps the kind's parameters from an anchor of another kind", () => {
+    expect(said('{kind=Module weight=3}')).toEqual([
+      'An anchor takes no `weight` key. It takes `kind` and `provides`.',
+    ])
+  })
+
+  it('lists the declared kinds after the core kinds, for a kind nothing declares', () => {
+    expect(said('{Bogus}')).toEqual([
+      'An anchor takes no `Bogus` kind. It takes `To be settled`, `Module`, and `Decision`.',
+    ])
+  })
+})
+
+## The keys of a declared kind of box
+
+A declared kind of box may list parameters too. The tests declare `Dataset`, whose boxes name the file their data comes from under `source`. A box of the kind takes the key, and a box of another kind does not.
+
+=>
+
+describe('the keys of a declared kind of box', () => {
+  const datasets: Declared = {
+    ...nothingDeclared,
+    box: [{ kind: 'Dataset', parameters: { source: 'text', rows: 'number' } }],
+  }
+
+  const said = (opening: string) =>
+    messagesIn(
+      builtWith(`# A\n\n${opening}\nBody.\n:::\n`, datasets).sections[0]?.preamble.flatMap(
+        (weft) => (weft.box ? [weft.box] : []),
+      )[0]?.specifier,
+    )
+
+  it("takes the kind's parameters, read through their types", () => {
+    expect(said('::: Survey {kind=Dataset source="data/survey.csv" rows=40}')).toEqual([])
+    expect(said('::: Survey {kind=Dataset rows=many}')).toEqual([
+      '`rows` takes a number, and `many` is not one. Write a number, such as `480`.',
+    ])
+  })
+
+  it("keeps the kind's parameters from a box of another kind", () => {
+    expect(said('::: Survey {kind=Note source="data/survey.csv"}')).toEqual([
+      'A box takes no `source` key. It takes `kind`, `provides`, and `anchors`.',
+    ])
+  })
+})
+
+## A parameter that holds a reference is marked
+
+A parameter is marked when its key holds references, one or a list of them, and no other parameter is. The mark does not depend on who declared the key: the `anchors` key of a trope box is the core's own, and it is marked like a key a trope declares. A heading that carries a fault keeps it when its braces are marked.
+
+=>
+
+describe('a parameter that holds a reference', () => {
+  const translations: Declared = {
+    ...nothingDeclared,
+    headings: { translates: 'reference', related: { list: 'reference' }, locale: 'locale' },
+  }
+
+  const headingOf = (heading: string) =>
+    builtWith(`${heading}\n\nProse.\n`, translations).sections[0]?.heading
+
+  const marked = (heading: string) =>
+    (headingOf(heading)?.specifier?.parameters ?? []).map(
+      (parameter) => [parameter.key.value, parameter.refers === true] as const,
+    )
+
+  it('is marked, and a parameter of another type is not', () => {
+    expect(marked('## Tere {translates=Hello locale=et}')).toEqual([
+      ['translates', true],
+      ['locale', false],
+    ])
+  })
+
+  it('is marked when its key holds a list of references', () => {
+    expect(marked('## Tere {related=[Hello, Goodbye]}')).toEqual([['related', true]])
+  })
+
+  it('leaves braces that hold no reference as they were', () => {
+    expect(marked('## Tere {lang=Bash}')).toEqual([['lang', false]])
+  })
+
+  it("marks the core's own reference, the anchors of a trope box", () => {
+    const box = boxIn('::: Payments {kind=Trope anchors=Billing}')
+    const held = box?.specifier?.type === 'Parameters' ? box.specifier.parameters : []
+    expect(held.map((parameter) => [parameter.key.value, parameter.refers === true])).toEqual([
+      ['kind', false],
+      ['anchors', true],
+    ])
+  })
+
+  it('keeps the fault of a heading whose braces it marks', () => {
+    const heading = headingOf('## Tere {translates=Hello locale=pt_BR}')
+    expect(heading?.health.status).toBe('error')
+    expect(marked('## Tere {translates=Hello locale=pt_BR}')).toEqual([
+      ['translates', true],
+      ['locale', false],
+    ])
+  })
+})
+
+## A kind that holds no code
+
+A section that claims a kind with no code carries `codeless`. A concept is such a kind in the core, and a trope may declare one. A section of any other kind, and a section of no kind, does not carry the mark.
+
+=>
+
+describe('a kind that holds no code', () => {
+  const options: Declared = {
+    ...nothingDeclared,
+    section: [
+      { kind: 'Option', parameters: {}, codeless: true },
+      { kind: 'Recipe', parameters: {}, codeless: false },
+    ],
+  }
+
+  const codeless = (heading: string) =>
+    builtWith(`${heading}\n\nProse.\n`, options).sections[0]?.codeless !== undefined
+
+  it('marks a section of a declared kind that holds none', () => {
+    expect(codeless('## Postgres {Option}')).toBe(true)
+    expect(codeless('## Postgres {kind=option}')).toBe(true)
+  })
+
+  it("marks a concept, the core's own", () => {
+    expect(codeless('## Tangling {Concept}')).toBe(true)
+  })
+
+  it('leaves every other section unmarked', () => {
+    expect(codeless('## Stew {Recipe}')).toBe(false)
+    expect(codeless('## Build {Tangle}')).toBe(false)
+    expect(codeless('## Build {Bash}')).toBe(false)
+  })
+})
+
+## A loom of a kind a trope declares
+
+A loom names its kind in its identity line, and the row claims it. The tests declare two kinds of loom: `Tasks`, which is numbered, sits at the back, holds no code, and holds the `Task` kind of section, and `Glossary`, which takes no number. `loomOf` builds a loom from its identity line and its body, and `saidOf` gives the messages on the kind its identity line names.
+
+A claimed kind carries the name its trope gives it and the zone it sits in. A kind no trope declares is a fault and carries no zone. A `Task` section is claimed in a `Tasks` loom and is a fault in a chapter. Every section of a `Tasks` loom carries the mark of a loom that holds no code.
+
+=>
+
+describe('a loom of a kind a trope declares', () => {
+  const tasks: Declared = {
+    ...nothingDeclared,
+    section: [{ kind: 'Task', parameters: { status: 'text' }, codeless: false }],
+    loom: [
+      { kind: 'Tasks', numbered: true, zone: 'back', codeless: true, holds: ['Task'] },
+      { kind: 'Glossary', numbered: false, zone: 'body', codeless: false, holds: [] },
+    ],
+  }
+
+  const loomOf = (identity: string, ...body: ReadonlyArray<string>) =>
+    builtWith(['---', identity, '---', '', '# The next release', '', ...body, ''].join('\n'), tasks)
+
+  const saidOf = (identity: string) =>
+    (loomOf(identity).frontmatter?.kind?.health.diagnostics ?? []).map((found) => found.message)
+
+  it('claims the kind under the name its trope gives it, with its zone', () => {
+    const kind = loomOf('Part XI, tasks 1: The next release').frontmatter?.kind
+    expect([kind?.value, kind?.number, kind?.zone]).toEqual(['Tasks', '1', 'back'])
+    expect(saidOf('Part XI, tasks 1: The next release')).toEqual([])
+  })
+
+  it('faults a kind no trope declares, and gives it no zone', () => {
+    expect(loomOf('Taks 1: The next release').frontmatter?.kind?.zone).toBeUndefined()
+    expect(saidOf('Taks 1: The next release')).toEqual([
+      'A loom takes no `Taks` kind. It takes `Chapter`, `Discussion`, `Tasks`, and `Glossary`.',
+    ])
+  })
+
+  it('faults a number on a kind that takes none', () => {
+    expect(saidOf('Glossary 2: Words')).toEqual([
+      'A loom of the `Glossary` kind takes no number. Take the number off this line.',
+    ])
+    expect(saidOf('Glossary: Words')).toEqual([])
+  })
+
+  it('lets a section claim a kind its loom holds', () => {
+    const publish = loomOf('Tasks 1: The next release', '## Publish {kind=Task status=todo}', '', 'Push.')
+      .sections[1]
+    expect(publish?.kind).toBe('Task')
+    expect(messagesIn(publish?.heading.specifier)).toEqual([])
+  })
+
+  it('faults that kind in a chapter, and names the kind of loom it belongs in', () => {
+    const publish = loomOf('Chapter 1: The next release', '## Publish {Task}', '', 'Push.').sections[1]
+    expect(publish?.kind).toBeUndefined()
+    expect(messagesIn(publish?.heading.specifier)).toEqual([
+      'A section of the `Task` kind belongs in a loom of the `Tasks` kind. Move the section there, or take the kind off its heading.',
+    ])
+  })
+
+  it('marks every section of a loom whose kind holds no code', () => {
+    const marks = loomOf('Tasks 1: The next release', '## Publish {Task}', '', 'Push.', '', '## Notes')
+      .sections.map((section) => section.codeless)
+    expect(marks).toEqual([
+      { kind: 'Tasks', of: 'loom' },
+      { kind: 'Tasks', of: 'loom' },
+      { kind: 'Tasks', of: 'loom' },
+    ])
+    expect(loomOf('Glossary: Words', '## Loom').sections.map((section) => section.codeless)).toEqual([
+      undefined,
+      undefined,
+    ])
+  })
+})
+
+## An anchor of a kind that keeps to one place
+
+A kind of anchor may keep to prose or to code. An anchor of the kind written in the other place carries a fault on the word that names its kind, and fails. In its own place it raises nothing, and a kind that keeps to no place stands in either.
+
+=>
+
+describe('an anchor of a kind that keeps to one place', () => {
+  const kinds: Declared = {
+    ...nothingDeclared,
+    anchor: [
+      { kind: 'Decision', parameters: { weight: 'number' }, standsIn: Option.some('prose') },
+      { kind: 'Inlined', parameters: {}, standsIn: Option.some('code') },
+      { kind: 'Seen', parameters: {}, standsIn: Option.none() },
+    ],
+  }
+
+  const inCode = (braces: string) =>
+    builtWith(`# A\n\n=>\n\n${greeting(braces)}\n`, kinds).sections[0]?.code.flatMap(
+      (weft) => weft.anchors,
+    )[0]
+
+  const inProse = (braces: string) =>
+    builtWith(`# A\n\nSee ${greeting(braces)} first.\n`, kinds).sections[0]?.preamble.flatMap(
+      (weft) => weft.anchors,
+    )[0]
+
+  const misplaced = (kind: string, place: string, other: string) =>
+    `An anchor of the \`${kind}\` kind belongs in ${place}, and this one stands in ${other}. Move it into ${place}.`
+
+  it('faults a prose kind written in code, and fails the anchor', () => {
+    const anchor = inCode('{Decision}')
+    expect(messagesIn(anchor?.specifier)).toEqual([misplaced('Decision', 'prose', 'code')])
+    expect(anchor?.health.status).toBe('error')
+  })
+
+  it('faults a code kind written in prose, named by a parameter', () => {
+    expect(messagesIn(inProse('{kind=inlined}')?.specifier)).toEqual([
+      misplaced('Inlined', 'code', 'prose'),
+    ])
+  })
+
+  it('raises nothing for an anchor in its own place', () => {
+    expect(messagesIn(inProse('{kind=Decision weight=3}')?.specifier)).toEqual([])
+    expect(messagesIn(inCode('{Inlined}')?.specifier)).toEqual([])
+  })
+
+  it('lets a kind that keeps to no place stand in either', () => {
+    expect(messagesIn(inCode('{Seen}')?.specifier)).toEqual([])
+    expect(messagesIn(inProse('{Seen}')?.specifier)).toEqual([])
+  })
+})
+
+## An anchor's kind is one of its own
+
+With nothing declared, an anchor's kind is `To be settled` or `Module`, in any case of letters. Any other kind is a fault on the value that names it, written as a label or as a parameter, and it fails the anchor. A kind written by its former name gets a fault of its own, whose fix writes the present name over the former one. A box's kind is left for the book to judge.
+
+=>
+
+describe("the kind an anchor's braces name", () => {
+  it('faults a label that names no kind of anchor, and fails the anchor', () => {
+    const anchor = anchorIn(greeting('{x}'))
+    expect(messagesIn(anchor?.specifier)).toEqual([
+      'An anchor takes no `x` kind. It takes `To be settled` and `Module`.',
+    ])
+    expect(anchor?.health.status).toBe('error')
+  })
+
+  it('faults a parameter that names no kind of anchor', () => {
+    expect(messagesIn(anchorIn(greeting('{kind=Term}'))?.specifier)).toEqual([
+      'An anchor takes no `Term` kind. It takes `To be settled` and `Module`.',
+    ])
+  })
+
+  it('reads the kind in any case of letters', () => {
+    const anchor = anchorIn(greeting('{to be settled}'))
+    expect(messagesIn(anchor?.specifier)).toEqual([])
+    expect(anchor?.health.status).toBe('ok')
+  })
+
+  it('tells the author the present name of a kind written by its former name', () => {
+    const anchor = anchorIn(greeting('{Reference}'))
+    expect(messagesIn(anchor?.specifier)).toEqual([
+      'The `Reference` kind is now called `Module`. Write `Module`.',
+    ])
+    expect(fixesIn(anchor?.specifier)).toEqual([{ title: 'Write `Module`', text: 'Module' }])
+    expect(anchor?.health.status).toBe('error')
+  })
+
+  it('knows a former name written as a parameter, in any case of letters', () => {
+    expect(messagesIn(anchorIn(greeting('{kind=reference provides=greet}'))?.specifier)).toEqual([
+      'The `reference` kind is now called `Module`. Write `Module`.',
+    ])
+  })
+
+  it("leaves a box's kind for the book to judge", () => {
+    expect(messagesIn(boxIn('::: Cells {Mermaid}')?.specifier)).toEqual([])
+  })
+})
+
+## What an editor is told a bearer takes
+
+The `takenBy` function tells an editor what braces may hold. The tests declare a `Task` kind of section that a `Tasks` kind of loom holds, a key any heading may carry, two kinds of anchor, and a kind of box. The document `board` is a loom of the `Tasks` kind, and `chapter` is an ordinary one. The function `taken` asks about one bearer of a document.
+
+A heading takes the `Task` kind in a `Tasks` loom and not in a chapter. It takes the keys every heading takes, and the keys of its own kind once it claims one. An anchor takes a kind that keeps to prose only where the anchor stands in prose. A box takes the core's kinds and the declared one, with the declared kind's keys once its braces name it.
+
+=>
+
+describe('what a bearer takes', () => {
+  const declared: Declared = {
+    ...nothingDeclared,
+    section: [
+      { kind: 'Task', parameters: { status: { choice: ['todo', 'done'] } }, codeless: false },
+    ],
+    anchor: [
+      { kind: 'Decision', parameters: { weight: 'number' }, standsIn: Option.some('prose') },
+      { kind: 'Seen', parameters: {}, standsIn: Option.none() },
+    ],
+    box: [{ kind: 'Dataset', parameters: { rows: 'number' } }],
+    loom: [{ kind: 'Tasks', numbered: true, zone: 'back', codeless: true, holds: ['Task'] }],
+    headings: { translates: 'reference' },
+  }
+
+  const board = builtWith(
+    [
+      '---',
+      'Tasks 1: The next release',
+      '---',
+      '',
+      '# The next release',
+      '',
+      '## Publish {Task}',
+      '',
+    ].join('\n'),
+    declared,
+  )
+
+  const chapter = builtWith(
+    [
+      '# A',
+      '',
+      `See ${greeting('{Seen}')} first.`,
+      '',
+      '::: Rows {Dataset}',
+      'Body.',
+      ':::',
+      '',
+    ].join('\n'),
+    declared,
+  )
+
+  const taken = (document: LoomDocument, bearer: Bearer) => takenBy({ declared, document }, bearer)
+
+  const headingOf = (document: LoomDocument, at: number): Bearer => ({
+    on: 'heading',
+    section: document.sections[at]!,
+  })
+
+  it('gives a heading the kinds of section in the scope of its loom', () => {
+    expect(taken(board, headingOf(board, 1)).kinds).toEqual([
+      'Tangle',
+      'Concept',
+      'Manifest',
+      'Task',
+    ])
+    expect(taken(chapter, headingOf(chapter, 0)).kinds).toEqual(['Tangle', 'Concept', 'Manifest'])
+  })
+
+  it('gives a heading the keys every heading takes, and the keys of its kind', () => {
+    expect(taken(chapter, headingOf(chapter, 0)).keys).toEqual({
+      lang: 'text',
+      kind: 'text',
+      translates: 'reference',
+    })
+    expect(taken(board, headingOf(board, 1)).keys).toEqual({
+      lang: 'text',
+      kind: 'text',
+      translates: 'reference',
+      status: { choice: ['todo', 'done'] },
+    })
+  })
+
+  it('gives an anchor the kinds that may stand where it stands', () => {
+    const anchor = chapter.sections[0]!.preamble.flatMap((weft) => weft.anchors)[0]!
+    expect(taken(chapter, { on: 'anchor', anchor, standing: 'prose' }).kinds).toEqual([
+      'To be settled',
+      'Module',
+      'Decision',
+      'Seen',
+    ])
+    expect(taken(chapter, { on: 'anchor', anchor, standing: 'code' }).kinds).toEqual([
+      'To be settled',
+      'Module',
+      'Seen',
+    ])
+  })
+
+  it('gives a box the kinds of box, and the keys of the kind its braces name', () => {
+    const box = chapter.sections[0]!.preamble.flatMap((weft) => (weft.box ? [weft.box] : []))[0]!
+    const boxed = taken(chapter, { on: 'box', box })
+    expect(boxed.kinds).toEqual(['Note', 'Chapter', 'Discussion', 'Trope', 'Conclusion', 'Dataset'])
+    expect(Object.keys(boxed.keys)).toEqual(['kind', 'provides', 'anchors', 'rows'])
+  })
+})
+
+## The row writes the tree it claims
+
+The tree the row returns decodes against the schema of the `LoomDocument`. The tree the parser built does not, while a heading in it still holds a label. So the test fails for a pass that leaves a label behind.
+
+=>
+
+describe('the tree the row writes', () => {
+  const text = '# Build {Bash}\n\nProse.\n\n# Install {kind=Tangle lang=sh}\n\nProse.\n'
+  const decoded = Schema.decodeUnknownSync(LoomDocumentSchema)
+
+  it('decodes as a LoomDocument', () => {
+    expect(() => decoded(built(text))).not.toThrow()
+  })
+
+  it('differs from the tree the parser built', () => {
+    const parsed = Effect.runSync(parsedDocument(text).pipe(Effect.provide(ParseLayer)))
+    expect(() => decoded(parsed)).toThrow()
+  })
+})
+
+## The row's tests [test/LoomDocumentBuilder.test.ts]
+
+=>
+
+::[Testing the row]
+
+::[A label becomes a parameter]
+
+::[A written parameter points at the author's words]
+
+::[A label nobody could read keeps its fault]
+
+::[A label beside parameters is a fault]
+
+::[A section carries the kind it claimed]
+
+::[A kind nothing declares is a fault]
+
+::[A key no bearer takes, and a key written twice]
+
+::[A value is read through its key's type]
+
+::[A kind of section a trope declares]
+
+::[Keys any heading may carry]
+
+::[A kind of anchor a trope declares]
+
+::[The keys of a declared kind of box]
+
+::[A parameter that holds a reference is marked]
+
+::[A kind that holds no code]
+
+::[A loom of a kind a trope declares]
+
+::[An anchor of a kind that keeps to one place]
+
+::[An anchor's kind is one of its own]
+
+::[What an editor is told a bearer takes]
+
+::[The row writes the tree it claims]
+
 ## What to work out
 
-- **The service that runs the row.** Loom gives each pass a model and a builder. Whether each small pass is a builder service of its own, or one service runs a list of pure passes, is open.
 - **Splitting the large passes.** The product pass could later split into small passes of its own, for edges, files, and faults. Whether it should is open, and nothing in this chapter depends on it.
 
 ## What this chapter grows into
 
-1. The core language: the Loom AST as a union of tagged node classes in Effect Schema, with a generic fold over it.
-2. The first passes: expanding short forms, claiming kinds, checking parameters, resolving references, and setting data apart.
-3. A schema for each pass's output, and tests that decode each pass's output against it.
-4. `ProductBuilder` and `WeaveBuilder` reading the last pass's tree.
+1. Expanding the label of an anchor and of a box. Those labels stay as the author wrote them, and a later reader takes the kind they name through the `specifierKind` function of the chapter "The leaf tokens".
+2. A schema for the output of each pass that changes a node's shape, and a test that decodes the output against it.
 
 When the row runs in the editor and in the tangler, this chapter joins Part III, Reading the text, after the chapter "The document builder".

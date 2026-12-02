@@ -5,10 +5,10 @@ import { beforeAll, describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 const it = effectify(it_)
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { DiskCache } from '../src/DiskCache'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
 
 // Regression guard for the brace-in-prose gotcha, now covering the whole book. A
 // literal `{{` on a preamble line tokenises as a Warp, so prose that describes the
@@ -40,7 +40,7 @@ beforeAll(async () => {
   const runtime = ManagedRuntime.make(
     LoomCompiler.layer.pipe(
       Layer.provide(DocumentSource.layer),
-      Layer.provide(LoomDiskCache.layer),
+      Layer.provide(DiskCache),
       Layer.provide(FileSystemSource),
       Layer.provide(FileSystemSettings),
       Layer.provide(LoomConfig.layer),

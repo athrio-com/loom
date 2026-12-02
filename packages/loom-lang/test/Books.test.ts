@@ -4,9 +4,10 @@ import { Effect, Layer, Option } from 'effect'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import type { LoomDocument } from '@athrio/loom-ast/LoomAst'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
+import { refusedBy } from '#ast/LoomFailure'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { parseDocument, ParseLayer } from './parse'
 
 const it = effectify(it_)
@@ -55,7 +56,7 @@ const tangled = (files: Record<string, string>, entry: string) =>
 const refusal = (files: Record<string, string>, entry: string) =>
   tangled(files, entry).pipe(
     Effect.flip,
-    Effect.map((error) => error.message),
+    Effect.map((error) => refusedBy(error).join('\n')),
   )
 
 const diagnosed = (files: Record<string, string>, entry: string) =>
@@ -323,6 +324,7 @@ describe('weaving a corpus of books', () => {
     Effect.gen(function* () {
       const site = yield* woven(files, root)
       expect(site.pages.map((page) => [page.slug, page.book ?? ''])).toEqual([
+        ['corpus/book', ''],
         ['corpus/greetings', ''],
         ['corpus/notes', ''],
         ['the-game', 'The game'],

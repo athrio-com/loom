@@ -264,7 +264,7 @@ static bool names_discussion(const Line *line) {
 
 `classify_line` is the decision table of `probeWeft`, rule for rule. It returns the line's kind and leaves the state as the classifier's next state would be.
 
-The frontmatter comes first: a `---` on the first line opens it, and every line through the closing `---` is a field. A field that names a discussion marks the loom as one, for every line that follows. A quote and a box come next. No line inside them opens anything until the quote or the box closes, and the mode follows what the classifier would record for such a line, prose after the first heading and preamble before it. Only the line `closes_box` accepts closes a box, so three colons with a name, or four colons, stay in its body, as the classifier keeps such a stray inside the box.
+The frontmatter comes first: a `---` on the first line opens it, and every line through the closing `---` is a field. A field that names a discussion marks the loom as one, for every line that follows. A quote and a box come next. No line inside them opens anything until the quote or the box closes. Each of their lines keeps the run the region stands in, as the classifier keeps it. A region before the first heading, or in a section's opening prose, stays in the preamble, and a region in the prose after a tilde stays in prose. So the scanner leaves the mode as the line that opened the region set it, and a tilde after a quote in a section's opening prose still opens prose. Only the line `closes_box` accepts closes a box, so three colons with a name, or four colons, stay in its body, as the classifier keeps such a stray inside the box.
 
 Every line starts with no box name to read. Only a line that opens a box gives `name_reach` a value.
 
@@ -293,12 +293,10 @@ static enum TokenType classify_line(Scanner *s, const Line *line) {
 
   if (s->quote_length > 0) {
     if (closes_fence(line, s->quote_length, s->quote_column)) s->quote_length = 0;
-    s->mode = s->seen_heading ? PROSE : PREAMBLE;
     return VERBATIM_LINE;
   }
 
   if (s->in_box) {
-    s->mode = s->seen_heading ? PROSE : PREAMBLE;
     if (!closes_box(line)) return BOX_BODY_LINE;
     s->in_box = false;
     return BOX_CLOSE_LINE;

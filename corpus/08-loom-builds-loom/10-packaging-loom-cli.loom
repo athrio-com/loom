@@ -16,7 +16,9 @@ The `typecheck` script reads the source without writing anything — `--noEmit`,
 
 The `compile` script runs `compile.ts`, which turns the bundle into the standalone executable, `build/loom`, for the machine it runs on, with the grammar library inside it. It writes outside `dist`, so the executable never lands in the npm package. The release compiles one executable on each platform from the same bundle. TypeScript is a development dependency only for the `typecheck` script, and neither the bundle nor the executable carries it.
 
-The `build` script bundles the tangled source files committed to the repository. Tangling the corpus is a separate step, performed with the published `loom` CLI rather than the in-progress source — using an unverified tangler to tangle the corpus that produces it would be circular. The `prepack` script re-bundles automatically before each publish. The `bun publish` command rewrites the `workspace:*` specifier for `@athrio/loom-lang` — Bun's protocol for local package references — into the real published version number.
+The package ships one file more: `dist/worker.js`, the language server a browser page runs in a Web Worker, as the chapter "Loom's language server in a page" describes. A page imports it by the address the `exports` field names, `@athrio/loom/worker`, and that field names `package.json` as well, so a tool that reads the package's version still finds it. Nothing else of the package is a module, so nothing else is exported.
+
+The `build` script bundles the tangled source files committed to the repository, then bundles the worker through `build-worker.ts`, as the next section describes. Tangling the corpus is a separate step, performed with the published `loom` CLI rather than the in-progress source — using an unverified tangler to tangle the corpus that produces it would be circular. The `prepack` script re-bundles automatically before each publish. The `bun publish` command rewrites the `workspace:*` specifier for `@athrio/loom-lang` — Bun's protocol for local package references — into the real published version number.
 
 {{ version = ${version} }}
 {{ effect = ${effect} }}
@@ -31,6 +33,10 @@ The `build` script bundles the tangled source files committed to the repository.
   "type": "module",
   "bin": {
     "loom": "dist/main.js"
+  },
+  "exports": {
+    "./worker": "./dist/worker.js",
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"
@@ -48,7 +54,7 @@ The `build` script bundles the tangled source files committed to the repository.
     "access": "public"
   },
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && bun build-worker.ts",
     "compile": "bun compile.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",
@@ -65,6 +71,40 @@ The `build` script bundles the tangled source files committed to the repository.
     "vite": "^8.0.12"
   }
 }
+
+## Bundling the worker [build-worker.ts]
+
+Vite bundles the CLI for Node, and the worker needs a bundle for a browser, which the function `workerBuilt` of the chapter "Loom's language server in a page" makes. This script writes that bundle, minified, into `dist`, beside the CLI's bundle, so a packed package carries both. The bundle holds `worker.js`. The function `written` writes it, and any other file the bundler gives beside it, each under its own name.
+
+A bundle that fails stops the build, and so does a file the disk refuses, as the tangler's failure `NotWritten`. Either failure reaches the build in the words of the chapter "The failure catalog", through `inWords`.
+
+=>
+
+import { Console, Effect } from 'effect'
+import { NodeRuntime } from '@effect/platform-node'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { inWords } from '@athrio/loom-lang/ast/LoomFailure'
+import { NotWritten } from '@athrio/loom-lang/LoomTangler'
+import { workerBuilt } from '@athrio/loom-lang/WorkerBuild'
+
+const dist = join(dirname(fileURLToPath(import.meta.url)), 'dist')
+
+const written = (output: Bun.BuildArtifact): Effect.Effect<string, NotWritten> => {
+  const path = join(dist, output.path)
+  return Effect.tryPromise({
+    try: () => Bun.write(path, output),
+    catch: (cause) => new NotWritten({ path, cause }),
+  }).pipe(Effect.as(path))
+}
+
+NodeRuntime.runMain(
+  workerBuilt(true).pipe(
+    Effect.flatMap((built) => Effect.forEach(built.outputs, written)),
+    Effect.flatMap((paths) => Console.log(`build-worker: wrote ${paths.join(', ')}`)),
+    Effect.mapError(inWords),
+  ),
+)
 
 ## The TypeScript config [tsconfig.json]
 

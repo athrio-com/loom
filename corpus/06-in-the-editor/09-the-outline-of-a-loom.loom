@@ -1,0 +1,1094 @@
+---
+Part VI, Chapter 9: The outline of a loom
+Package: packages/loom-lang/
+Language: TypeScript
+---
+
+# The outline of a loom
+
+An application can build its own editor on Loom and show a loom to its writers in its own words. It shows a document with its sections, the notes a reviewer left in them, and the messages of a discussion. It never shows a heading's hashes, an arrow, or the colons of a box. To do that, the application must read a loom without reading Loom's syntax, and only Loom reads that syntax. So the language server answers three requests of Loom's own, which the chapter "The language server" wires.
+
+The request `loom/outline` gives the outline of one loom: what kind of loom it is, where it stands in its book, its sections in order with their prose and code, the notes, messages, and conclusions each section holds, and the variables the loom and its workspace declare. The request `loom/concepts` gives every concept of a workspace's corpus, with the places that define it and the places that use it. The request `loom/types` gives the kinds of loom, of section, and of box the workspace knows, with the keys each one takes, so an application can offer its writers the types a trope adds.
+
+All three answers are pure functions of the corpus the compiler already builds, as the table of contents of the chapter "The contents of a book" is. The compiler's verbs `outline`, `concepts`, and `types` call them, as the chapter "The compile layer" describes.
+
+## The shape of an outline
+
+An `Outline` describes one loom. Its `kind` says what the loom is: `Chapter`, `Discussion`, a kind a trope declares, `Book` for a book loom, or `Loose` for a loom with no frontmatter. Its `title` is the title the contents list it by. Its `book` is the book it belongs to, empty for the default book. Its `part` gives the part's `number`, a Roman numeral as the frontmatter writes it, and its `name`, each when the corpus knows it. Its `number` is the loom's own number within its part, and its `language` is the language its frontmatter names.
+
+The outline's `sections` follow in reading order. Its `variables` list the value warps the loom declares, and its `configuration` maps each variable of the workspace's configuration, the `variables` key of `.loom/config.yaml`, to its value.
+
+An `OutlineSection` describes one section. Its `name` is its heading's title as the author wrote it, empty for a divider with no label. Its `line` is the line its heading starts on, counted from zero as the Language Server Protocol counts lines, and its `level` counts the heading's hashes, zero for a divider. Its `kind` is the kind its braces name, such as `Tangle` or `Concept`. Its `language` is the language its heading switches to, and its `file` is the file its code is tangled to, when the section writes a file of its own.
+
+A heading's braces may hold keys beside `kind` and `lang`, as `{kind=Task status=done}` holds `status`. A trope gives such keys to the kinds it declares, as Part XIII, Tropes, describes. The section's `parameters` hold them as a `ParameterValues` table: each key with its value, or with its values when the author wrote a list. Each value is text as the author wrote it, since the key's type decides what the text means, as the chapter "The leaf tokens" describes. The keys `kind` and `lang` stay out of the table, because the section gives them as its `kind` and its `language`, and `keysApart` lists the two.
+
+A section's `body` is its prose and its code as ordered pieces. A `Piece` is either `Prose` or `Code`, each holding a `text` with Loom's marks taken out: no heading, no arrow, no tilde, no fence around fenced code, and no boxes. The section's `notes` hold the notes apart, each an `OutlineNote` with its `text` and its `caption` when the note has one. Its `boxes` hold its other boxes apart, such as an estimate of a kind a trope declares, each an `OutlineBox` with its `kind`, its `name` when it has one, the `parameters` its braces hold beside `kind`, and its `text`. A discussion's topic adds its `messages`, each an `OutlineMessage` with its `author` and its `text`, and its `conclusion` when the topic has one.
+
+An `OutlineVariable` holds a value warp's `name`, its `value` as the author wrote it, and the `section` that declares it. A warp written before the loom's first heading belongs to the whole loom, so its `section` is empty.
+
+=>
+
+export const PieceSchema = Schema.TaggedUnion({
+  Prose: { text: Schema.String },
+  Code: { text: Schema.String },
+})
+export type Piece = typeof PieceSchema.Type
+
+export const OutlineNoteSchema = Schema.Struct({
+  text: Schema.String,
+  caption: Schema.optional(Schema.String),
+})
+export type OutlineNote = typeof OutlineNoteSchema.Type
+
+export const OutlineMessageSchema = Schema.Struct({ author: Schema.String, text: Schema.String })
+export type OutlineMessage = typeof OutlineMessageSchema.Type
+
+export const ParameterValuesSchema = Schema.Record(
+  Schema.String,
+  Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+)
+export type ParameterValues = typeof ParameterValuesSchema.Type
+
+export const keysApart: ReadonlyArray<string> = ['kind', 'lang']
+
+export const OutlineBoxSchema = Schema.Struct({
+  kind: Schema.String,
+  name: Schema.optional(Schema.String),
+  parameters: ParameterValuesSchema,
+  text: Schema.String,
+})
+export type OutlineBox = typeof OutlineBoxSchema.Type
+
+export const OutlineSectionSchema = Schema.Struct({
+  name: Schema.String,
+  line: Schema.Number,
+  level: Schema.Number,
+  kind: Schema.optional(Schema.String),
+  language: Schema.optional(Schema.String),
+  parameters: ParameterValuesSchema,
+  file: Schema.optional(Schema.String),
+  body: Schema.Array(PieceSchema),
+  notes: Schema.Array(OutlineNoteSchema),
+  boxes: Schema.Array(OutlineBoxSchema),
+  messages: Schema.Array(OutlineMessageSchema),
+  conclusion: Schema.optional(Schema.String),
+})
+export type OutlineSection = typeof OutlineSectionSchema.Type
+
+export const OutlinePartSchema = Schema.Struct({
+  number: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+})
+export type OutlinePart = typeof OutlinePartSchema.Type
+
+export const OutlineVariableSchema = Schema.Struct({
+  name: Schema.String,
+  value: Schema.String,
+  section: Schema.optional(Schema.String),
+})
+export type OutlineVariable = typeof OutlineVariableSchema.Type
+
+export const OutlineSchema = Schema.Struct({
+  kind: Schema.String,
+  title: Schema.String,
+  book: Schema.String,
+  part: Schema.optional(OutlinePartSchema),
+  number: Schema.optional(Schema.String),
+  language: Schema.optional(Schema.String),
+  sections: Schema.Array(OutlineSectionSchema),
+  variables: Schema.Array(OutlineVariableSchema),
+  configuration: Schema.Record(Schema.String, Schema.String),
+})
+export type Outline = typeof OutlineSchema.Type
+
+## A loom the corpus does not hold
+
+An application may ask for a loom that is not there: one it removed a moment ago, or an address that names no loom. The error `NoSuchLoom` names the `path` the corpus does not hold. It is a failure of the catalog in the chapter "The failure catalog", which words it, and the edits of the chapter "Edits an application asks for" raise it too.
+
+=>
+
+export class NoSuchLoom extends Data.TaggedError('NoSuchLoom')<{ readonly path: Location }> {}
+
+## What kind of loom it is
+
+A loom says what it is in its frontmatter. A loom with no frontmatter at all says nothing, so its kind is `Loose`, as `looseKind` holds. A book loom names its book and nothing else, as the chapter "Books" describes, so its kind is `Book`, as `bookLoomKind` holds. Every other loom is a chapter, a discussion, or a loom of a kind a trope declares, and the corpus's `loomKindOf` tells which. The function `outlineKindOf` asks in that order.
+
+=>
+
+export const looseKind = 'Loose'
+
+export const bookLoomKind = 'Book'
+
+const outlineKindOf = (module: LoomModule): string => {
+  if (module.doc.frontmatter === undefined) return looseKind
+  if (isBookLoom(module)) return bookLoomKind
+  return loomKindOf(module)
+}
+
+## A section's body, without its marks
+
+A section's lines carry Loom's marks beside the author's words. An arrow opens code and may carry its first line of code after it. A tilde closes code and may carry its first line of prose. A fence opens and closes fenced code, and holds no words of its own. Every other line is the author's own, of prose or of code.
+
+The function `bodyLineOf` reads one line of a section as a `BodyLine`: whether it stands in prose or in code, and the words it holds, if any. A table built with `byType` reads each kind of line, so the compiler demands a case for every kind. The function `lineText` takes the newline off the end of a line's source.
+
+=>
+
+type Standing = 'prose' | 'code'
+
+type BodyLine = { readonly standing: Standing; readonly text: Option.Option<string> }
+
+const lineText = (source: string): string => source.replace(/\r?\n$/, '')
+
+const bodyLineOf = byType<PreambleWeft | SectionBodyWeft>()<BodyLine>({
+  PreambleWeft: (line) => ({ standing: 'prose', text: Option.some(lineText(line.source)) }),
+  ProseWeft: (line) => ({ standing: 'prose', text: Option.some(lineText(line.source)) }),
+  TildeWeft: (tilde) => ({
+    standing: 'prose',
+    text: Option.map(Option.fromNullishOr(tilde.prose), (prose) => lineText(prose.source)),
+  }),
+  ArrowWeft: (arrow) => ({
+    standing: 'code',
+    text: Option.map(Option.fromNullishOr(arrow.code), (code) => lineText(code.source)),
+  }),
+  CodeWeft: (line) => ({ standing: 'code', text: Option.some(lineText(line.source)) }),
+  FenceWeft: () => ({ standing: 'code', text: Option.none() }),
+})
+
+~
+
+A run of lines that stand the same way makes one piece. The function `piecesOf` groups a section's lines into such runs and makes a piece of each, through the table `pieceOf`. The blank lines a loom keeps around its marks belong to the layout, not to the words, so `blockOf` drops the blank lines at either end of a run and keeps the ones inside it, between paragraphs. A run left with no words, such as the blank lines between a heading and its first arrow, makes no piece.
+
+=>
+
+const isBlank = (line: string): boolean => line.trim() === ''
+
+export const blockOf = (lines: ReadonlyArray<string>): string =>
+  Array.reverse(Array.dropWhile(Array.reverse(Array.dropWhile(lines, isBlank)), isBlank)).join('\n')
+
+const pieceOf: { readonly [Each in Standing]: (text: string) => Piece } = {
+  prose: (text) => ({ _tag: 'Prose', text }),
+  code: (text) => ({ _tag: 'Code', text }),
+}
+
+export const piecesOf = (
+  wefts: ReadonlyArray<PreambleWeft | SectionBodyWeft>,
+): ReadonlyArray<Piece> =>
+  Array.match(wefts.map(bodyLineOf), {
+    onEmpty: (): ReadonlyArray<Piece> => [],
+    onNonEmpty: (lines) =>
+      Array.groupWith(lines, (one, other) => one.standing === other.standing)
+        .map((run) =>
+          pieceOf[Array.headNonEmpty(run).standing](
+            blockOf(Array.getSomes(run.map((line) => line.text))),
+          ),
+        )
+        .filter((piece) => piece.text !== ''),
+  })
+
+## The boxes a section holds
+
+A note is a box, as the chapter "Boxes" describes: a line of three colons, the note's words, and three colons alone. A box that names no kind is a note. The conclusion of a discussion's topic is a box too, of the kind `Conclusion`.
+
+The corpus's `openedBoxesOf` finds every box of a loom, each with the line that opens it, the lines of its body, and the line that closes it. The function `boxesIn` keeps the boxes that open within one section, and `boxesOfKind` the ones of one kind among them. The function `boxText` reads a box's words, its body without the blank lines at either end.
+
+Every box stands apart from the prose around it, so the outline gives each box apart and takes its lines out of the body. The function `outsideOf` builds the test a line passes when it stands outside every box it is given, from the lines `linesOfBox` lists for each box. The function `noteOutline` gives a note, and `boxOutline` any other box, with the kind `boxKind` reads and the parameters `parameterValuesOf` reads from its braces.
+
+=>
+
+const opensWithin = (section: LoomSection, opened: OpenedBox): boolean =>
+  opened.opener.position.start.offset >= section.position.start.offset &&
+  opened.opener.position.start.offset < section.position.end.offset
+
+export const boxesIn = (module: LoomModule, section: LoomSection): ReadonlyArray<OpenedBox> =>
+  openedBoxesOf(module.doc).filter((opened) => opensWithin(section, opened))
+
+export const boxesOfKind = (
+  module: LoomModule,
+  section: LoomSection,
+  kind: string,
+): ReadonlyArray<OpenedBox> =>
+  boxesIn(module, section).filter((opened) => boxKind(opened.box) === kind)
+
+export const boxText = (opened: OpenedBox): string =>
+  blockOf(opened.body.map((line) => lineText(line.source)))
+
+const linesOfBox = (opened: OpenedBox): ReadonlyArray<LoomWeft> => [
+  opened.opener,
+  ...opened.body,
+  ...Option.toArray(opened.closer),
+]
+
+const outsideOf = (boxes: ReadonlyArray<OpenedBox>): ((line: LoomWeft) => boolean) => {
+  const inside = new Set(boxes.flatMap(linesOfBox))
+  return (line) => !inside.has(line)
+}
+
+const nameOf = (opened: OpenedBox): string | undefined =>
+  Option.getOrUndefined(Option.map(Option.fromNullishOr(opened.box.name), (name) => name.value))
+
+const noteOutline = (opened: OpenedBox): OutlineNote => ({
+  text: boxText(opened),
+  caption: nameOf(opened),
+})
+
+const boxOutline = (opened: OpenedBox): OutlineBox => ({
+  kind: boxKind(opened.box),
+  name: nameOf(opened),
+  parameters: parameterValuesOf(opened.box.specifier),
+  text: boxText(opened),
+})
+
+## A topic's messages and its conclusion
+
+A discussion holds no code, as the chapter "Discussions" describes, so a tilde there opens a message, and the name after the tilde is the message's author. The message runs to the next tilde, or to the end of its topic.
+
+The function `messagesOf` folds a topic's lines into its thread. A tilde starts a new message under its author, which `authorOf` reads. Every other line joins the message that is open, and a line before the first message joins none. The fold keeps each message's lines, and `blockOf` makes them its text.
+
+=>
+
+type Thread = ReadonlyArray<{ readonly author: string; readonly lines: ReadonlyArray<string> }>
+
+const authorOf = (tilde: TildeWeft): string =>
+  Option.getOrElse(
+    Option.map(Option.fromNullishOr(tilde.prose), (prose) => lineText(prose.source).trim()),
+    () => '',
+  )
+
+const threadAfter = byTypeOr<SectionBodyWeft, [thread: Thread]>()<Thread>(
+  { TildeWeft: (tilde, thread) => [...thread, { author: authorOf(tilde), lines: [] }] },
+  (line, thread) =>
+    Option.match(Array.last(thread), {
+      onNone: () => thread,
+      onSome: (open) => [
+        ...Array.dropRight(thread, 1),
+        { ...open, lines: [...open.lines, lineText(line.source)] },
+      ],
+    }),
+)
+
+const messagesOf = (lines: ReadonlyArray<SectionBodyWeft>): ReadonlyArray<OutlineMessage> =>
+  lines
+    .reduce((thread: Thread, line) => threadAfter(line, thread), [])
+    .map(({ author, lines: said }) => ({ author, text: blockOf(said) }))
+
+## One section in outline
+
+The function `sectionOutline` gives one section's `OutlineSection`. It finds the section's boxes, its notes and its conclusion among them, and keeps the lines of every box out of the body and the messages. The boxes of other kinds, as `standsAside` tells them, go to the section's `boxes`.
+
+In a chapter, the body runs over every line of the section. In a discussion, the lines after the section's opening prose are its messages, so the body holds only that opening prose, and the messages come apart.
+
+A heading opens with one hash or more, and a divider with a line of dashes under its label. The table `levelOf` counts a heading's hashes and gives a divider zero. The function `fileOf` finds the file the section's code is tangled to among the files of the loom's product, which name each section as the product pass does, through `sectionNameOf`.
+
+By the time the outline reads a heading, its braces hold parameters alone, since a label such as `{Tangle}` is already written out in full as `{kind=Tangle}`, as the chapter "Small passes over the tree" describes. A box's braces may still hold a label, which names its kind and gives no parameters, as `parametersIn` reads braces of either form. The function `parameterValuesOf` reads the parameters of a heading or a box, all but the keys `keysApart` lists. A key written with one value gives that value, and a key written with a list gives the list, even a list of one, as `writtenValues` reads it from the square bracket after the key's equals sign.
+
+=>
+
+const levelOf = byType<HeadingStartToken | DividerToken>()<number>({
+  HeadingStart: (start) => start.source.trim().length,
+  Divider: () => 0,
+})
+
+const writtenAsList = (parameter: ParameterToken): boolean =>
+  parameter.source.slice(parameter.key.source.length + 1).startsWith('[')
+
+const writtenValues = (parameter: ParameterToken): string | ReadonlyArray<string> => {
+  const values = parameter.values.map((value) => value.value)
+  return writtenAsList(parameter) ? values : Option.getOrElse(Array.head(values), () => '')
+}
+
+const parametersIn = byType<SpecifierToken | ParametersToken>()<ReadonlyArray<ParameterToken>>({
+  Specifier: () => [],
+  Parameters: (held) => held.parameters,
+})
+
+export const parameterValuesOf = (
+  specifier: SpecifierToken | ParametersToken | undefined,
+): ParameterValues =>
+  Object.fromEntries(
+    Option.match(Option.fromNullishOr(specifier), {
+      onNone: (): ReadonlyArray<ParameterToken> => [],
+      onSome: parametersIn,
+    })
+      .filter((parameter) => !Array.contains(keysApart, parameter.key.value))
+      .map((parameter) => [parameter.key.value, writtenValues(parameter)]),
+  )
+
+const fileOf = (module: LoomModule, section: LoomSection): Option.Option<string> =>
+  Option.map(
+    Array.findFirst(
+      module.product.files,
+      (file) => file.code.origin.name === sectionNameOf(section),
+    ),
+    (file) => file.path,
+  )
+
+const standsAside = (opened: OpenedBox): boolean =>
+  !Array.contains([noteKind, conclusionKind], boxKind(opened.box))
+
+const sectionOutline =
+  (module: LoomModule, discussion: boolean) =>
+  (section: LoomSection): OutlineSection => {
+    const notes = boxesOfKind(module, section, noteKind)
+    const conclusion = Array.head(boxesOfKind(module, section, conclusionKind))
+    const held = boxesIn(module, section)
+    const outside = outsideOf(held)
+    return {
+      name: section.heading.title?.source ?? '',
+      line: section.position.start.line - 1,
+      level: levelOf(section.heading.marker),
+      kind: section.kind,
+      language: Option.getOrUndefined(
+        Option.flatMap(Option.fromNullishOr(section.heading.specifier), headingLang),
+      ),
+      parameters: parameterValuesOf(section.heading.specifier),
+      file: Option.getOrUndefined(fileOf(module, section)),
+      body: piecesOf(
+        (discussion ? section.preamble : [...section.preamble, ...section.code]).filter(outside),
+      ),
+      notes: notes.map(noteOutline),
+      boxes: held.filter(standsAside).map(boxOutline),
+      messages: discussion ? messagesOf(section.code.filter(outside)) : [],
+      conclusion: Option.getOrUndefined(Option.map(conclusion, boxText)),
+    }
+  }
+
+## The variables a loom declares
+
+A value warp binds a name to a value in a section's prose, and the section's code takes the value through an anchor that names the warp, as the chapter "The product pass" describes. The function `variablesIn` reads the value warps of a run of prose lines, each with the section that declares it. A warp with no value binds nothing, so it is no variable. The loom's own prose before its first heading declares the warps of the whole loom, and `variablesOf` reads them first and then each section's.
+
+=>
+
+const variablesIn = (
+  lines: ReadonlyArray<PreambleWeft>,
+  section: Option.Option<string>,
+): ReadonlyArray<OutlineVariable> =>
+  lines
+    .flatMap((line) => line.warps)
+    .flatMap((warp) =>
+      Option.toArray(
+        Option.map(Option.fromNullishOr(warp.default), (value) => ({
+          name: warp.name.value,
+          value: value.value.trim(),
+          section: Option.getOrUndefined(section),
+        })),
+      ),
+    )
+
+const variablesOf = (module: LoomModule): ReadonlyArray<OutlineVariable> => [
+  ...variablesIn(module.doc.preamble, Option.none()),
+  ...module.doc.sections.flatMap((section) =>
+    variablesIn(section.preamble, Option.fromNullishOr(section.heading.title?.source)),
+  ),
+]
+
+## Building the outline
+
+The function `buildOutline` gives the outline of the loom at `path`, or nothing when the corpus holds no loom there. It reads the loom's place in its book from the corpus's catalogue, through `chapterOf`, which knows the name a part is announced under even where the loom's own frontmatter gives only the part's number. It reads the loom's title as the contents read it, through `titleOf`. The compiler hands it the workspace's `configuration`, since the configuration is no part of the corpus.
+
+=>
+
+const partOutline = (part: PartRef): Option.Option<OutlinePart> =>
+  Option.isNone(part.number) && Option.isNone(part.name)
+    ? Option.none()
+    : Option.some({
+        number: Option.getOrUndefined(part.number),
+        name: Option.getOrUndefined(part.name),
+      })
+
+export const buildOutline = (
+  corpus: LoomCorpusAst,
+  path: Location,
+  configuration: Readonly<Record<string, string>>,
+): Option.Option<Outline> =>
+  Option.map(Option.fromNullishOr(corpus.modules.get(path)), (module) => {
+    const place = chapterOf(catalogueOf(corpus.modules), path)
+    return {
+      kind: outlineKindOf(module),
+      title: titleOf(module),
+      book: Option.getOrElse(bookOf(module), () => ''),
+      part: Option.getOrUndefined(Option.flatMap(place, (chapter) => partOutline(chapter.part))),
+      number: Option.getOrUndefined(ordinalOf(module)),
+      language: module.doc.frontmatter?.language?.value,
+      sections: module.doc.sections.map(
+        sectionOutline(module, loomKindOf(module) === discussionKind),
+      ),
+      variables: variablesOf(module),
+      configuration: { ...configuration },
+    }
+  })
+
+## The concepts of a corpus
+
+A concept is a term a book defines once, in a section of its own, and uses throughout, as the chapter "Concepts" describes. The woven book lists every concept on its index page, with the places that use it, by a link or by a plain word the editor recognises. The request `loom/concepts` gives an application the same list, so the application needs no index of its own.
+
+A `ConceptEntry` holds a concept's `name`, its other `forms`, the `path` of the loom and the `section` that define it, and its `uses`. A `ConceptPlace` names one use, the `path` of a loom and the `section` the use stands in. A use in the prose before a loom's first heading stands in no section, so its `section` is empty. A `Concepts` value holds the `concepts` of a corpus.
+
+The function `buildConcepts` reads the concepts from the corpus's catalogue and their uses from the weave's own index, through `conceptUsesOf`, so the book's index page and the application list the same uses. It orders the concepts by name, ignoring case, as `byName` orders them, as the index does.
+
+=>
+
+export const ConceptPlaceSchema = Schema.Struct({
+  path: Schema.String,
+  section: Schema.optional(Schema.String),
+})
+export type ConceptPlace = typeof ConceptPlaceSchema.Type
+
+export const ConceptEntrySchema = Schema.Struct({
+  name: Schema.String,
+  forms: Schema.Array(Schema.String),
+  path: Schema.String,
+  section: Schema.String,
+  uses: Schema.Array(ConceptPlaceSchema),
+})
+export type ConceptEntry = typeof ConceptEntrySchema.Type
+
+export const ConceptsSchema = Schema.Struct({ concepts: Schema.Array(ConceptEntrySchema) })
+export type Concepts = typeof ConceptsSchema.Type
+
+const byName: Order.Order<ConceptEntry> = Order.mapInput(Order.String, (entry: ConceptEntry) =>
+  entry.name.toLowerCase(),
+)
+
+export const buildConcepts = (corpus: LoomCorpusAst): Concepts => {
+  const uses = conceptUsesOf(corpus.modules)
+  return {
+    concepts: Array.sort(
+      catalogueOf(corpus.modules).concepts.map((concept): ConceptEntry => ({
+        name: concept.name.source,
+        forms: concept.forms.map((form) => form.value),
+        path: concept.module,
+        section: concept.name.source,
+        uses: Option.getOrElse(
+          Option.fromNullishOr(uses.get(conceptKey(concept.module, concept.section))),
+          () => [],
+        ).map((use) => ({
+          path: use.module.path,
+          section: Option.getOrUndefined(
+            Option.flatMap(use.section, (section) =>
+              Option.fromNullishOr(section.heading.title?.source),
+            ),
+          ),
+        })),
+      })),
+      byName,
+    ),
+  }
+}
+
+## The types a workspace knows
+
+A writer who adds a task to a plan, or an estimate to a section, adds a thing of a type: a section of the kind `Task`, a box of the kind `Estimate`. A trope declares such kinds, with the keys their braces take, as Part XIII, Tropes, describes. An application that offers its writers these types must know which ones the workspace holds, and the request `loom/types` tells it.
+
+A `Types` value lists three sorts of kind. Its `looms` are the kinds of loom the intent `MakeLoom` may make, its `sections` the kinds of section the intent `AddSection` may name, and its `boxes` the kinds of box the intent `AddBox` may leave, as the chapter "Edits an application asks for" describes. Each list holds the core's kinds first and then the kinds the workspace's tropes declare. Its `headings` hold the keys a trope lets every heading carry, whatever its kind.
+
+A `LoomType` holds a kind of loom, and its `trope` when a trope declares it. A `SectionType` holds a kind of section, its trope, its `parameters`, and whether it is `codeless`, which means a section of the kind holds words and no code, as a concept does. A `BoxType` holds a kind of box, its trope, its `parameters`, and the format of its `body`, such as `yaml` for a box of data. The `parameters` of a kind are the keys its braces take beside `kind`, each with the type of its values, as the chapter "The leaf tokens" describes.
+
+The core's kinds of section take no keys of their own, and the core's boxes hold text. Every box may carry the keys `provides` and `anchors`, but only a box of the kind `Trope` gives them a meaning, so the list gives them to that kind alone, as `tropeBoxKeys` holds them.
+
+The function `buildTypes` reads the types from the declarations the compiler gathers for a corpus. A workspace that holds no loom yet has no corpus, so it knows the core's types alone, which `coreTypes` holds.
+
+=>
+
+export const LoomTypeSchema = Schema.Struct({
+  kind: Schema.String,
+  trope: Schema.optional(Schema.String),
+})
+export type LoomType = typeof LoomTypeSchema.Type
+
+export const SectionTypeSchema = Schema.Struct({
+  kind: Schema.String,
+  trope: Schema.optional(Schema.String),
+  parameters: KeysSchema,
+  codeless: Schema.Boolean,
+})
+export type SectionType = typeof SectionTypeSchema.Type
+
+export const BoxTypeSchema = Schema.Struct({
+  kind: Schema.String,
+  trope: Schema.optional(Schema.String),
+  parameters: KeysSchema,
+  body: Schema.String,
+})
+export type BoxType = typeof BoxTypeSchema.Type
+
+export const TypesSchema = Schema.Struct({
+  looms: Schema.Array(LoomTypeSchema),
+  sections: Schema.Array(SectionTypeSchema),
+  boxes: Schema.Array(BoxTypeSchema),
+  headings: KeysSchema,
+})
+export type Types = typeof TypesSchema.Type
+
+const tropeBoxKeys: Keys = Object.fromEntries(
+  Object.entries(boxKeys).filter(([key]) => key !== 'kind'),
+)
+
+export const buildTypes = (declarations: Declarations): Types => ({
+  looms: [
+    ...loomKinds.map((kind): LoomType => ({ kind })),
+    ...declarations.loom.map((declared): LoomType => ({
+      kind: declared.kind,
+      trope: declared.trope,
+    })),
+  ],
+  sections: [
+    ...sectionKinds.map(
+      (kind): SectionType => ({
+        kind,
+        parameters: {},
+        codeless: Array.contains(codelessKinds, kind),
+      }),
+    ),
+    ...declarations.section.map(
+      (declared): SectionType => ({
+        kind: declared.kind,
+        trope: declared.trope,
+        parameters: declared.parameters,
+        codeless: declared.codeless,
+      }),
+    ),
+  ],
+  boxes: [
+    ...boxKinds.map(
+      (kind): BoxType => ({
+        kind,
+        parameters: kind === tropeKind ? tropeBoxKeys : {},
+        body: 'text',
+      }),
+    ),
+    ...declarations.box.map(
+      (declared): BoxType => ({
+        kind: declared.kind,
+        trope: declared.trope,
+        parameters: declared.parameters,
+        body: declared.body,
+      }),
+    ),
+  ],
+  headings: Object.fromEntries(
+    declarations.headings.map((declared) => [declared.key, declared.type] as const),
+  ),
+})
+
+export const coreTypes: Types = buildTypes(noDeclarations)
+
+## What the outline draws on
+
+Effect gives the outline its `Schema` models and its `Data` error, with `Array`, `Option`, and `Order` for the steps. The node foundation gives `byType` and `byTypeOr`, the tables that read a line by its kind. The leaf tokens give `boxKind`, which reads a box's kind, the kinds `noteKind`, `conclusionKind`, `discussionKind`, and `tropeKind`, `headingLang`, which reads the language a heading's braces name, the tokens a heading opens with, and the tokens of a parameter its braces hold. They give the core's lists of kinds, `loomKinds`, `sectionKinds`, `codelessKinds`, and `boxKinds`, the keys every box takes, `boxKeys`, and the `Keys` schema a kind's parameters follow. The registry of Part XIII gives the `Declarations` a corpus's tropes make, and `noDeclarations`, which holds none. The syntax tree gives the type of a section, and the wefts give the types of its lines.
+
+From the corpus come `catalogueOf`, `chapterOf`, `bookOf`, `isBookLoom`, `loomKindOf`, and `ordinalOf`, which read where a loom stands and what it is, `openedBoxesOf`, which finds a loom's boxes, and the types of a corpus, a loom, a box, and a part. The product pass gives `sectionNameOf`, the contents give `titleOf`, and the weave gives `conceptUsesOf` and `conceptKey`, its index of the places each concept is used.
+
+=>
+
+import { Array, Data, Option, Order, Schema } from 'effect'
+import { byType, byTypeOr } from '@athrio/loom-ast/LoomNode'
+import {
+  boxKeys,
+  boxKind,
+  boxKinds,
+  codelessKinds,
+  conclusionKind,
+  discussionKind,
+  type DividerToken,
+  headingLang,
+  type HeadingStartToken,
+  type Keys,
+  KeysSchema,
+  loomKinds,
+  noteKind,
+  type ParametersToken,
+  type ParameterToken,
+  sectionKinds,
+  type SpecifierToken,
+  tropeKind,
+} from '@athrio/loom-ast/LoomTokens'
+import type { LoomSection } from '@athrio/loom-ast/LoomAst'
+import type { LoomWeft, PreambleWeft, SectionBodyWeft, TildeWeft } from '@athrio/loom-ast/Weft'
+import {
+  bookOf,
+  catalogueOf,
+  chapterOf,
+  isBookLoom,
+  type Location,
+  type LoomCorpusAst,
+  loomKindOf,
+  type LoomModule,
+  type OpenedBox,
+  openedBoxesOf,
+  ordinalOf,
+  type PartRef,
+} from '@athrio/loom-ast/LoomCorpusAst'
+import { sectionNameOf } from '#ast/ProductBuilder'
+import { type Declarations, noDeclarations } from '#ast/DeclaredKinds'
+import { titleOf } from './weave/TableOfContentsBuilder'
+import { conceptKey, conceptUsesOf } from './weave/WeaveBuilder'
+
+## The module [src/OutlineBuilder.ts]
+
+=>
+
+::[What the outline draws on]
+
+::[The shape of an outline]
+
+::[A loom the corpus does not hold]
+
+::[What kind of loom it is]
+
+::[A section's body, without its marks]
+
+::[The boxes a section holds]
+
+::[A topic's messages and its conclusion]
+
+::[One section in outline]
+
+::[The variables a loom declares]
+
+::[Building the outline]
+
+::[The concepts of a corpus]
+
+::[The types a workspace knows]
+
+## A workspace held in memory
+
+The cases of this chapter and the next run the compiler over looms held in memory, as the chapter "The compile layer" tests it, so no case touches a disk. The function `layerOf` gives the compiler such a workspace. Its `DocumentSource` reads each file from a record of paths and texts, and fails to read a path the record lacks, as storage fails for a loom that is not there. It lists the paths that end in `.loom` as the corpus, so a record may hold the workspace's configuration file beside its looms. Its `WorkspaceSettings` settles every loom on Loom's own anchor delimiters and TypeScript, with the variable `version` the workspace's configuration declares, and gives the workspace's `manifest`, or none when a case asks for a workspace without one. The function `withCompiler` runs one use of the compiler over such a workspace.
+
+A loom written into this loom's code would be read as part of it, so each fixture is a list of its lines, and `lines` joins them into the text a loom holds. The function `anchor` spells an anchor in two pieces for the same reason.
+
+=>
+
+const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
+
+const anchor = (name: string): string => `::${'['}${name}]`
+
+const manifest: WorkspaceManifest = {
+  languages: { typescript: {} },
+  corpus: 'corpus',
+  variables: { version: '0.1.19' },
+}
+
+const layerOf = (
+  files: Record<string, string>,
+  configured: Option.Option<WorkspaceManifest> = Option.some(manifest),
+) =>
+  Layer.provide(
+    LoomCompiler.layer,
+    Layer.mergeAll(
+      FileSystemSource,
+      LoomDiskCache.none,
+      Layer.succeed(DocumentSource, {
+        read: (path: string) =>
+          path in files
+            ? Effect.succeed(files[path] ?? '')
+            : Effect.fail(new ReadError({ path, cause: 'no such loom' })),
+        list: Option.some(() =>
+          Effect.succeed(Object.keys(files).filter((path) => path.endsWith('.loom'))),
+        ),
+        hold: () => Effect.void,
+        forget: () => Effect.void,
+      }),
+      Layer.succeed(WorkspaceSettings, {
+        manifest: () => Effect.succeed(configured),
+        resolve: () =>
+          Effect.succeed({
+            delims: defaultAnchorDelims,
+            primaryLanguage: 'typescript',
+            variables: { version: '0.1.19' },
+            width: 100,
+          }),
+      }),
+    ),
+  )
+
+const withCompiler = <A, E>(
+  files: Record<string, string>,
+  use: (compiler: LoomCompiler['Service']) => Effect.Effect<A, E>,
+  configured: Option.Option<WorkspaceManifest> = Option.some(manifest),
+) => LoomCompiler.pipe(Effect.flatMap(use), Effect.provide(layerOf(files, configured)))
+
+## Testing the outline
+
+The cases run on Bun's test runner, with the `effectify` helper that lets a case be written as an Effect. They outline looms through the compiler's `outline` verb, which builds the corpus as the language server does, list concepts through its `concepts` verb, and list types through its `types` verb. The core's own types, `coreTypes`, come from the outline's module.
+
+=>
+
+import { describe, expect, it as it_ } from 'bun:test'
+import { effectify } from '@athrio/effect-test'
+import { Effect, Layer, Option } from 'effect'
+import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
+import type { WorkspaceManifest } from '@athrio/loom-config/WorkspaceManifest'
+import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
+import { coreTypes } from '../src/OutlineBuilder'
+import { ReadError } from '#ast/LoomCorpusAstBuilder'
+import { WorkspaceSettings } from '../src/WorkspaceSettings'
+import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+
+const it = effectify(it_)
+
+## The game the cases outline
+
+The book of these cases is a game. Its book loom opens it and defines the concept `Room`, whose other form is `rooms`. Its chapter `Words` stands in Part I, The room, as its second chapter, and announces the part. Its opening prose links the concept by its other form, and a note a reviewer left follows it. Its section `Saying hello` writes the file `hello.ts`, declares a value warp in its prose, and holds code between two runs of prose. Its section `Installing it` switches to Bash and holds fenced code, whose first line would read as a heading. A discussion of Part I, `Waking`, holds one topic, with two messages and a conclusion. A loom with no frontmatter stands loose beside them.
+
+The trope `Tasks` keeps the game's work in the book. Its manifest, `tasksManifest`, declares a kind of loom, `Plan`, a kind of section, `Task`, whose `status` is `todo` or `done` and whose `tags` are a list of text, and a kind of box, `Estimate`, whose `days` are a number. It lets every heading carry an `owner`. The loose loom `The plan` holds two tasks. `Paint the walls` carries each of those keys in its braces, and an estimate whose words hold what would read as a value warp in prose. `Hang the lamps` carries a list of one tag.
+
+=>
+
+const tasksManifest = JSON.stringify({
+  contract: '1',
+  contributes: {
+    kinds: {
+      loom: [{ kind: 'Plan' }],
+      section: [
+        {
+          kind: 'Task',
+          parameters: { status: { choice: ['todo', 'done'] }, tags: { list: 'text' } },
+        },
+      ],
+      box: [{ kind: 'Estimate', body: 'text', parameters: { days: 'number' } }],
+    },
+    headings: { parameters: { owner: 'text' } },
+  },
+})
+
+const files: Record<string, string> = {
+  '/corpus/game.loom': lines(
+    '---',
+    'Book: The game',
+    '---',
+    '',
+    '# The game',
+    '',
+    'A game of rooms that wake one at a time.',
+    '',
+    '## Room {Concept}',
+    '',
+    'A room is a place the player stands in.',
+    '',
+    'Lexical forms:',
+    '- rooms',
+  ),
+  '/corpus/words.loom': lines(
+    '---',
+    'Part I: The room',
+    'Chapter 2: Words',
+    'Book: The game',
+    'Language: TypeScript',
+    '---',
+    '',
+    '# Words',
+    '',
+    `What the program says in its ${anchor('rooms')}.`,
+    '',
+    ':::',
+    'Check the greeting with a reader.',
+    ':::',
+    '',
+    '## Saying hello [hello.ts]',
+    '',
+    'The greeting {{ word = "hi" }} is short.',
+    '',
+    `=> export const hi = '${anchor('word')}'`,
+    'export const twice = hi + hi',
+    '',
+    '~ After the code comes more prose.',
+    '',
+    '## Installing it {Bash}',
+    '',
+    '=>',
+    '',
+    '```',
+    '# fetch the game',
+    'curl -fsSL example.com',
+    '```',
+  ),
+  '/corpus/waking.loom': lines(
+    '---',
+    'Part I, Discussion 1: Waking',
+    'Book: The game',
+    '---',
+    '',
+    '# Waking',
+    '',
+    'What should wake a monster.',
+    '',
+    'What wakes a monster',
+    '---',
+    '',
+    '~ Yegor',
+    'What should wake a monster?',
+    '',
+    '~ Claude',
+    "A trap's radius.",
+    '',
+    '::: {Conclusion}',
+    'A trap going off wakes it.',
+    ':::',
+  ),
+  '/corpus/notes.loom': lines('# Notes', '', 'Loose words.'),
+  '/corpus/tasks.loom': lines(
+    '---',
+    'Trope Chapter: Tasks',
+    '---',
+    '',
+    '# Tasks',
+    '',
+    '## What it declares {Manifest}',
+    '',
+    '=>',
+    tasksManifest,
+  ),
+  '/corpus/plan.loom': lines(
+    '# The plan',
+    '',
+    '## Paint the walls {kind=Task status=todo tags=[walls, "first coat"] owner=Yegor}',
+    '',
+    'Two coats.',
+    '',
+    '::: Walls {kind=Estimate days=2}',
+    'Two days, {{ drying = 1 }} more to dry.',
+    ':::',
+    '',
+    '## Hang the lamps {kind=Task tags=[light]}',
+    '',
+    'Two lamps a room.',
+  ),
+}
+
+const outlined = (path: string) => withCompiler(files, (compiler) => compiler.outline(path))
+
+## A chapter in outline
+
+The chapter `Words` is a chapter of the game, second in Part I, The room, and names TypeScript. Its opening section is its title's, at line seven counted from zero, with one hash. Its body holds its opening prose alone, since the note stands apart. The section `Saying hello` writes `hello.ts`, and its body runs prose, code, prose, with every mark taken out: the arrow before the first line of code and the tilde before the prose after it. The section `Installing it` switches to Bash, and its code arrives without its fence. The loom declares the variable `word` in `Saying hello`, and the workspace declares `version`.
+
+=>
+
+describe('the outline of a loom', () => {
+  it.effect('outlines a chapter, its sections, and its variables', () =>
+    Effect.gen(function* () {
+      const outline = yield* outlined('/corpus/words.loom')
+      expect([outline.kind, outline.title, outline.book, outline.number, outline.language]).toEqual(
+        ['Chapter', 'Words', 'The game', '2', 'TypeScript'],
+      )
+      expect(outline.part).toEqual({ number: 'I', name: 'The room' })
+      expect(
+        outline.sections.map((section) => [section.name, section.line, section.level]),
+      ).toEqual([
+        ['Words', 7, 1],
+        ['Saying hello', 15, 2],
+        ['Installing it', 24, 2],
+      ])
+      expect(outline.sections[0]?.body).toEqual([
+        { _tag: 'Prose', text: `What the program says in its ${anchor('rooms')}.` },
+      ])
+      expect(outline.sections[0]?.notes).toEqual([{ text: 'Check the greeting with a reader.' }])
+      expect(outline.sections[1]?.file).toBe('hello.ts')
+      expect(outline.sections[1]?.body).toEqual([
+        { _tag: 'Prose', text: 'The greeting {{ word = "hi" }} is short.' },
+        {
+          _tag: 'Code',
+          text: `export const hi = '${anchor('word')}'\nexport const twice = hi + hi`,
+        },
+        { _tag: 'Prose', text: 'After the code comes more prose.' },
+      ])
+      expect([outline.sections[2]?.language, outline.sections[2]?.body]).toEqual([
+        'Bash',
+        [{ _tag: 'Code', text: '# fetch the game\ncurl -fsSL example.com' }],
+      ])
+      expect(outline.variables).toEqual([{ name: 'word', value: '"hi"', section: 'Saying hello' }])
+      expect(outline.configuration).toEqual({ version: '0.1.19' })
+    }),
+  )
+
+~
+
+## A discussion in outline
+
+The discussion `Waking` is the first discussion of Part I, whose name the chapter `Words` announces. Its topic is a division with no hashes, so its level is zero. The topic's body is empty, since its messages follow its divider at once. Each message gives its author and its words, and the conclusion gives its words apart from the messages.
+
+=>
+
+it.effect('outlines a discussion, its messages, and its conclusion', () =>
+  Effect.gen(function* () {
+    const outline = yield* outlined('/corpus/waking.loom')
+    expect([outline.kind, outline.number, outline.part]).toEqual([
+      'Discussion',
+      '1',
+      { number: 'I', name: 'The room' },
+    ])
+    const topic = outline.sections[1]
+    expect([topic?.name, topic?.level, topic?.body]).toEqual(['What wakes a monster', 0, []])
+    expect(topic?.messages).toEqual([
+      { author: 'Yegor', text: 'What should wake a monster?' },
+      { author: 'Claude', text: "A trap's radius." },
+    ])
+    expect(topic?.conclusion).toBe('A trap going off wakes it.')
+  }),
+)
+
+~
+
+## A book loom and a loose loom
+
+The game's book loom names its book and nothing else, so its kind is `Book`, it stands in no part, and its heading gives its title. A loom with no frontmatter is loose, and belongs to the default book, which has no name.
+
+=>
+
+it.effect('tells a book loom and a loose loom', () =>
+  Effect.gen(function* () {
+    const book = yield* outlined('/corpus/game.loom')
+    const loose = yield* outlined('/corpus/notes.loom')
+    expect([book.kind, book.title, book.book, book.part, book.number]).toEqual([
+      'Book',
+      'The game',
+      'The game',
+      undefined,
+      undefined,
+    ])
+    expect([loose.kind, loose.title, loose.book]).toEqual(['Loose', 'Notes', ''])
+  }),
+)
+
+~
+
+## A loom that is not there
+
+An application may ask for a loom the workspace does not hold. The outline fails with `NoSuchLoom`, naming the loom asked for.
+
+=>
+
+  it.effect('fails for a loom the workspace does not hold', () =>
+    Effect.gen(function* () {
+      const failed = yield* Effect.flip(outlined('/corpus/missing.loom'))
+      expect([failed._tag, failed.path]).toEqual(['NoSuchLoom', '/corpus/missing.loom'])
+    }),
+  )
+})
+
+## The concepts of a workspace
+
+The game defines one concept, `Room`, in its book loom, with the other form `rooms`. The opening of the chapter `Words` links it by that form, so the section `Words` is among its uses.
+
+=>
+
+describe('the concepts of a workspace', () => {
+  it.effect('lists each concept with the places that use it', () =>
+    Effect.gen(function* () {
+      const { concepts } = yield* withCompiler(files, (compiler) =>
+        compiler.concepts('/corpus/game.loom'),
+      )
+      expect(
+        concepts.map((concept) => [concept.name, concept.forms, concept.path, concept.section]),
+      ).toEqual([['Room', ['rooms'], '/corpus/game.loom', 'Room']])
+      expect(concepts[0]?.uses).toContainEqual({ path: '/corpus/words.loom', section: 'Words' })
+    }),
+  )
+})
+
+## A task's keys and boxes in outline
+
+The task `Paint the walls` names its kind and three keys. Its `parameters` give the keys beside `kind`: a value as the author wrote it, and a list with each value unquoted. A section whose braces hold nothing beside `lang`, such as `Installing it`, has no parameters. The task's estimate stands apart from its body, with its kind, its name, its `days`, and its words. Nothing in a box composes, so the warp in its words declares no variable. The task `Hang the lamps` keeps its one tag as a list.
+
+=>
+
+describe('the keys of a section', () => {
+  it.effect('gives the keys a heading holds beside its kind and its language', () =>
+    Effect.gen(function* () {
+      const plan = yield* outlined('/corpus/plan.loom')
+      expect(plan.sections[1]?.parameters).toEqual({
+        status: 'todo',
+        tags: ['walls', 'first coat'],
+        owner: 'Yegor',
+      })
+      expect(plan.sections[1]?.body).toEqual([{ _tag: 'Prose', text: 'Two coats.' }])
+      expect(plan.sections[1]?.boxes).toEqual([
+        {
+          kind: 'Estimate',
+          name: 'Walls',
+          parameters: { days: '2' },
+          text: 'Two days, {{ drying = 1 }} more to dry.',
+        },
+      ])
+      expect(plan.variables).toEqual([])
+      expect(plan.sections[2]?.parameters).toEqual({ tags: ['light'] })
+      const words = yield* outlined('/corpus/words.loom')
+      expect(words.sections[2]?.parameters).toEqual({})
+    }),
+  )
+})
+
+## The types of a workspace
+
+The game knows the core's kinds and the three its trope `Tasks` declares. Each list opens with the core's kinds, and a declared kind follows them with its trope and its keys. The core's `Concept` holds no code, and the core's `Trope` box takes the keys `provides` and `anchors`. The trope's `owner` is a key of every heading. A workspace with no loom knows the core's kinds alone.
+
+=>
+
+describe('the types of a workspace', () => {
+  it.effect('lists the core kinds, then the kinds its tropes declare', () =>
+    Effect.gen(function* () {
+      const types = yield* withCompiler(files, (compiler) => compiler.types('/corpus/game.loom'))
+      expect(types.looms).toEqual([
+        { kind: 'Chapter' },
+        { kind: 'Discussion' },
+        { kind: 'Plan', trope: 'Tasks' },
+      ])
+      expect(types.sections).toEqual([
+        { kind: 'Tangle', parameters: {}, codeless: false },
+        { kind: 'Concept', parameters: {}, codeless: true },
+        { kind: 'Manifest', parameters: {}, codeless: false },
+        {
+          kind: 'Task',
+          trope: 'Tasks',
+          parameters: { status: { choice: ['todo', 'done'] }, tags: { list: 'text' } },
+          codeless: false,
+        },
+      ])
+      expect(types.boxes.map((box) => box.kind)).toEqual([
+        'Note',
+        'Chapter',
+        'Discussion',
+        'Trope',
+        'Conclusion',
+        'Estimate',
+      ])
+      expect(types.boxes[3]?.parameters).toEqual({
+        provides: { list: 'text' },
+        anchors: 'reference',
+      })
+      expect(types.boxes[5]).toEqual({
+        kind: 'Estimate',
+        trope: 'Tasks',
+        parameters: { days: 'number' },
+        body: 'text',
+      })
+      expect(types.headings).toEqual({ owner: 'text' })
+      expect(coreTypes.boxes.length).toBe(5)
+    }),
+  )
+})
+
+## The outline test file [test/Outline.test.ts]
+
+=>
+
+::[Testing the outline]
+
+::[A workspace held in memory]
+
+::[The game the cases outline]
+
+::[A chapter in outline]
+
+::[A discussion in outline]
+
+::[A book loom and a loose loom]
+
+::[A loom that is not there]
+
+::[A task's keys and boxes in outline]
+
+::[The concepts of a workspace]
+
+::[The types of a workspace]

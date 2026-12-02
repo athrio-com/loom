@@ -4,11 +4,11 @@ corpus: corpus
 primary: typescript
 ignore: []
 variables:
-  version: 0.0.20
-  effect: 4.0.5
+  version: 0.0.21
+  effect: 4.1.4
   grammar: 0.0.12
-  zed: 0.0.18
-  grammarRevision: d3f48ecf4d874084718ea5a01ff4f6f58f902138
+  zed: 0.0.20
+  grammarRevision: 8e9c1019091b815363d1918e093be6c388e039c1
   typescript: 7.0.2
 settings:
   typescript:

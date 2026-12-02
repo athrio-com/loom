@@ -1,12 +1,14 @@
 import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
-import { Effect, Layer, Match, Option } from 'effect'
+import { Effect, Layer, Option } from 'effect'
+import { byTypeOr } from '@athrio/loom-ast/LoomNode'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import type { WovenBlock } from '../src/weave/WovenCorpus'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
+import { refusedBy } from '#ast/LoomFailure'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
@@ -55,7 +57,7 @@ const diagnosed = (files: Record<string, string>, entry: string) =>
 const refusal = (files: Record<string, string>, entry: string) =>
   asked(files, (compiler) => compiler.tangle(entry)).pipe(
     Effect.flip,
-    Effect.map((error) => error.message),
+    Effect.map((error) => refusedBy(error).join('\n')),
   )
 
 const billing = chapter(
@@ -177,7 +179,7 @@ describe('the faults a concept raises', () => {
         '/corpus/orders.loom',
       )
       expect(messages).toContain(
-        '`accounts` names 2 sections. Write the path to the one you mean: `Billing, Account` or `Signing in, Account`.',
+        '`accounts` names 2 sections. Write the path to the one you mean: `Billing, accounts` or `Signing in, accounts`.',
       )
     }),
   )
@@ -269,12 +271,13 @@ describe('a concept in the editor', () => {
   )
 })
 
-const wordsOf = (block: WovenBlock): string =>
-  Match.value(block).pipe(
-    Match.when({ type: 'heading' }, (heading) => `# ${heading.title}`),
-    Match.when({ type: 'prose' }, (prose) => prose.markdown),
-    Match.orElse((other) => other.type),
-  )
+const wordsOf: (block: WovenBlock) => string = byTypeOr<WovenBlock>()(
+  {
+    heading: (heading) => `# ${heading.title}`,
+    prose: (prose) => prose.markdown,
+  },
+  (other) => other.type,
+)
 
 describe('the index of a book', () => {
   const root = '/corpus/book.loom'

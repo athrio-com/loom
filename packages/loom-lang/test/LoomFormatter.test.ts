@@ -2,7 +2,8 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Array, Effect, Layer, Option } from 'effect'
 import { LoomFormatter } from '../src/LoomFormatter'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import {
   defineLanguageService,
@@ -47,18 +48,16 @@ const formatterOf = (format: (code: string) => Option.Option<string>): LanguageS
 const count = (text: string, mark: string): number => text.split(mark).length - 1
 
 const tidy = formatterOf((code) => {
-  const rows = Array.map(code.split('\n'), (row) => row.trim().replace(/(\S) {2,}(?=\S)/g, '$1 '))
+  const rows = code.split('\n').map((row) => row.trim().replace(/(\S) {2,}(?=\S)/g, '$1 '))
   const [depth, laid] = Array.mapAccum(rows, 0, (open, row) => {
     const own = row.startsWith('}') ? open - 1 : open
     return [open + count(row, '{') - count(row, '}'), { row, own, open }]
   })
   const holds =
     depth === 0 &&
-    Array.every(laid, ({ row, own, open }) => own >= 0 && !(open === 0 && row.endsWith(',')))
+    laid.every(({ row, own, open }) => own >= 0 && !(open === 0 && row.endsWith(',')))
   return holds
-    ? Option.some(
-        Array.map(laid, ({ row, own }) => (row === '' ? '' : '  '.repeat(own) + row)).join('\n'),
-      )
+    ? Option.some(laid.map(({ row, own }) => (row === '' ? '' : '  '.repeat(own) + row)).join('\n'))
     : Option.none()
 })
 
@@ -66,7 +65,11 @@ const formatted = (text: string, languages: ReadonlyArray<LanguageService> = [])
   LoomFormatter.pipe(
     Effect.flatMap((formatter) => formatter.format(path, text, languages)),
     Effect.provide(
-      LoomFormatter.layer.pipe(Layer.provide(FileSystemSettings), Layer.provide(LoomConfig.layer)),
+      LoomFormatter.layer.pipe(
+        Layer.provide(FileSystemSettings),
+        Layer.provide(FileSystemSource),
+        Layer.provide(LoomConfig.layer),
+      ),
     ),
   )
 

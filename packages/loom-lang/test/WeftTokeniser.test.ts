@@ -1,12 +1,15 @@
 import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 const it = effectify(it_)
-import { Effect, Stream } from 'effect'
+import { Effect } from 'effect'
 import type { LineRange } from '#ast/LineRanges'
 import { okHealth } from '@athrio/loom-ast/LoomNode'
 import { WeftClassifier } from '#ast/WeftClassifier'
 import { normaliseTitle, WeftTokeniser } from '#ast/WeftTokeniser'
 import type { ArrowWeft, HeadingWeft, LoomWeft } from '@athrio/loom-ast/Weft'
+
+const labelOf = (specifier: HeadingWeft['specifier']) =>
+  specifier?.type === 'Specifier' ? specifier.label : undefined
 
 // =============================================================================
 // Harness — drive lines through Classifier → Tokeniser and collect the
@@ -26,11 +29,8 @@ const tokenise = (lines: ReadonlyArray<string>): ReadonlyArray<LoomWeft> => {
     Effect.gen(function* () {
       const classifier = yield* WeftClassifier
       const tokeniser = yield* WeftTokeniser
-      const source = Stream.fromIterable(ranges)
-      const classified = classifier.classifyWefts(text)(source)
-      const stream = tokeniser.tokeniseWefts(text)(classified)
-      const chunk = yield* Stream.runCollect(stream)
-      return chunk
+      const classified = classifier.classifyWefts(text)(ranges)
+      return tokeniser.tokeniseWefts(text)(classified)
     }).pipe(
       Effect.provide(WeftClassifier.layer),
       Effect.provide(WeftTokeniser.layer),
@@ -56,10 +56,10 @@ describe('Tokeniser — scanning + construction (happy paths)', () => {
   it("fills a specifier's open/label/close subnodes from a `{Lang}` source", () => {
     const w = headingAt(tokenise(['# Title {TypeScript}']), 0)
     expect(w.specifier?.open.value).toBe('{')
-    expect(w.specifier?.label.value).toBe('TypeScript')
+    expect(labelOf(w.specifier)?.value).toBe('TypeScript')
     expect(w.specifier?.close.value).toBe('}')
     expect(w.specifier?.open.health).toEqual(okHealth)
-    expect(w.specifier?.label.health).toEqual(okHealth)
+    expect(labelOf(w.specifier)?.health).toEqual(okHealth)
     expect(w.specifier?.close.health).toEqual(okHealth)
   })
 
@@ -78,7 +78,7 @@ describe('Tokeniser — Heading title/specifier filling', () => {
   it('fills the title and specifier when the source provides them', () => {
     const w = headingAt(tokenise(['# Title {TypeScript}']), 0)
     expect(w.title?.source).toBe('Title')
-    expect(w.specifier?.label.value).toBe('TypeScript')
+    expect(labelOf(w.specifier)?.value).toBe('TypeScript')
     expect(w.specifier?.health.status).toBe('ok')
   })
 
@@ -127,14 +127,14 @@ describe('Tokeniser — language specifier vs sink', () => {
   it('`{Bash}` is a language Specifier on `weft.specifier`', () => {
     const w = headingAt(tokenise(['# Build {Bash}']), 0)
     expect(w.specifier?.type).toBe('Specifier')
-    expect(w.specifier?.label.value).toBe('Bash')
+    expect(labelOf(w.specifier)?.value).toBe('Bash')
     expect(w.sink).toBeUndefined()
   })
 
   it('`{Loom}` is a language Specifier on `weft.specifier`', () => {
     const w = headingAt(tokenise(['# Deps {Loom}']), 0)
     expect(w.specifier?.type).toBe('Specifier')
-    expect(w.specifier?.label.value).toBe('Loom')
+    expect(labelOf(w.specifier)?.value).toBe('Loom')
     expect(w.sink).toBeUndefined()
   })
 
@@ -164,7 +164,7 @@ describe('Tokeniser — language specifier vs sink', () => {
   it('a heading may carry both a specifier and a sink', () => {
     const w = headingAt(tokenise(['# Tangle {Bash} [build.sh]']), 0)
     expect(w.specifier?.type).toBe('Specifier')
-    expect(w.specifier?.label.value).toBe('Bash')
+    expect(labelOf(w.specifier)?.value).toBe('Bash')
     expect(w.sink?.type).toBe('Sink')
     expect(w.sink?.file.value).toBe('build.sh')
   })
@@ -210,15 +210,15 @@ describe('Tokeniser — malformed label values', () => {
   it('malformed label Specifier routes the bad text to unexpected', () => {
     const w = headingAt(tokenise(['# Title {bad.lang}']), 0)
     expect(w.specifier?.type).toBe('Specifier')
-    expect(w.specifier?.label.health.status).toBe('error')
-    expect(w.specifier?.label.value).toBe('')
-    expect(w.specifier?.label.unexpected?.[0].value).toBe('bad.lang')
+    expect(labelOf(w.specifier)?.health.status).toBe('error')
+    expect(labelOf(w.specifier)?.value).toBe('')
+    expect(labelOf(w.specifier)?.unexpected?.[0].value).toBe('bad.lang')
   })
 
   it('a label of several words, one space apart, is one label', () => {
     const w = headingAt(tokenise(['# Title {To be settled}']), 0)
-    expect(w.specifier?.label.health.status).toBe('ok')
-    expect(w.specifier?.label.value).toBe('To be settled')
+    expect(labelOf(w.specifier)?.health.status).toBe('ok')
+    expect(labelOf(w.specifier)?.value).toBe('To be settled')
   })
 })
 
@@ -242,7 +242,7 @@ describe('Tokeniser — heading title', () => {
     const w = headingAt(tokenise(['# Title [App.scala] {TypeScript}']), 0)
     expect(w.title?.source).toBe('Title')
     expect(w.sink?.file.value).toBe('App.scala')
-    expect(w.specifier?.label.value).toBe('TypeScript')
+    expect(labelOf(w.specifier)?.value).toBe('TypeScript')
   })
 
   it('has no title when the heading is only the marker and a specifier', () => {
@@ -586,10 +586,10 @@ describe('Tokeniser — WarpAnchor references on ArrowWeft / CodeWeft', () => {
     expect(w.anchors[0]!.source).toBe('::[The manifest]')
   })
 
-  it('faults a label that is no kind an anchor takes `::[base]{rust}`', () => {
+  it('reads a label without judging the kind it names `::[base]{rust}`', () => {
     const w = codeWeftFromLines(['## A', '=>', '::[base]{rust}'], 2)
     expect(w.anchors[0].specifier?.type).toBe('Specifier')
-    expect(w.anchors[0].health.status).toBe('error')
+    expect(w.anchors[0].health.status).toBe('ok')
   })
 
   it('attaches the label `{To be settled}` in code', () => {
@@ -729,20 +729,13 @@ describe('Tokeniser — braces after an anchor', () => {
     return specifier.label.health.diagnostics.map((diagnostic) => diagnostic.message)
   }
 
-  it('reads the braces that touch an anchor as Loom\'s, and faults what they cannot mean', () => {
+  it('reads the braces that touch an anchor as Loom\'s, and faults a label it cannot read', () => {
     expect(labelMessages('p := ::[Point]{X: 1}')).toEqual([
       '`X: 1` is not a valid label. A label may contain only words of letters, digits, hyphens, and underscores, one space apart.',
     ])
-    expect(labelMessages('p := ::[Point]{x}')).toEqual([
-      'An anchor takes no `x` kind. It takes `To be settled` and `Reference`.',
-    ])
+    expect(labelMessages('p := ::[Point]{x}')).toEqual([])
     expect(labelMessages('p := ::[Point]{}')).toEqual(['These braces are empty. Write a label in them, or remove them.'])
-    expect(messages('::[Point]{colour=red}')).toEqual([
-      'An anchor takes no `colour` key. It takes `kind` and `provides`.',
-    ])
-    expect(messages('::[Point]{kind=Term}')).toEqual([
-      'An anchor takes no `Term` kind. It takes `To be settled` and `Reference`.',
-    ])
+    expect(messages('::[Point]{kind=Term}')).toEqual([])
     expect(anchorIn('p := ::[Point]{X: 1}').health.status).toBe('error')
   })
 
@@ -785,23 +778,16 @@ describe('Tokeniser — braces after an anchor', () => {
     expect(anchor.source).toBe('::[Chapter](book/intro.loom){provides=x}')
   })
 
-  it('faults a label beside parameters, and offers its full form', () => {
-    expect(messages('::[Greeting]{To be settled provides=greet}')).toEqual([
-      'A label stands alone only in braces that hold nothing else. Write it in full here, as `kind="To be settled"`.',
-    ])
-    const [diagnostic] = parametersOf('::[Greeting]{To be settled provides=greet}').health
-      .diagnostics
-    expect(diagnostic!.fixes?.map((fix) => fix.text)).toEqual(['kind="To be settled"'])
-    expect(anchorIn('::[Greeting]{To be settled provides=greet}').health.status).toBe('error')
+  it('keeps a label beside parameters on the braces, for a pass to judge', () => {
+    const held = parametersOf('::[Greeting]{To be settled provides=greet}')
+    expect(held.labels.map((label) => label.value)).toEqual(['To be settled'])
+    expect(messages('::[Greeting]{To be settled provides=greet}')).toEqual([])
+    expect(anchorIn('::[Greeting]{To be settled provides=greet}').health.status).toBe('ok')
   })
 
-  it('faults a repeated key and a key no anchor takes', () => {
-    expect(messages('::[Greeting]{provides=a provides=b}')).toEqual([
-      '`provides` is written twice in these braces. Keep one.',
-    ])
-    expect(messages('::[Greeting]{provides=a colour=red}')).toEqual([
-      'An anchor takes no `colour` key. It takes `kind` and `provides`.',
-    ])
+  it('leaves the keys to the pass that checks parameters', () => {
+    expect(messages('::[Greeting]{provides=a provides=b}')).toEqual([])
+    expect(messages('::[Greeting]{provides=a colour=red}')).toEqual([])
   })
 
   it('reads braces after an anchor in prose the same way', () => {
@@ -809,7 +795,7 @@ describe('Tokeniser — braces after an anchor', () => {
     const w = out[2]
     if (w.type !== 'ProseWeft') throw new Error(`expected ProseWeft, got ${w.type}`)
     expect(w.anchors[0]!.specifier?.type).toBe('Specifier')
-    expect(w.anchors[0]!.health.status).toBe('error')
+    expect(w.anchors[0]!.health.status).toBe('ok')
   })
 })
 

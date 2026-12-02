@@ -13,25 +13,53 @@ Loom compiles a `.loom` file from its own syntax into code. The **Loom syntax** 
 
 `LoomCompiler` is the higher-order service that runs the chain. It composes the passes rather than re-implementing them, and hands each consumer a finished projection through a verb.
 
-Its spine is one step. `buildCorpus` runs `parse |> product`: it loads each module through `LoomCorpusAstBuilder` — which parses the file and composes its product in the same pass — keeps it in `LoomMemo`, and discovers the rest of the corpus beside it. The corpus is the through-line every projection reads.
+Its spine is one step. `buildCorpus` runs `parse |> product`: it loads each module through `LoomCorpusAstBuilder`, which parses the file and then composes its product, keeps the module in `LoomMemo`, and discovers the rest of the corpus beside it. The corpus is the through-line every projection reads.
 
-A module this process has never built may still be waiting on disk. `loadOne` hands each build to `LoomDiskCache`, which returns the module an earlier process kept for the same loom and settings, and builds and keeps it otherwise. So a fresh language server or tangle reads most of the corpus back rather than parsing it again.
+A module this process has never built may still be waiting on disk. Before the compiler builds a loom, it asks `LoomDiskCache` for the module an earlier process kept for the same loom and settings, and it hands the cache every module it builds. So a fresh language server or tangle reads most of the corpus back rather than parsing it again.
 
 The product is built once, with the parse. `LoomCorpusAstBuilder` composes each module's product as it loads, so `LoomMemo` caches the whole module — parse and product together — and a second projection of an unedited file reuses it. An edit evicts the edited file alone, so the next projection rebuilds only what changed. A file that draws in the edited one keeps its build, because a cross-file anchor is inlined when a file is projected, not when it is built.
 
-The verbs project the corpus for the consumers. `compile` gives the editor its Volar tree, the source as the `loom` root and the product sections beneath it. `tangle` resolves a file's `{path}` sinks to the content and target the CLI writes. `diagnose` gives a file's Loom health, the diagnostics the editor shows. `definition` follows an anchor to the section it names, and `references` finds every anchor that names the section under the cursor. `hover` gives the card of the concept a link or a heading under the cursor names, and `symbols` gives the concepts of a workspace whose names hold a query, for the editor's symbol search. It takes no loom, so it builds the corpus that the source lists from a place in the workspace. `rename` gathers the title and anchors a rename rewrites together, and for a concept the edit that keeps its old name as a form, and `renameRange` gives the span the rename box covers, while `navigationRange` gives the whole span a definition link underlines over any navigable token. `semanticTokens` gives each of a file's tokens its colour, so the editor highlights the source. `hints` gives the title beside each part or chapter an anchor names by number, so the editor shows where a numbered reference points. `boxes` gives each box of a file with its caption and the lines it spans, so the editor folds the box under its name. `summaryEdits` keeps a box and the loom it points to in step as the author types. Given a loom's text before an edit and after it, it parses both, asks the corpus for the edits that carry the change across, and gives each as a `SummaryEdit`: the loom, the range in the editor's coordinates, and the text. `completions` gives the labels an anchor takes while the cursor stands between its braces, each with the span it replaces, so the editor completes a label as the author types it. `contracts` gives what each anchor says its section provides: where the section's code stands, and for each name, the `MissingSymbol` diagnostic the editor raises when the section's language service reports no such name there. `promised` gives the names a root is promised before anyone writes the section that provides them, so a language service can lower its error for such a name to a warning. `reach` gives the files an entry pulls in, so the editor associates their scripts. `weave` projects the whole corpus into a `WovenCorpus`, the pages and navigation the website renders. `invalidate` evicts a file and names what an edit to it must reproject: the file and every file that draws it in. A file the cache does not hold has no build to evict, and no projection holds its old text, so `invalidate` names nothing for it. `invalidateWithin` evicts every file the cache holds under a folder and names them, for a change that reaches every loom there at once, such as a change to the folder's configuration. `within` decides which files lie under a folder. It joins the folder with the platform's separator, so a trailing slash makes no difference, and a sibling folder whose name merely starts the same, `inside2` beside `inside`, is not under it. `rebuild` builds a file again from the text a source gives, and says whether what other files see of it changed.
+The verbs project the corpus for the consumers. `compile` gives the editor its Volar tree, the source as the `loom` root and the product sections beneath it. `tangle` resolves a file's `{path}` sinks to the content and target the CLI writes. `diagnose` gives a file's Loom health, the diagnostics the editor shows. `approve` approves the relations of a loom that its caller chose, as their sections stand now, and keeps their fingerprints in the workspace, as the chapter "Fingerprints on relations" describes. It gives back what it kept for them. `relations` gives the relations of a loom, each with its status, so a review can tell what has drifted. `approvals` gives the editor an approval for each reference within a range that is not in step: its title, and the file that keeps relations with the text it holds once the reference is approved. `definition` follows an anchor to the section it names, and `references` finds every anchor that names the section under the cursor. `hover` gives the card of the concept a link or a heading under the cursor names. Over a key in braces it gives the key's card instead: what the key takes, and who gave it to the bearer of the braces. A plain word that the loom's vocabulary recognises as a concept answers these three like a link to the concept, as the chapter "The scope of a concept" describes, and the references of a concept take in every word that recognises it. `links` offers, for a word that two concepts claim, a link to each of them, written with the workspace's anchor delimiters, and `moves` gives the scopes a concept may move up to from its heading. `symbols` gives the concepts of a workspace whose names hold a query, for the editor's symbol search. It takes no loom, so it builds the corpus that the source lists from a place in the workspace. `rename` gathers the title and anchors a rename rewrites together, and for a concept the edit that keeps its old name as a form, and `renameRange` gives the span the rename box covers, while `navigationRange` gives the whole span a definition link underlines over any navigable token. `semanticTokens` gives each of a file's tokens its colour, so the editor highlights the source. `hints` gives the title beside each part or chapter an anchor names by number, so the editor shows where a numbered reference points. `boxes` gives each box of a file with its caption and the lines it spans, so the editor folds the box under its name. `summaryEdits` keeps a box and the loom it points to in step as the author types. Given a loom's text before an edit and after it, it takes the loom as it is built from each, asks the corpus for the edits that carry the change across, and gives each as a `SummaryEdit`: the loom, the range in the editor's coordinates, and the text. The `completions` verb gives what the braces of a heading, an anchor, or a box may hold where the cursor stands in them, each offer with the span it replaces, so the editor completes a label, a key, or a value as the author types it. The labels are the core's kinds of anchor and the kinds tropes declare, and a declared kind that keeps to prose or to code is offered only where the anchor stands there. `contracts` gives what each anchor says its section provides: where the section's code stands, and for each name, the `MissingSymbol` diagnostic the editor raises when the section's language service reports no such name there. `promised` gives the names a root is promised before anyone writes the section that provides them, so a language service can lower its error for such a name to a warning. `reach` gives the files an entry pulls in, so the editor associates their scripts. `weave` projects the whole corpus into a `WovenCorpus`, the pages and navigation the website renders. The `contents` verb gives the corpus's table of contents: its books, and the parts and chapters of each, laid out as the woven website lays them out. An editor reads it to show the books of a workspace and the looms each one holds. `invalidate` evicts a file and names what an edit to it must reproject: the file and every file that draws it in. A file the cache does not hold has no build to evict, and no projection holds its old text, so `invalidate` names nothing for it. Such a file may be new, though, and a new loom changes what its corpus lists. So `invalidate` then forgets the corpora the compiler kept, and the next verb lists the corpus again. `invalidateWithin` evicts every file the cache holds under a folder and names them, for a change that reaches every loom there at once, such as a change to the folder's configuration. `within` decides which files lie under a folder. It joins the folder with the platform's separator, so a trailing slash makes no difference, and a sibling folder whose name merely starts the same, `inside2` beside `inside`, is not under it. A location that is no absolute path, such as a remote workspace's URL, takes a slash after it instead, because joining would fold the two slashes after the URL's scheme into one. `rebuild` builds a file again from the text a source gives, and says whether what other files see of it changed.
 
-Every verb builds the corpus the same way and differs only in what it reads. `compile` and `tangle` read the product — the composed sections and the sink files. `diagnose`, `definition`, `references`, `hover`, `symbols`, `rename`, `renameRange`, `navigationRange`, `semanticTokens`, `hints`, `completions`, `reach`, `weave`, and `summaries` read the parse and the corpus graph, since Loom health, navigation, colour, completion, placement, the woven page, and the summaries that boxes copy need no product. `contracts` reads the product too, since a contract binds the anchor's edge to the section it reaches, and so does `promised`, since a promise rides on the edges a root's composition follows. `compile` takes its `Source` from the caller, so the editor reads the open buffer.
+Four verbs answer an application that shows a workspace's looms in words of its own, as the chapters "The outline of a loom" and "Edits an application asks for" describe. The `outline` verb gives the outline of one loom, with the variables of the loom's workspace, and fails with `NoSuchLoom` for a loom no source can read. The `concepts` verb gives every concept of the corpus around a loom, with the places that use it. The `types` verb gives the kinds of loom, of section, and of box the corpus around a loom knows, the core's and those its tropes declare, each with the keys it takes.
+
+The fourth verb, `edit`, gives the edit of looms an intent asks for, its splices placed in the editor's coordinates. It builds the corpus around the workspace's entry. A workspace that holds no loom yet has no entry, so the verb takes the empty corpus `noCorpus` instead. It reads the workspace's manifest too, for an intent that sets a variable. Before it answers, the function `checkedEdit` checks the edit. It builds every loom the edit makes or changes again from its new text, with the settings and the declared kinds that loom's build takes. When a loom the edit makes or changes would hold a problem it does not hold now, the verb refuses the edit with `EditBreaksLoom`. A loom the edit writes nothing into is never judged. An edit that sets a variable answers with the configuration's new text, which `settingsAfter` writes.
+
+Every verb builds the corpus the same way and differs only in what it reads. `compile` and `tangle` read the product — the composed sections and the sink files. `diagnose`, `definition`, `references`, `hover`, `links`, `moves`, `symbols`, `rename`, `renameRange`, `navigationRange`, `semanticTokens`, `hints`, `completions`, `reach`, `weave`, `contents`, `outline`, `concepts`, `types`, `edit`, and `summaries` read the parse and the corpus graph, since Loom health, navigation, colour, completion, placement, the woven page, the table of contents, and the summaries that boxes copy need no product. `contracts` reads the product too, since a contract binds the anchor's edge to the section it reaches, and so does `promised`, since a promise rides on the edges a root's composition follows. `compile` takes its `Source` from the caller, so the editor reads the open buffer.
 
 The build cache keys a module by its path alone, so it can hold a build of the entry from text the editor no longer shows. The corpus may have been built from disk before the editor projected a chapter it has open: by the language server warming the corpus at start, or by a composition the TypeScript service asked for. That build holds the saved text, while the editor's buffer may hold edits that were never saved. So `compile` first runs `matchEntry`, which compares the kept build of the entry with the text its source gives and evicts the build when the two differ. A source that cannot read the entry leaves the build alone, and the build reports the error as it always did. The entry is then built from the buffer, and the editor never answers from text it is not showing.
 
+An edit replaces a loom's module, and one verb still needs the module it replaced. `summaryEdits` compares the loom before an edit with the loom after it, and the editor asks it on every keystroke. So when `matchEntry` evicts a build, `noteReplaced` first keeps that module in `replaced`, with what it was built with, until the loom's next edit replaces it in turn. `summaryEdits` takes the loom before the edit from `replaced` and the loom after it from the corpus. It builds one of them itself only when the module it finds was built from another text, or when the replaced module was built with other declared kinds. Without `replaced`, every keystroke would build the edited loom three times: once for the corpus, and twice more only to compare.
+
 `compile` also guards Volar's synchronous hook: a defect degrades to a bare `loom` document carrying the file's text, and the editor keeps working rather than crashing. The other verbs read through `DocumentSource`.
 
-An anchor of the `Reference` kind refers to a module rather than composing a section, as the chapter "Referring to modules" describes, and only the module's language package can write the path to it. The compiler reaches the packages through the `LanguagePackages` service when the environment provides one. The CLI's environment loads a workspace's packages the first time it asks, and the language server holds the ones it loaded for its plugins. `specifierOf` asks a package to write the path a reference names, and `writtenFor` asks it for every reference a root holds, as the section "Writing a reference's path" describes. With no `LanguagePackages`, as in a test or over remote storage, a reference's path stays unwritten.
+A module anchor, an anchor of the `Module` kind, names a module rather than composing a section, as the chapter "Referring to modules" describes. Only the module's language package can write the path to the module. The compiler reaches the packages through the `LanguagePackages` service when the environment provides one. The CLI's environment loads a workspace's packages the first time it asks, and the language server holds the ones it loaded for its plugins. `specifierOf` asks a package to write the path a module anchor names, and `writtenFor` asks it for every module anchor a root holds, as the section "Writing a module anchor's path" describes. With no `LanguagePackages`, as in a test or over remote storage, a module anchor's path stays unwritten.
 
 A workspace may install tropes from its store, as the chapter "Tropes a workspace installs" describes, and their declared kinds join the registry every judgement reads. The compiler reaches them through the `TropePackages` service when the environment provides one, the same way it reaches the language packages. `installedKinds` asks it for the kinds the workspace of a loom installs. With no `TropePackages`, as in a test or over remote storage, a workspace installs no trope.
 
-Every build passes through `LoomDiskCache`, which may keep the module on disk for the next process. The compiler's layer provides its passes and the cache in memory, but not this one. The environment provides it, as the chapter "Where a workspace is kept" describes, so a workspace on a disk keeps its modules there, and a workspace in remote storage keeps none. The cache must never keep a module built from text that was not saved, so `loadOne` hands it `DocumentSource` beside the source the build reads. The cache checks the module against the saved text that `DocumentSource` gives.
+A loom says which languages its code is written in, and its workspace may hold no service for one of them. `servedFor` asks the `LanguagePackages` service which languages the packages of a loom's workspace serve. It answers nothing when the environment provides no `LanguagePackages`, and when the packages of the loom's workspace are not known, so no loom is judged against a guess.
+
+A book's own tropes declare kinds too, and a declared kind of section changes how a loom is read: the label `{Option}` names a kind once a trope declares it, and a language until then. So a loom's build reads the registry, and the registry is read from looms. Loom breaks the circle by reading the declarations first. The registry comes from the chapters of tropes alone, each read with core Loom, and every loom is then built with the kinds the registry holds.
+
+`corpusOf` runs those steps and gives a `Corpus`: the modules, and the registry they were built with. It works in three steps, so that a loom is parsed once and finished once, however much of the corpus is new to the process.
+
+First it finds what is already built. `waitingAmong` goes through the listing of the corpus. A loom the memo holds needs nothing. For every other loom it asks the disk cache, and a module the cache recalls enters the memo through `remembered`, which also notes in `builtAs` what the module was built with. A loom that neither of them holds is parsed and no more, through the builder's `parse`. It waits for the registry as a `Waiting`: the parsed loom, with the settings its build takes. `heldAmong` then gives the modules the memo holds for the listing, in the listing's order.
+
+Then it reads the registry. `registryOf` picks out the chapters of tropes, each trope's root and its members, and gathers the registry from them. A chapter names its trope in its frontmatter, which the parser has already read, so `registryOf` finds the chapters of tropes among the waiting looms as well as among the modules: `inTrope` tells a module, and `tropeIn` reads a parsed tree. `coreChapterOf` gives a chapter that has a module as core Loom reads it. When the module was built with nothing declared, as `builtAs` tells, that is the module itself. Otherwise `coreChapterOf` builds the chapter again with nothing declared. `coreChapterFrom` gives a waiting chapter as core Loom reads it, by finishing its parsed tree with nothing declared. Both keep what they give in `coreChapters`, through `keptCore`. The registry then composes each manifest against the chapters of its own trope alone, as the chapter "The kinds tropes declare" describes. So an anchor in a manifest composes a section of the manifest's own trope, and no other.
+
+`declaredFor` keeps, for each loom, what its module is to be built with, as the `Declared` the row of small passes reads, and `declaredOf` reads it for one loom. When a process starts it holds nothing, since nobody has read the registry yet. `builtAs` keeps, for each loom, what its module turned out to be built with, in the cache's own words.
+
+Last it finishes what waits. `registered` has `settle` note the registry in `declaredFor` for every loom of the listing, so a loom edited later is built with it at once. `finished` then takes each waiting loom through the builder's `finish` with the registry, and hands the module to the disk cache. So a process that starts over a corpus nobody has built parses every loom once and finishes it once. Only a chapter of a trope is finished twice, once as core Loom reads it and once with the registry.
+
+A module the disk cache recalled may have been built with a registry that no longer holds, when a trope has changed what it declares since an earlier process kept the module. `staleIn` finds the modules built with something other than the registry now holds, and `registered` evicts those and has `loadOne` build each again. A process that starts over a corpus it has built before finds every module in the disk cache, built with the registry that still holds, and builds nothing. `buildCorpus` gives the modules alone, for the many verbs that read no registry. `evict` drops a loom's module and its core reading together.
+
+`loadOne` loads one loom apart from its corpus, for `rebuild` and `symbols`, the verbs that ask for looms one at a time. It gives the module the memo holds. Failing that, it gives the module the disk cache recalls, when that module was built with what `declaredFor` holds for the loom, which `wasBuiltWith` tells. Otherwise it parses the loom and finishes it. For a loom `declaredFor` holds nothing for, any kept module will do, and a build reads the loom with core Loom alone.
+
+Every verb asks for the corpus, and most of the time nothing has changed since the last one asked. A tangle of a book asks once for every loom, and the editor asks several times for every keystroke. So `corpusOf` keeps the corpus it gave and gives the same one again while the corpus stands. The memo's map of modules is replaced whenever a module is built or evicted, and the tropes a workspace installs are kept as one value until one of them changes. `keptCorpora` therefore keeps, for each entry, the corpus it was given with the memo's map and the installed kinds as they stood, a `KeptCorpus`. While both are the same objects, `corpusOf` answers from `keptCorpora` and reads no file.
+
+Giving the same corpus matters beyond the time it saves here. What is computed from a state of the corpus, such as the catalogue of the chapter "The multi-file AST", is kept by the identity of the map of modules. A new map with the same modules in it would be a new state to all of those, and each would compute its answer again. So when `corpusOf` does build and no loom waits, `builtCorpus` first looks among the kept corpora for one that holds the very same modules in the same order, which `sameModules` tells, and gives that corpus rather than a copy of it. Two looms of one book thus read one corpus, whichever of them asked first. `kept` notes a corpus for its entry and drops the notes of an earlier state.
+
+Every module the compiler builds is handed to `LoomDiskCache`, which may keep it on disk for the next process. The compiler's layer provides its passes and the cache in memory, but not this one. The environment provides it, as the chapter "Where a workspace is kept" describes, so a workspace on a disk keeps its modules there, and a workspace in remote storage keeps none. The cache must never keep a module built from text that was not saved, so `finished` hands it `DocumentSource` beside the module. The cache checks the module against the saved text that `DocumentSource` gives.
 
 =>
 
@@ -47,11 +75,22 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
     const composed = yield* Ref.make<Composition>(noComposition)
     const packages = yield* Effect.serviceOption(LanguagePackages)
     const tropes = yield* Effect.serviceOption(TropePackages)
+    const coreChapters = yield* Ref.make<Modules>(new Map())
+    const declaredFor = yield* Ref.make<ReadonlyMap<Location, Declared>>(new Map())
+    const builtAs = yield* Ref.make<ReadonlyMap<Location, string>>(new Map())
+    const keptCorpora = yield* Ref.make<ReadonlyMap<Location, KeptCorpus>>(new Map())
+    const replaced = yield* Ref.make<ReadonlyMap<Location, Built>>(new Map())
 
-    const installedKinds = (loom: Location): Effect.Effect<ReadonlyArray<DeclaredKind>> =>
+    const installedKinds = (loom: Location): Effect.Effect<Declarations> =>
       Option.match(tropes, {
-        onNone: () => Effect.succeed<ReadonlyArray<DeclaredKind>>([]),
+        onNone: () => Effect.succeed(noDeclarations),
         onSome: (installed) => installed.kindsFor(loom),
+      })
+
+    const servedFor = (loom: Location): Effect.Effect<Option.Option<ReadonlyArray<string>>> =>
+      Option.match(packages, {
+        onNone: () => Effect.succeed(Option.none<ReadonlyArray<string>>()),
+        onSome: (held) => held.languagesFor(loom),
       })
 
     const specifierOf = (request: SpecifierRequest): Effect.Effect<Option.Option<string>, ServiceError> =>
@@ -61,33 +100,33 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       })
 
     const writtenFor: WrittenFor = (modules, catalogue, landing, root, from) =>
-      Effect.forEach(referencesIn(modules, root, catalogue), (reference) =>
+      Effect.forEach(moduleRefsIn(modules, root, catalogue), (held) =>
         pipe(
-          Option.fromNullishOr(modules.get(reference.owner)),
+          Option.fromNullishOr(modules.get(held.owner)),
           Option.map((module) =>
-            referredFileOf(catalogue, modules, landing, module, reference.host, reference.ref),
+            moduleFileOf(catalogue, modules, landing, module, held.host, held.ref),
           ),
-          Option.filter(Referred.$is('Named')),
+          Option.filter(ModuleFile.$is('Named')),
           Option.match({
             onNone: () => Effect.succeed(nothingWritten),
             onSome: ({ landed }) =>
-              workspaces.placeOf(landed.loom, landed.file.path).pipe(
-                Effect.flatMap((to) =>
+              workspaces.placesOf([landed.loom]).pipe(
+                Effect.flatMap((placeOf) =>
                   specifierOf({
-                    language: reference.host.languageId,
-                    loom: reference.owner,
+                    language: held.host.languageId,
+                    loom: held.owner,
                     from,
-                    to,
+                    to: placeOf(landed.loom, landed.file.path),
                   }),
                 ),
                 Effect.map(
                   Option.match({
-                    onNone: () => unwrittenOf(reference, 'No package writes its paths.'),
-                    onSome: (text) => writtenOf(reference, text),
+                    onNone: () => unwrittenOf(held, 'No package writes its paths.'),
+                    onSome: (text) => writtenOf(held, text),
                   }),
                 ),
                 Effect.catchTag('ServiceError', (error) =>
-                  Effect.succeed(unwrittenOf(reference, error.reason)),
+                  Effect.succeed(unwrittenOf(held, error.reason)),
                 ),
               ),
           }),
@@ -99,7 +138,10 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         Array.findFirst(entry.product.files, (file) => file.code.origin.name === root.origin.name),
         {
           onNone: () => Effect.succeed(`${entry.path}.${root.origin.name.toLowerCase()}`),
-          onSome: (file) => workspaces.placeOf(entry.path, file.path),
+          onSome: (file) =>
+            workspaces
+              .placesOf([entry.path])
+              .pipe(Effect.map((placeOf) => placeOf(entry.path, file.path))),
         },
       )
 
@@ -107,9 +149,9 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       modules: Modules,
       entry: LoomModule,
     ): Effect.Effect<ReadonlyMap<string, Specifiers>> => {
-      if (!holdsReferences(modules)) return Effect.succeed(new Map())
+      if (!holdsModuleRefs(modules)) return Effect.succeed(new Map())
       const catalogue = catalogueOf(modules)
-      const landing = landingOf(catalogue, modules)
+      const landing = landingOf(modules)
       return Effect.forEach(entry.product.code, (root) =>
         fileOfRoot(entry, root).pipe(
           Effect.flatMap((from) => writtenFor(modules, catalogue, landing, root, from)),
@@ -118,34 +160,83 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       ).pipe(Effect.map((pairs) => new Map(pairs)))
     }
 
+    const declaredOf = (path: Location): Effect.Effect<Declared> =>
+      Ref.get(declaredFor).pipe(
+        Effect.map((kept) =>
+          Option.getOrElse(Option.fromNullishOr(kept.get(path)), () => nothingDeclared),
+        ),
+      )
+
+    const remembered = (path: Location, load: Effect.Effect<Built>): Effect.Effect<LoomModule> =>
+      memo.get(
+        path,
+        load.pipe(
+          Effect.tap((built) =>
+            Ref.update(builtAs, (was) => new Map(was).set(path, built.builtAs)),
+          ),
+          Effect.map((built) => built.module),
+        ),
+      )
+
+    const finished =
+      (settings: BuildSettings, declared: Declared) =>
+      (loom: ParsedLoom): Effect.Effect<Built> =>
+        builder.finish(loom, settings.primaryLanguage, settings.variables, declared).pipe(
+          Effect.map((module): Built => ({ module, builtAs: declaredKey(declared) })),
+          Effect.tap((built) => disk.keep(documents, settings, built)),
+        )
+
     const loadOne = (source: Source, path: Location): Effect.Effect<LoomModule> =>
-      config
-        .resolve(path)
-        .pipe(
-          Effect.flatMap((settings) =>
-            memo.get(
-              path,
-              disk.through(
-                source,
-                documents,
-                path,
-                settings,
-                builder.build(
-                  source,
-                  path,
-                  settings.delims,
-                  settings.primaryLanguage,
-                  settings.variables,
-                ),
+      Effect.all([config.resolve(path), Ref.get(declaredFor)]).pipe(
+        Effect.flatMap(([settings, settled]) => {
+          const wanted = Option.fromNullishOr(settled.get(path))
+          return remembered(
+            path,
+            disk.recalled(source, path, settings).pipe(
+              Effect.map(Option.filter(wasBuiltWith(wanted))),
+              Effect.flatMap(
+                Option.match({
+                  onSome: (kept) => Effect.succeed(kept),
+                  onNone: () =>
+                    builder
+                      .parse(source, path, settings.delims)
+                      .pipe(
+                        Effect.flatMap(
+                          finished(settings, Option.getOrElse(wanted, () => nothingDeclared)),
+                        ),
+                      ),
+                }),
               ),
             ),
-          ),
-        )
+          )
+        }),
+      )
+
+    const evict = (paths: ReadonlyArray<Location>): Effect.Effect<void> =>
+      memo.evict(paths).pipe(Effect.andThen(Ref.update(coreChapters, (kept) => without(kept, paths))))
+
+    const noteReplaced = (module: LoomModule): Effect.Effect<void> =>
+      Ref.get(builtAs).pipe(
+        Effect.flatMap((built) =>
+          Option.match(Option.fromNullishOr(built.get(module.path)), {
+            onNone: () => Effect.void,
+            onSome: (builtWith) =>
+              Ref.update(replaced, (was) =>
+                new Map(was).set(module.path, { module, builtAs: builtWith }),
+              ),
+          }),
+        ),
+      )
 
     const corpusPaths = (source: Source, entry: Location): Effect.Effect<ReadonlyArray<Location>> =>
       Option.match(source.list, {
         onNone: () => Effect.succeed<ReadonlyArray<Location>>([entry]),
-        onSome: (list) => list(entry).pipe(Effect.map((found) => Array.dedupe([entry, ...found]))),
+        onSome: (list) =>
+          list(entry).pipe(
+            Effect.map((found) =>
+              Array.dedupe(Array.contains(found, entry) ? found : [entry, ...found]),
+            ),
+          ),
       })
 
     const matchEntry = (source: Source, path: Location): Effect.Effect<void> =>
@@ -154,20 +245,268 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
           pipe(
             Option.all([text, Option.fromNullishOr(modules.get(path))]),
             Option.filter(([shown, kept]) => kept.text !== shown),
-            Option.match({ onNone: () => Effect.void, onSome: () => memo.evict([path]) }),
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: ([, kept]) => noteReplaced(kept).pipe(Effect.andThen(evict([path]))),
+            }),
+          ),
+        ),
+      )
+
+    const waitingAmong = (
+      source: Source,
+      paths: ReadonlyArray<Location>,
+    ): Effect.Effect<ReadonlyArray<Waiting>> =>
+      memo.entries.pipe(
+        Effect.flatMap((held) =>
+          Effect.forEach(
+            paths.filter((path) => !held.has(path)),
+            (path) =>
+              config.resolve(path).pipe(
+                Effect.flatMap((settings) =>
+                  disk.recalled(source, path, settings).pipe(
+                    Effect.flatMap(
+                      Option.match({
+                        onSome: (kept) =>
+                          remembered(path, Effect.succeed(kept)).pipe(
+                            Effect.as(Option.none<Waiting>()),
+                          ),
+                        onNone: () =>
+                          builder
+                            .parse(source, path, settings.delims)
+                            .pipe(Effect.map((loom) => Option.some<Waiting>({ loom, settings }))),
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+          ),
+        ),
+        Effect.map(Array.getSomes),
+      )
+
+    const heldAmong = (paths: ReadonlyArray<Location>): Effect.Effect<Modules> =>
+      memo.entries.pipe(
+        Effect.map(
+          (held): Modules =>
+            new Map(
+              Array.getSomes(
+                paths.map((path) =>
+                  Option.map(
+                    Option.fromNullishOr(held.get(path)),
+                    (module) => [path, module] as const,
+                  ),
+                ),
+              ),
+            ),
+        ),
+      )
+
+    const keptCore = (core: LoomModule): Effect.Effect<void> =>
+      Ref.update(coreChapters, (was) => new Map(was).set(core.path, core))
+
+    const coreChapterOf = (source: Source, chapter: LoomModule): Effect.Effect<LoomModule> =>
+      Effect.all([Ref.get(coreChapters), Ref.get(builtAs), config.resolve(chapter.path)]).pipe(
+        Effect.flatMap(([cores, built, settings]) =>
+          Option.match(Option.fromNullishOr(cores.get(chapter.path)), {
+            onSome: (core) => Effect.succeed(core),
+            onNone: () =>
+              (built.get(chapter.path) === declaredKey(nothingDeclared)
+                ? Effect.succeed(chapter)
+                : builder.build(
+                    source,
+                    chapter.path,
+                    settings.delims,
+                    settings.primaryLanguage,
+                    settings.variables,
+                  )
+              ).pipe(Effect.tap(keptCore)),
+          }),
+        ),
+      )
+
+    const coreChapterFrom = ({ loom, settings }: Waiting): Effect.Effect<LoomModule> =>
+      builder
+        .finish(loom, settings.primaryLanguage, settings.variables)
+        .pipe(Effect.tap(keptCore))
+
+    const registryOf = (
+      source: Source,
+      modules: Modules,
+      waiting: ReadonlyArray<Waiting>,
+      entry: Location,
+    ): Effect.Effect<DeclaredKinds> =>
+      Effect.all([
+        Effect.forEach(Array.fromIterable(modules.values()).filter(inTrope), (chapter) =>
+          coreChapterOf(source, chapter),
+        ),
+        Effect.forEach(
+          waiting.filter(({ loom }) => Option.isSome(tropeIn(loom.tree))),
+          coreChapterFrom,
+        ),
+        installedKinds(entry),
+      ]).pipe(
+        Effect.map(([built, parsed, installed]) => {
+          const core: Modules = new Map(
+            [...built, ...parsed].map((chapter) => [chapter.path, chapter] as const),
+          )
+          return declaredKindsOf(core, installed)
+        }),
+      )
+
+    const staleIn = (
+      modules: Modules,
+      declared: Declared,
+    ): Effect.Effect<ReadonlyArray<Location>> =>
+      Ref.get(builtAs).pipe(
+        Effect.map((built) => {
+          const now = declaredKey(declared)
+          return Array.fromIterable(modules.keys()).filter((path) => built.get(path) !== now)
+        }),
+      )
+
+    const settle = (paths: ReadonlyArray<Location>, declared: Declared): Effect.Effect<void> =>
+      Ref.update(
+        declaredFor,
+        (was) => new Map([...was, ...paths.map((path) => [path, declared] as const)]),
+      )
+
+    const registered = (
+      source: Source,
+      entry: Location,
+      paths: ReadonlyArray<Location>,
+      modules: Modules,
+      waiting: ReadonlyArray<Waiting>,
+    ): Effect.Effect<Corpus> =>
+      registryOf(source, modules, waiting, entry).pipe(
+        Effect.flatMap((kinds) => {
+          const declared = declaredIn(kinds)
+          return settle(paths, declared).pipe(
+            Effect.andThen(staleIn(modules, declared)),
+            Effect.flatMap((stale) =>
+              Array.isReadonlyArrayEmpty(stale) && Array.isReadonlyArrayEmpty(waiting)
+                ? Effect.succeed<Corpus>({ modules, kinds })
+                : memo.evict(stale).pipe(
+                    Effect.andThen(Effect.forEach(stale, (path) => loadOne(source, path))),
+                    Effect.andThen(
+                      Effect.forEach(waiting, ({ loom, settings }) =>
+                        remembered(loom.path, finished(settings, declared)(loom)),
+                      ),
+                    ),
+                    Effect.andThen(heldAmong(paths)),
+                    Effect.map((built): Corpus => ({ modules: built, kinds })),
+                  ),
+            ),
+          )
+        }),
+      )
+
+    const builtCorpus = (
+      source: Source,
+      entry: Location,
+      installed: Declarations,
+    ): Effect.Effect<Corpus> =>
+      Effect.gen(function* () {
+        const paths = yield* corpusPaths(source, entry)
+        const waiting = yield* waitingAmong(source, paths)
+        const modules = yield* heldAmong(paths)
+        const notes = yield* Ref.get(keptCorpora)
+        return yield* Option.match(
+          Array.findFirst(
+            Array.fromIterable(notes.values()),
+            (note) =>
+              Array.isReadonlyArrayEmpty(waiting) &&
+              note.installed === installed &&
+              sameModules(note.corpus.modules, modules),
+          ),
+          {
+            onSome: (note) => Effect.succeed(note.corpus),
+            onNone: () => registered(source, entry, paths, modules, waiting),
+          },
+        )
+      })
+
+    const kept = (entry: Location, installed: Declarations, corpus: Corpus): Effect.Effect<void> =>
+      memo.entries.pipe(
+        Effect.flatMap((held) =>
+          Ref.update(
+            keptCorpora,
+            (notes) =>
+              new Map([
+                ...Array.fromIterable(notes).filter(([, note]) => note.held === held),
+                [entry, { held, installed, corpus }] as const,
+              ]),
+          ),
+        ),
+      )
+
+    const corpusOf = (source: Source, entry: Location): Effect.Effect<Corpus> =>
+      Effect.all([memo.entries, installedKinds(entry), Ref.get(keptCorpora)]).pipe(
+        Effect.flatMap(([held, installed, notes]) =>
+          Option.match(
+            Option.filter(
+              Option.fromNullishOr(notes.get(entry)),
+              (note) => note.held === held && note.installed === installed,
+            ),
+            {
+              onSome: (note) => Effect.succeed(note.corpus),
+              onNone: () =>
+                builtCorpus(source, entry, installed).pipe(
+                  Effect.tap((corpus) => kept(entry, installed, corpus)),
+                ),
+            },
           ),
         ),
       )
 
     const buildCorpus = (source: Source, entry: Location): Effect.Effect<Modules> =>
-      corpusPaths(source, entry).pipe(
-        Effect.flatMap((paths) =>
-          Effect.forEach(paths, (path) =>
-            loadOne(source, path).pipe(Effect.map((m) => [path, m] as const)),
+      corpusOf(source, entry).pipe(Effect.map((corpus) => corpus.modules))
+
+    const settingsAfter = (
+      workspace: Location,
+      manifest: Option.Option<WorkspaceManifest>,
+      setting: Option.Option<Setting>,
+    ): Effect.Effect<Option.Option<string>> =>
+      Option.match(Option.all({ manifest, setting }), {
+        onNone: () => Effect.succeed(Option.none()),
+        onSome: ({ manifest: held, setting: set }) =>
+          documents.read(manifestFileOf(workspace)).pipe(
+            Effect.orElseSucceed(() => manifestText(held)),
+            Effect.map((text) => Option.some(editedSettings(text, set.path, set.value))),
           ),
+      })
+
+    const checkedEdit = (corpus: Corpus, edit: LoomEdit): Effect.Effect<void, EditBreaksLoom> => {
+      const texts = editedTexts(corpus.modules, edit)
+      const edited: Source = {
+        read: (path) =>
+          Effect.succeed(Option.getOrElse(Option.fromNullishOr(texts.get(path)), () => '')),
+        list: Option.none(),
+      }
+      return Effect.forEach(Array.fromIterable(texts.keys()), (path) =>
+        config
+          .resolve(path)
+          .pipe(
+            Effect.flatMap((settings) =>
+              builder.build(
+                edited,
+                path,
+                settings.delims,
+                settings.primaryLanguage,
+                settings.variables,
+                declaredIn(corpus.kinds),
+              ),
+            ),
+          ),
+      ).pipe(
+        Effect.flatMap((rebuilt) =>
+          Option.match(brokenBy(corpus, edit, rebuilt), {
+            onNone: () => Effect.void,
+            onSome: Effect.fail,
+          }),
         ),
-        Effect.map((pairs) => new Map(pairs)),
       )
+    }
 
     return {
       compile: (source: Source, path: Location): Effect.Effect<VirtualCode> =>
@@ -180,7 +519,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
             ),
           ),
           Effect.catchCause((cause) =>
-            Effect.logError('loom: projection failed; serving bare document', cause).pipe(
+            Effect.logError(lineOf(describe(broke('projecting', path, cause))), cause).pipe(
               Effect.andThen(
                 source.read(path).pipe(
                   Effect.orElseSucceed(() => ''),
@@ -192,16 +531,17 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         ),
 
       tangle: (path: Location): Effect.Effect<ReadonlyArray<TangledFile>, TangleError> =>
-        Effect.all([buildCorpus(documents, path), installedKinds(path)]).pipe(
-          Effect.flatMap(([modules, installed]) => {
+        corpusOf(documents, path).pipe(
+          Effect.flatMap((corpus) => {
+            const { modules } = corpus
             const scoped = scopedTo(modules, reachable(modules, path))
             const failures = [
-              ...corpusErrors({ modules: scoped }, corpusDiagnostics(modules, installed)),
+              ...corpusErrors({ modules: scoped }, tangleFaults(corpus)),
               ...unsettledFailures(modules, path),
             ]
             return failures.length > 0
               ? Effect.fail(new TangleError({ entry: path, failures }))
-              : resolveSinks(modules, path, workspaces.placeOf, writtenFor).pipe(
+              : resolveSinks(modules, path, workspaces.placesOf, writtenFor).pipe(
                   Effect.flatMap(({ files, unwritten }) =>
                     Array.isReadonlyArrayNonEmpty(unwritten)
                       ? Effect.fail(new TangleError({ entry: path, failures: byLoom(unwritten) }))
@@ -214,12 +554,19 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       composition: (path: Location): Effect.Effect<ReadonlyArray<ComposedFile>> =>
         buildCorpus(documents, path).pipe(
           Effect.flatMap((modules) =>
-            Effect.forEach(Array.fromIterable(modules.values()), (module) =>
-              Effect.forEach(module.product.files, (file) =>
-                workspaces.placeOf(module.path, file.path),
-              ).pipe(Effect.map((paths) => [module.path, paths] as const)),
-            ).pipe(
-              Effect.map((pairs) => new Map(pairs)),
+            workspaces.placesOf(Array.fromIterable(modules.keys())).pipe(
+              Effect.map(
+                (placeOf): ReadonlyMap<Location, ReadonlyArray<Location>> =>
+                  new Map(
+                    Array.fromIterable(modules.values()).map(
+                      (module) =>
+                        [
+                          module.path,
+                          module.product.files.map((file) => placeOf(module.path, file.path)),
+                        ] as const,
+                    ),
+                  ),
+              ),
               Effect.flatMap((placed) =>
                 Ref.get(composed).pipe(
                   Effect.flatMap((previous) => recompose(previous, modules, placed, writtenFor)),
@@ -236,6 +583,57 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
           Effect.flatMap((modules) => weaver.build({ modules }, path)),
         ),
 
+      contents: (path: Location): Effect.Effect<TableOfContents> =>
+        buildCorpus(documents, path).pipe(Effect.map((modules) => buildContents({ modules }))),
+
+      outline: (path: Location): Effect.Effect<Outline, NoSuchLoom> =>
+        documents.read(path).pipe(
+          Effect.catchTag('ReadError', () => Effect.fail(new NoSuchLoom({ path }))),
+          Effect.andThen(Effect.all([buildCorpus(documents, path), config.resolve(path)])),
+          Effect.flatMap(([modules, settings]) =>
+            Option.match(buildOutline({ modules }, path, settings.variables), {
+              onNone: () => Effect.fail(new NoSuchLoom({ path })),
+              onSome: (outline) => Effect.succeed(outline),
+            }),
+          ),
+        ),
+
+      concepts: (path: Location): Effect.Effect<Concepts> =>
+        buildCorpus(documents, path).pipe(Effect.map((modules) => buildConcepts({ modules }))),
+
+      types: (path: Location): Effect.Effect<Types> =>
+        corpusOf(documents, path).pipe(Effect.map((corpus) => buildTypes(corpus.kinds))),
+
+      edit: (
+        workspace: Location,
+        entry: Option.Option<Location>,
+        intent: LoomIntent,
+        locate: (uri: string) => Location,
+      ): Effect.Effect<EditAnswer, EditRefusal | EditBreaksLoom | ReadError> =>
+        Effect.all([
+          Option.match(entry, {
+            onNone: () => Effect.succeed(noCorpus),
+            onSome: (loom) => corpusOf(documents, loom),
+          }),
+          config.manifest(workspace),
+        ]).pipe(
+          Effect.flatMap(([corpus, manifest]) =>
+            Effect.fromResult(
+              buildEdit(
+                { corpus: { modules: corpus.modules }, workspace, manifest, locate },
+                intent,
+              ),
+            ).pipe(
+              Effect.tap((edit) => checkedEdit(corpus, edit)),
+              Effect.flatMap((edit) =>
+                settingsAfter(workspace, manifest, edit.configuration).pipe(
+                  Effect.map((configuration) => answerOf(corpus.modules, edit, configuration)),
+                ),
+              ),
+            ),
+          ),
+        ),
+
       summaries: (
         path: Location,
       ): Effect.Effect<ReadonlyArray<{ readonly path: Location; readonly text: string }>> =>
@@ -246,27 +644,49 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         before: string,
         after: string,
       ): Effect.Effect<ReadonlyArray<SummaryEdit>> =>
-        Effect.all([config.resolve(path), buildCorpus(documents, path)]).pipe(
-          Effect.flatMap(([settings, modules]) => {
-            const parsedAs = (text: string): Effect.Effect<LoomModule> =>
-              builder.build(
-                { read: () => Effect.succeed(text), list: Option.none() },
-                path,
-                settings.delims,
-                settings.primaryLanguage,
-                settings.variables,
+        Effect.all([
+          config.resolve(path),
+          buildCorpus(documents, path),
+          declaredOf(path),
+          Ref.get(replaced),
+        ]).pipe(
+          Effect.flatMap(([settings, modules, declared, earlier]) => {
+            const builtFrom = (
+              held: Option.Option<LoomModule>,
+              text: string,
+            ): Effect.Effect<LoomModule> =>
+              Option.match(
+                Option.filter(held, (module) => module.text === text),
+                {
+                  onSome: (module) => Effect.succeed(module),
+                  onNone: () =>
+                    builder.build(
+                      { read: () => Effect.succeed(text), list: Option.none() },
+                      path,
+                      settings.delims,
+                      settings.primaryLanguage,
+                      settings.variables,
+                      declared,
+                    ),
+                },
               )
-            return Effect.all([parsedAs(before), parsedAs(after)]).pipe(
+            const edited = pipe(
+              Option.fromNullishOr(earlier.get(path)),
+              Option.filter(wasBuiltWith(Option.some(declared))),
+              Option.map((kept) => kept.module),
+            )
+            const standing = Option.fromNullishOr(modules.get(path))
+            return Effect.all([builtFrom(edited, before), builtFrom(standing, after)]).pipe(
               Effect.map(([was, now]) =>
                 Array.getSomes(
-                  Array.map(syncedSummaries({ modules }, was, now), (edit) =>
+                  syncedSummaries({ modules }, was, now).map((edit) =>
                     Option.map(
                       Option.fromNullishOr(modules.get(edit.path)),
                       (target): SummaryEdit => ({
                         path: edit.path,
                         range: {
-                          start: lineCharAt(target.text, edit.at.start.offset),
-                          end: lineCharAt(target.text, edit.at.end.offset),
+                          start: lineCharAt(target, edit.at.start.offset),
+                          end: lineCharAt(target, edit.at.end.offset),
                         },
                         text: edit.text,
                       }),
@@ -279,14 +699,72 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         ),
 
       diagnose: (path: Location): Effect.Effect<ReadonlyArray<Diagnostic>> =>
-        Effect.all([buildCorpus(documents, path), installedKinds(path)]).pipe(
-          Effect.map(([modules, installed]) =>
+        Effect.all([
+          corpusOf(documents, path),
+          workspaces.keptRelationsOf(path),
+          servedFor(path),
+        ]).pipe(
+          Effect.map(([{ modules, kinds }, relations, served]) =>
             pipe(
               Option.fromNullishOr(modules.get(path)),
               Option.match({
                 onNone: () => [],
-                onSome: (module) => corpusDiagnostics(modules, installed)(module),
+                onSome: (module) => corpusDiagnostics(modules, kinds, relations, served)(module),
               }),
+            ),
+          ),
+        ),
+
+      approve: (
+        path: Location,
+        chosen: (relation: Relation) => boolean,
+      ): Effect.Effect<ReadonlyArray<KeptRelation>, RelationsNotKept | StorageTakesNoWrite> =>
+        Effect.all([buildCorpus(documents, path), workspaces.keptRelationsOf(path)]).pipe(
+          Effect.flatMap(([modules, kept]) =>
+            Option.match(Option.fromNullishOr(modules.get(path)), {
+              onNone: () => Effect.succeed<ReadonlyArray<KeptRelation>>([]),
+              onSome: (module) => {
+                const catalogue = catalogueOf(modules)
+                return workspaces
+                  .keepRelations(path, approvedRelations(catalogue, module, kept, chosen))
+                  .pipe(Effect.as(chosenRelations(catalogue, module, kept, chosen)))
+              },
+            }),
+          ),
+        ),
+
+      relations: (path: Location): Effect.Effect<ReadonlyArray<Relation>> =>
+        Effect.all([buildCorpus(documents, path), workspaces.keptRelationsOf(path)]).pipe(
+          Effect.map(([modules, kept]) =>
+            Option.match(Option.fromNullishOr(modules.get(path)), {
+              onNone: () => [],
+              onSome: (module) => relationsOf(catalogueOf(modules), module, kept),
+            }),
+          ),
+        ),
+
+      approvals: (
+        path: Location,
+        start: number,
+        end: number,
+      ): Effect.Effect<ReadonlyArray<FrameApproval>> =>
+        Effect.all([buildCorpus(documents, path), workspaces.keptRelationsOf(path)]).pipe(
+          Effect.map(([modules, kept]) =>
+            pipe(
+              Option.fromNullishOr(modules.get(path)),
+              Option.map((module) => approvalsAt(catalogueOf(modules), module, kept, start, end)),
+              Option.getOrElse((): ReadonlyArray<Approval> => []),
+              Array.map((approval) =>
+                Option.map(
+                  workspaces.relationsFileOf(path, approval.keeps),
+                  (written): FrameApproval => ({
+                    title: approvalTitle(approval.relation),
+                    file: written.file,
+                    text: written.text,
+                  }),
+                ),
+              ),
+              Array.getSomes,
             ),
           ),
         ),
@@ -295,8 +773,11 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Option.getOrUndefined(
-              Option.flatMap(definitionAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
+              Option.flatMap(
+                Option.orElse(definitionAt({ modules }, path, offset), () =>
+                  recognisedDefinitionAt(vocabulariesIn(modules), path, offset),
+                ),
+                (loc) => frameLocationOf(modules, loc),
               ),
             ),
           ),
@@ -306,10 +787,29 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Array.getSomes(
-              Array.map(referencesAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
-              ),
+              Option.getOrElse(conceptReferencesAt(vocabulariesIn(modules), path, offset), () =>
+                referencesAt({ modules }, path, offset),
+              ).map((loc) => frameLocationOf(modules, loc)),
             ),
+          ),
+        ),
+
+      links: (path: Location, start: number, end: number): Effect.Effect<ReadonlyArray<FrameFix>> =>
+        Effect.all([config.resolve(path), buildCorpus(documents, path)]).pipe(
+          Effect.map(([settings, modules]) =>
+            linksAt(vocabulariesIn(modules), path, start, end, settings.delims).map((fix) =>
+              frameFixOf(modules, fix),
+            ),
+          ),
+        ),
+
+      moves: (path: Location, offset: number): Effect.Effect<ReadonlyArray<FrameMove>> =>
+        buildCorpus(documents, path).pipe(
+          Effect.map((modules) =>
+            movesAt(vocabulariesIn(modules), path, offset).map((move): FrameMove => ({
+              concept: move.concept,
+              targets: move.targets.map((fix) => frameFixOf(modules, fix)),
+            })),
           ),
         ),
 
@@ -326,7 +826,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
           Effect.map((pairs): Modules => new Map(pairs)),
           Effect.map((modules) =>
             Array.getSomes(
-              Array.map(conceptSymbolsIn({ modules }, query), (symbol) =>
+              conceptSymbolsIn({ modules }, query).map((symbol) =>
                 Option.map(frameLocationOf(modules, symbol.location), (location): FrameSymbol => ({
                   name: symbol.name,
                   container: symbol.container,
@@ -338,15 +838,19 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         ),
 
       hover: (path: Location, offset: number): Effect.Effect<FrameHover | undefined> =>
-        buildCorpus(documents, path).pipe(
-          Effect.map((modules) =>
-            Option.getOrUndefined(
-              Option.flatMap(hoverAt({ modules }, path, offset), (card) =>
+        corpusOf(documents, path).pipe(
+          Effect.map((corpus) =>
+            pipe(
+              hoverAt({ modules: corpus.modules }, path, offset),
+              Option.orElse(() => recognisedHoverAt(vocabulariesIn(corpus.modules), path, offset)),
+              Option.orElse(() => keyHoverAt(corpus, path, offset)),
+              Option.flatMap((card) =>
                 Option.map(
-                  frameLocationOf(modules, { path, position: card.position }),
+                  frameLocationOf(corpus.modules, { path, position: card.position }),
                   (location): FrameHover => ({ range: location.range, markdown: card.markdown }),
                 ),
               ),
+              Option.getOrUndefined,
             ),
           ),
         ),
@@ -355,9 +859,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) => [
             ...Array.getSomes(
-              Array.map(renameAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
-              ),
+              renameAt({ modules }, path, offset).map((loc) => frameLocationOf(modules, loc)),
             ),
             ...Option.toArray(
               Option.flatMap(conceptRenameAt({ modules }, path, offset), (rename) =>
@@ -385,8 +887,11 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Option.getOrUndefined(
-              Option.flatMap(navigationRangeAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
+              Option.flatMap(
+                Option.orElse(navigationRangeAt({ modules }, path, offset), () =>
+                  recognisedRangeAt(vocabulariesIn(modules), path, offset),
+                ),
+                (loc) => frameLocationOf(modules, loc),
               ),
             ),
           ),
@@ -401,7 +906,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
                 onNone: () => [],
                 onSome: (module) =>
                   Array.getSomes(
-                    Array.map(symbolsOf(module.doc), (symbol) =>
+                    symbolsOf(module.doc).map((symbol) =>
                       Option.flatMap(profileOf(symbol.kind).semantic, (token) =>
                         Option.map(
                           frameLocationOf(modules, {
@@ -427,9 +932,9 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
             Option.match(Option.fromNullishOr(modules.get(path)), {
               onNone: (): ReadonlyArray<FrameBox> => [],
               onSome: (module) =>
-                Array.map(openedBoxesOf(module.doc), (opened): FrameBox => ({
-                  startLine: lineCharAt(module.text, opened.opener.position.start.offset).line,
-                  endLine: lineCharAt(module.text, lastLineOf(opened).position.start.offset).line,
+                openedBoxesOf(module.doc).map((opened): FrameBox => ({
+                  startLine: lineCharAt(module, opened.opener.position.start.offset).line,
+                  endLine: lineCharAt(module, lastLineOf(opened).position.start.offset).line,
                   caption: captionOf(opened),
                 })),
             }),
@@ -442,8 +947,8 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
             Option.match(Option.fromNullishOr(modules.get(path)), {
               onNone: (): ReadonlyArray<FrameHint> => [],
               onSome: (module) =>
-                Array.map(hintsAt({ modules }, path), (hint): FrameHint => ({
-                  position: lineCharAt(module.text, hint.offset),
+                hintsAt({ modules }, path).map((hint): FrameHint => ({
+                  position: lineCharAt(module, hint.offset),
                   label: hint.label,
                 })),
             }),
@@ -454,25 +959,33 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         path: Location,
         offset: number,
       ): Effect.Effect<ReadonlyArray<FrameCompletion>> =>
-        buildCorpus(documents, path).pipe(
-          Effect.map((modules) =>
-            Option.match(
-              Option.all([
-                Option.fromNullishOr(modules.get(path)),
-                labelSlotAt({ modules }, path, offset),
-              ]),
-              {
-                onNone: (): ReadonlyArray<FrameCompletion> => [],
-                onSome: ([module, slot]) =>
-                  Array.map(anchorKinds, (label): FrameCompletion => ({
-                    label,
-                    range: {
-                      start: lineCharAt(module.text, slot.start),
-                      end: lineCharAt(module.text, slot.end),
-                    },
-                    text: slot.closed ? label : `${label}}`,
-                  })),
-              },
+        corpusOf(documents, path).pipe(
+          Effect.map(({ modules, kinds }) =>
+            pipe(
+              Option.fromNullishOr(modules.get(path)),
+              Option.flatMap((module) =>
+                Option.flatMap(slotAt(module.text, offset), (slot) =>
+                  Option.map(bearerAt({ modules }, path, slot.brace), (bearer) =>
+                    offersIn(
+                      slot.wants,
+                      takenBy(
+                        { declared: declaredIn(kinds), document: module.doc },
+                        bearer,
+                        slot.kind,
+                      ),
+                      slot,
+                    ).map((offer): FrameCompletion => ({
+                      label: offer.label,
+                      range: {
+                        start: lineCharAt(module, slot.start),
+                        end: lineCharAt(module, slot.end),
+                      },
+                      text: offer.text,
+                    })),
+                  ),
+                ),
+              ),
+              Option.getOrElse((): ReadonlyArray<FrameCompletion> => []),
             ),
           ),
         ),
@@ -481,19 +994,19 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Array.getSomes(
-              Array.map(contractsIn(modules, path), (contract) =>
+              contractsIn(modules, path).map((contract) =>
                 Option.map(
                   Option.fromNullishOr(modules.get(contract.target)),
                   (target): FrameContract => ({
                     target: {
                       path: contract.target,
                       range: {
-                        start: lineCharAt(target.text, contract.span.start.offset),
-                        end: lineCharAt(target.text, contract.span.end.offset),
+                        start: lineCharAt(target, contract.span.start.offset),
+                        end: lineCharAt(target, contract.span.end.offset),
                       },
                     },
                     language: contract.language,
-                    expected: Array.map(contract.provides, (provided) => ({
+                    expected: contract.provides.map((provided) => ({
                       name: provided.name,
                       diagnostic: faultAt(
                         MissingSymbol({
@@ -521,26 +1034,24 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
 
       reach: (path: Location): Effect.Effect<ReadonlyArray<Location>> =>
         buildCorpus(documents, path).pipe(
-          Effect.map((modules) => Array.filter(reachable(modules, path), (p) => p !== path)),
+          Effect.map((modules) => reachable(modules, path).filter((p) => p !== path)),
         ),
 
       invalidate: (path: Location): Effect.Effect<ReadonlyArray<Location>> =>
         memo.entries.pipe(
           Effect.flatMap((modules) =>
             modules.has(path)
-              ? memo
-                  .evict([path])
-                  .pipe(Effect.as([path, ...transitiveDependents(modules, path)]))
-              : Effect.succeed<ReadonlyArray<Location>>([]),
+              ? evict([path]).pipe(Effect.as([path, ...transitiveDependents(modules, path)]))
+              : Ref.set(keptCorpora, new Map()).pipe(Effect.as<ReadonlyArray<Location>>([])),
           ),
         ),
 
       invalidateWithin: (dir: Location): Effect.Effect<ReadonlyArray<Location>> =>
         memo.entries.pipe(
           Effect.map((modules) =>
-            Array.filter(Array.fromIterable(modules.keys()), (path) => within(dir, path)),
+            Array.fromIterable(modules.keys()).filter((path) => within(dir, path)),
           ),
-          Effect.tap((paths) => memo.evict(paths)),
+          Effect.tap((paths) => evict(paths)),
         ),
 
       rebuild: (source: Source, path: Location): Effect.Effect<boolean> =>
@@ -565,7 +1076,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
 
 A file's corpus is the looms around it that belong to its project, discovered from disk rather than named in imports. `buildCorpus` lists the file's corpus directory through the source and builds each loom the listing returns. So a book reaches the chapters it places and an anchor reaches the section it names, with nothing imported by hand. A source that lists nothing — a single document held in memory — yields a corpus of one.
 
-Which looms share a file's corpus depends on where the looms are kept, so the compiler leaves the answer to the source. `corpusPaths` asks the source's `list` for the looms around the entry, and puts the entry first whether or not the listing names it. `DocumentSource` asks the `WorkspaceSource` service's `corpusOf` method. On the file system, that method applies the one rule every walk over a workspace follows, the rule the chapter on the looms in a project sets out, as the chapter "Where a workspace is kept" describes. So the corpus the editor composes is the corpus `tangle` writes and `orphans` counts.
+Which looms share a file's corpus depends on where the looms are kept, so the compiler leaves the answer to the source. `corpusPaths` asks the source's `list` for the looms around the entry. It keeps the order the listing gives, so every loom of a corpus sees the corpus in one order, and it puts the entry first only when the listing does not name it. `DocumentSource` asks the `WorkspaceSource` service's `corpusOf` method. On the file system, that method applies the one rule every walk over a workspace follows, the rule the chapter on the looms in a project sets out, as the chapter "Where a workspace is kept" describes. So the corpus the editor composes is the corpus `tangle` writes and `orphans` counts.
 
 The whole corpus is what navigation resolves against, so a name reaches a section wherever in the corpus it lives. The tangle and the diagnose narrow it: each scopes to the entry and the sections it composes across files, through `reachable`, so tangling one file never reaches a sibling it should not, and a broken sibling never fails a neighbour's build.
 
@@ -577,8 +1088,45 @@ type Modules = ReadonlyMap<Location, LoomModule>
 
 const scopedTo = (modules: Modules, paths: ReadonlyArray<Location>): Modules => {
   const keep = new Set(paths)
-  return new Map(Array.filter(Array.fromIterable(modules), ([p]) => keep.has(p)))
+  return new Map(Array.fromIterable(modules).filter(([p]) => keep.has(p)))
 }
+
+~
+
+A `Corpus` pairs the modules with the registry they were built with, as `corpusOf` gives them. A `KeptCorpus` is a corpus the compiler gave, with what it held when it gave it: the memo's map of modules and the kinds the workspace installs. The function `sameModules` tells whether two maps hold the very same modules in the same order. The function `without` drops the modules a set of paths names. The function `inTrope` tells a chapter of a trope, a root or a member, by the trope its frontmatter names. A `Waiting` is a loom that waits for the registry: the builder's parse of it, with the settings its build takes. The function `wasBuiltWith` tells whether a module the disk cache kept was built with what its caller wants, and any kept module suits a caller that wants nothing in particular. The function `declaredIn`, of the chapter "The kinds tropes declare", reads from a registry what a build is handed.
+
+=>
+
+type Corpus = { readonly modules: Modules; readonly kinds: DeclaredKinds }
+
+type KeptCorpus = {
+  readonly held: Modules
+  readonly installed: Declarations
+  readonly corpus: Corpus
+}
+
+const sameModules = (one: Modules, other: Modules): boolean =>
+  one.size === other.size &&
+  Array.zip(Array.fromIterable(one), Array.fromIterable(other)).every(
+    ([[path, module], [otherPath, otherModule]]) => path === otherPath && module === otherModule,
+  )
+
+const without = (modules: Modules, paths: ReadonlyArray<Location>): Modules => {
+  const drop = new Set(paths)
+  return new Map(Array.fromIterable(modules).filter(([p]) => !drop.has(p)))
+}
+
+const inTrope = (module: LoomModule): boolean => Option.isSome(tropeOf(module))
+
+type Waiting = { readonly loom: ParsedLoom; readonly settings: BuildSettings }
+
+const wasBuiltWith =
+  (wanted: Option.Option<Declared>) =>
+  (kept: Built): boolean =>
+    Option.match(wanted, {
+      onNone: () => true,
+      onSome: (declared) => kept.builtAs === declaredKey(declared),
+    })
 
 ## Resolving the entry
 
@@ -597,13 +1145,21 @@ const entryOf = (
 
 ## Judging a module against its corpus
 
-A module's diagnostics come from two places. Its own two tiers, the parse and the product, travel with the module in the memo, and `moduleDiagnostics` reads them. The rest are judged against the corpus, because the module alone cannot see them. An anchor that reaches beyond its loom goes to the product pass's `crossFileFaults`, which tells whether the section it names exists. Every composing anchor goes to `compositionCycles` as well, which faults an anchor whose section composes, however far down, the section the anchor stands in. Every section goes to `unusedSections`, which warns of code that no file includes, against the corpus's used sections, which `usedSections` gathers once. A chapter's title goes to `namesakeFaults`, which raises the `DuplicateName` fault when another chapter of its part carries the same title, and names those chapters by their looms through `loomName`. A `Book:` line goes to `bookFaults`, which raises the `DuplicateName` fault on a book loom when another book loom opens the same book, and warns with the `UnopenedBook` fault when no book loom opens the book a line names. A link in prose goes to `linkFaults`. A link that leads nowhere warns with the `UnresolvedLink` fault, since a reader would follow it to nothing, and a link that names several places raises the `AmbiguousAnchor` fault, with the path to each, as a code anchor does.
+A module's diagnostics come from two places. Its own two tiers, the parse and the product, travel with the module in the memo, and `moduleDiagnostics` reads them. The rest are judged against the corpus, because the module alone cannot see them. An anchor that reaches beyond its loom goes to the product pass's `crossFileFaults`, which tells whether the section it names exists. Every composing anchor goes to `compositionCycles` as well, which faults an anchor whose section composes, however far down, the section the anchor stands in. Every section goes to `unusedSections`, which warns of code that no file includes, against the corpus's used sections, which `usedSections` gathers once. A chapter's title goes to `namesakeFaults`, which raises the `DuplicateName` fault when another chapter of its part carries the same title, and names those chapters by their looms through `loomName`. A `Book:` line goes to `bookFaults`, which raises the `DuplicateName` fault on a book loom when another book loom opens the same book, and warns with the `UnopenedBook` fault when no book loom opens the book a line names. A link in prose goes to `linkFaults`. A link that leads nowhere warns with the `UnresolvedLink` fault, since a reader would follow it to nothing, and a link that names several places raises the `AmbiguousAnchor` fault, with the path to each, as a code anchor does. A reference that braces hold goes to `referenceFaults`, which judges it the same way: a name that finds nothing warns with the `UnresolvedReference` fault, and a name that finds several places raises the `AmbiguousAnchor` fault. The `anchors` value of a trope box is left to the note a trope box carries.
 
-`corpusDiagnostics` reads both for one module, against the corpus the module came from. It builds the corpus's `Catalogue` once, so the judgement of every module resolves names through the same index, and the corpus's `Landing` once, which tells the file each section lands in, for a reference that names a section with no sink. The tangle gates on it and `diagnose` reports it, so the build and the editor agree on what is broken. A box that points to a loom needs the corpus too, since that loom lives in another file. `boxNoticeHealth` turns each of its notices into a diagnostic at the box's name: a box whose loom nobody has written carries the `UnwrittenLoom` note, a trope box that points nowhere yet carries the `UnsettledTrope` note, and a box whose copy of the summary is out of step carries the `StaleSummary` warning. Neither is an error, so neither stops a tangle.
+`corpusDiagnostics` reads both for one module, against the corpus the module came from. It builds the corpus's `Catalogue` once, so the judgement of every module resolves names through the same index, and the corpus's `Landing` once, which tells the file each section lands in, for a module anchor that names a section with no sink. The tangle gates on it and `diagnose` reports it, so the build and the editor agree on what is broken. A box that points to a loom needs the corpus too, since that loom lives in another file. `boxNoticeHealth` turns each of its notices into a diagnostic at the box's name: a box whose loom nobody has written carries the `UnwrittenLoom` note, a trope box that points nowhere yet carries the `UnsettledTrope` note, and a box whose copy of the summary is out of step carries the `StaleSummary` warning. Neither is an error, so neither stops a tangle.
 
-A box's kind needs the corpus as well, since a trope anywhere in the book may declare it. A trope the workspace installs may declare it too, and the `installed` kinds the compiler hands in carry those. `corpusDiagnostics` gathers the registry of declared kinds once, through `declaredKindsOf`, and `kindFaults` judges each module against it: a box whose kind nobody gives carries the `UnknownKind` fault, and a trope Loom refuses carries the `TropeRefused` fault, as Part XIII, Tropes, describes. Both are errors, so either stops a tangle, as an unknown kind did when the parse alone judged it.
+A box's kind needs the corpus as well, since a trope anywhere in the book may declare it, and so may a trope the workspace installs. `corpusDiagnostics` is handed the registry the corpus was built with, which `corpusOf` gathered, and `kindFaults` judges each module against it: a box whose kind nobody gives carries the `UnknownKind` fault, and a trope Loom refuses carries the `TropeRefused` fault, as Part XIII, Tropes, describes. Both are errors, so either stops a tangle, as an unknown kind did when the parse alone judged it.
 
-A trope's boundary needs the corpus too, since the chapters that reach a trope may lie anywhere in the book. `corpusDiagnostics` derives every trope's boundary once, through `boundariesOf`, from the tropes the registry gathered, and `boundaryFaults` judges each module against them. A reach across a boundary to a chapter a trope keeps private is an error, and stops a tangle, as do faulty entries and tropes rooted in each other. A trope with no root, and a chapter a trope reaches without the chapter naming it, are notes.
+A trope's boundary needs the corpus too, since the chapters that reach a trope may lie anywhere in the book. `corpusDiagnostics` derives every trope's boundary once, through `boundariesOf`, from the tropes that `tropesOf` gathers over the corpus, and `boundaryFaults` judges each module against them. A reach across a boundary to a chapter a trope keeps private is an error, and stops a tangle, as do faulty entries and tropes rooted in each other. A trope with no root, and a chapter a trope reaches without the chapter naming it, are notes.
+
+A drifted reference needs the corpus as well, since the section a reference points to lies in another loom. `driftFaults` judges a module's relations against what the workspace keeps of them, as the chapter "Fingerprints on relations" describes. Drift is a warning, and a tangle gates on errors alone, so the tangle hands in no relations and reads no file for them.
+
+A language a loom uses needs the workspace, since only a language service of the workspace can serve it. A loom says which languages it uses in four places. Two name a language outright: the `Language` field of its frontmatter, and the braces of a heading, as `{Bash}` or `{lang=Bash}` does. Two name a file, and a file's extension belongs to a language, as the product pass's `extensionLanguage` tells: a sink, such as `[package.json]`, and the frontmatter's `Package`, when it names a file and not a folder. A file with no extension names a language too, since the product pass takes its whole name for one: a `Dockerfile` is written in `dockerfile`, and every ignore file, such as `.gitignore` or `.dockerignore`, in `ignore`. A file of plain text, such as a `LICENSE`, composes `plaintext`, which Loom serves itself.
+
+`namedLanguages` gathers each language with the place that names it. A heading that names a language in its braces composes that language whatever its sink says, so `sectionLanguageAt` reads the braces first and the sink after. `namedLanguages` keeps the first place for each language, so a loom is told once about a language however many of its sections use it.
+
+`languageFaults` judges those languages against the languages the workspace serves, which `diagnose` hands in, and gives each one that nothing serves the `UnservedLanguage` fault. Loom serves three languages itself, whatever the workspace turns on, and `ownLanguages` holds them: its own syntax, prose, and `plaintext`, the name the product pass gives code in no language. The fault is a warning, since Loom composes and tangles code in a language it has no service for. The tangle hands in no served languages, as it hands in no relations.
 
 =>
 
@@ -617,14 +1173,14 @@ const namesakeFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray
         DuplicateName({
           name: title.source,
           sibling: 'chapter',
-          where: Array.join(Array.map(looms, loomName), ', '),
+          where: looms.map(loomName).join(', '),
         }),
         title.position,
       ).diagnostics,
   })
 
 const linkFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Diagnostic> =>
-  Array.flatMap(linksOf(module), (link) => {
+  linksOf(module).flatMap((link) => {
     const trails = anchorTrails(catalogue, module.path, link)
     return Array.match(trails, {
       onEmpty: () =>
@@ -643,6 +1199,30 @@ const linkFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Dia
     })
   })
 
+const referenceFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Diagnostic> =>
+  referencesOf(module)
+    .filter((held) => !isTropeEntry(held))
+    .flatMap((held) =>
+      Array.match(referenceTrails(catalogue, module.path, held), {
+        onEmpty: () =>
+          faulty(
+            UnresolvedReference({ key: held.key, name: held.value.value }),
+            held.value.position,
+          ).diagnostics,
+        onNonEmpty: (all) =>
+          all.length === 1
+            ? []
+            : faulty(
+                AmbiguousAnchor({
+                  name: held.value.value,
+                  count: all.length,
+                  paths: pathsTo(catalogue, module.path, all),
+                }),
+                held.value.position,
+              ).diagnostics,
+      }),
+    )
+
 const bookFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Diagnostic> => [
   ...Option.match(bookTwinsOf(catalogue, module), {
     onNone: (): ReadonlyArray<Diagnostic> => [],
@@ -651,7 +1231,7 @@ const bookFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Dia
         DuplicateName({
           name: title.source,
           sibling: 'book',
-          where: Array.join(Array.map(looms, loomName), ', '),
+          where: looms.map(loomName).join(', '),
         }),
         title.position,
       ).diagnostics,
@@ -661,6 +1241,61 @@ const bookFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Dia
     onSome: (line) => faulty(UnopenedBook({ name: line.value }), line.position).diagnostics,
   }),
 ]
+
+type NamedLanguage = { readonly language: string; readonly position: Position }
+
+type Wording = { readonly value: string; readonly position: Position }
+
+const ownLanguages: ReadonlyArray<string> = ['loom', 'prose', 'plaintext']
+
+const namedLanguage = (written: Wording): NamedLanguage => ({
+  language: written.value.trim().toLowerCase(),
+  position: written.position,
+})
+
+const fileLanguage = (file: Wording): NamedLanguage => ({
+  language: extensionLanguage(file.value),
+  position: file.position,
+})
+
+const sectionLanguageAt = (section: LoomSection): Option.Option<NamedLanguage> =>
+  pipe(
+    Option.fromNullishOr(section.heading.specifier),
+    Option.flatMap(headingLangToken),
+    Option.map(namedLanguage),
+    Option.orElse(() =>
+      Option.map(Option.fromNullishOr(section.heading.sink), (sink) => fileLanguage(sink.file)),
+    ),
+  )
+
+const namedLanguages = (module: LoomModule): ReadonlyArray<NamedLanguage> =>
+  pipe(
+    [
+      Option.map(Option.fromNullishOr(module.doc.frontmatter?.language), namedLanguage),
+      Option.flatMap(Option.fromNullishOr(module.doc.frontmatter?.package), (named) =>
+        Option.map(singleFile(Option.some(named.value)), () => fileLanguage(named)),
+      ),
+      ...module.doc.sections.map(sectionLanguageAt),
+    ],
+    Array.getSomes,
+    Array.dedupeWith((one, other) => one.language === other.language),
+  )
+
+const languageFaults = (
+  served: Option.Option<ReadonlyArray<string>>,
+  module: LoomModule,
+): ReadonlyArray<Diagnostic> =>
+  Option.match(served, {
+    onNone: (): ReadonlyArray<Diagnostic> => [],
+    onSome: (languages) => {
+      const servedHere = [...ownLanguages, ...languages]
+      return namedLanguages(module)
+        .filter(({ language }) => !Array.contains(servedHere, language))
+        .flatMap(
+          ({ language, position }) => faulty(UnservedLanguage({ language }), position).diagnostics,
+        )
+    },
+  })
 
 const boxNoticeHealth = (notice: BoxNotice): Health =>
   BoxNotice.$match(notice, {
@@ -678,12 +1313,16 @@ const boxNoticeHealth = (notice: BoxNotice): Health =>
       faulty(StaleSummary({ of, name: title, summary, at: body }), name.position),
   })
 
-const corpusDiagnostics = (modules: Modules, installed: ReadonlyArray<DeclaredKind>) => {
+const corpusDiagnostics = (
+  modules: Modules,
+  kinds: DeclaredKinds,
+  relations: ReadonlyArray<KeptRelation>,
+  served: Option.Option<ReadonlyArray<string>>,
+) => {
   const catalogue = catalogueOf(modules)
-  const landing = landingOf(catalogue, modules)
-  const kinds = declaredKindsOf(modules, catalogue, installed)
-  const boundaries = boundariesOf(modules, catalogue, kinds.tropes)
-  const used = usedSections(catalogue, modules)
+  const landing = landingOf(modules)
+  const boundaries = boundariesOf(modules, catalogue, tropesOf(modules))
+  const used = usedSections(modules)
   return (module: LoomModule): ReadonlyArray<Diagnostic> => [
     ...moduleDiagnostics(module),
     ...crossFileFaults(catalogue, modules, module, landing),
@@ -692,12 +1331,12 @@ const corpusDiagnostics = (modules: Modules, installed: ReadonlyArray<DeclaredKi
     ...namesakeFaults(catalogue, module),
     ...bookFaults(catalogue, module),
     ...linkFaults(catalogue, module),
+    ...referenceFaults(catalogue, module),
     ...kindFaults(kinds, module),
+    ...driftFaults(catalogue, module, relations),
+    ...languageFaults(served, module),
     ...boundaryFaults(boundaries, catalogue, modules, module),
-    ...Array.flatMap(
-      boxNoticesIn({ modules }, module),
-      (notice) => boxNoticeHealth(notice).diagnostics,
-    ),
+    ...boxNoticesIn({ modules }, module).flatMap((notice) => boxNoticeHealth(notice).diagnostics),
   ]
 }
 
@@ -707,13 +1346,19 @@ const corpusDiagnostics = (modules: Modules, installed: ReadonlyArray<DeclaredKi
 
 `composition` is that same resolution turned to the editor: every root in the corpus, the code it composes and the path it composes to, ungated and unscoped. It is the live product as a filesystem — what a product language service builds its analyzer's program over, so a cross-file import resolves against a section's live composition rather than its output on disk.
 
-`resolveSinks` gathers the files this tangle emits: the entry module's own tangle sinks — one per `[dir, file]` section — and every sink a book in the corpus routes into place. For each it resolves where the file lands, writes the paths the file's references name from there through `writtenFor`, and flattens the composed code across the corpus with `fromCode`, over one `Catalogue` built for the whole entry. It starts from the sink's own `Code` rather than finding the section again by its name, so a namesake can never stand in for the sink. A module's file emits only when the entry produced it or a book routes it, so importing a module to transclude its code never re-emits that module's own files. Where a file lands depends on where the looms are kept, so `resolveSinks` asks the `WorkspaceSource` service's `placeOf` method for each sink. On the file system a sink lands under the package root, the folder above the corpus folder, so a sink names its file relative to that root rather than climbing out of the corpus. The formatter reads the same rule, to name the file a root tangles to. `fileRoot` chooses that root for each sink: the chapter prefix a book places the sink under, resolved against the workspace, or the package root the configuration gives when no chapter places it. A file the workspace assigns to no package falls back to the module's own directory. `resolveSinks` returns a `TangledFile` per sink: the section that produced it, where it lands, and its content. `LoomTangler` performs the writes; `tangle` itself touches no disk.
+`resolveSinks` gathers the files this tangle emits: the entry module's own tangle sinks — one per `[dir, file]` section — and every sink a book in the corpus routes into place. For each it resolves where the file lands, writes the paths the file's module anchors name from there through `writtenFor`, and flattens the composed code across the corpus with `fromCode`, over one `Catalogue` built for the whole entry. It starts from the sink's own `Code` rather than finding the section again by its name, so a namesake can never stand in for the sink. A module's file emits only when the entry produced it or a book routes it, so importing a module to transclude its code never re-emits that module's own files. Where a file lands depends on where the looms are kept, so `resolveSinks` asks the `WorkspaceSource` service's `placesOf` method where the entry's sinks land. On the file system a sink lands under the package root, the folder above the corpus folder, so a sink names its file relative to that root rather than climbing out of the corpus. The formatter reads the same rule, to name the file a root tangles to. `fileRoot` chooses that root for each sink: the chapter prefix a book places the sink under, resolved against the workspace, or the package root the configuration gives when no chapter places it. A file the workspace assigns to no package falls back to the module's own directory. `resolveSinks` returns a `TangledFile` per sink: the section that produced it, where it lands, and its content. `LoomTangler` performs the writes; `tangle` itself touches no disk.
 
-A tangle must never emit an anchor it could not resolve, nor build on a file it could not read. So before it resolves a single sink, `tangle` runs `corpusErrors` over the modules the entry reaches, and fails with a `TangleError` when any of them carries an error. It reads each module through `corpusDiagnostics` over the whole corpus, not only the reached modules, so a name resolves through the same book in the build as in the editor. A malformed parse stops the build. So does an anchor whose name no section of the book carries, a name two places share, and an anchor whose path names a loom that lacks the section. None of them leaves a file with a silently dropped reference. Neither does a reference whose path its package could not write, which fails the tangle after the files are composed. The failure is loud, and names every file and line.
+A tangle must never emit an anchor it could not resolve, nor build on a file it could not read. So before it resolves a single sink, `tangle` runs `corpusErrors` over the modules the entry reaches, and fails with a `TangleError` when any of them carries an error. It reads each module through `corpusDiagnostics` over the whole corpus, not only the reached modules, so a name resolves through the same book in the build as in the editor. A malformed parse stops the build. So does an anchor whose name no section of the book carries, a name two places share, and an anchor whose path names a loom that lacks the section. None of them leaves a file with a silently dropped reference. Neither does a module anchor whose path its package could not write, which fails the tangle after the files are composed. The error holds the diagnostics of each loom that stopped the tangle, so the command line prints every one with its file and its line.
 
-A tangle also refuses a file whose composition reaches a section to be settled, a section that holds no code yet or one an anchor labels `{To be settled}` before anyone declares it. The editor treats such a section as a note, since nothing is wrong while the author writes, but a file that composed one would ship without the code its anchor names. `unsettledFailures` walks the composition of each file the entry tangles through `unsettledIn`, and turns each unsettled reference into the `UnsettledSection` note, grouped by the loom that holds it. A chapter named whole whose opening section holds no code is refused the same way, and so is a reference to a module nobody has written yet, with the `UnsettledModule` note. The refusal counts problems rather than errors, since a note is no error.
+A tangle of a book asks about one loom once for every entry that reaches it. So the judgement of each module is kept for a state of the corpus. `tangleFaults` gives, for a `Corpus`, the function that judges one of its modules, and `memoize` keeps both that function and each answer it gives. A loom is then judged once in a tangle of the whole book, however many entries reach it.
+
+A tangle also refuses a file whose composition reaches a section to be settled, a section that holds no code yet or one an anchor labels `{To be settled}` before anyone declares it. The editor treats such a section as a note, since nothing is wrong while the author writes, but a file that composed one would ship without the code its anchor names. `unsettledFailures` walks the composition of each file the entry tangles through `unsettledIn`, and turns each unsettled reference into the `UnsettledSection` note, grouped by the loom that holds it. A chapter named whole whose opening section holds no code is refused the same way, and so is a module anchor that names a module nobody has written yet, with the `UnsettledModule` note. The error writes no words of its own. The chapter "The failure catalog" words the refusal, and counts problems rather than errors, since a note is no error.
 
 =>
+
+const tangleFaults: (corpus: Corpus) => (module: LoomModule) => ReadonlyArray<Diagnostic> = memoize(
+  (corpus: Corpus) => memoize(corpusDiagnostics(corpus.modules, corpus.kinds, [], Option.none())),
+)
 
 export interface TangledFile {
   readonly section: string
@@ -729,7 +1374,7 @@ interface Resolved {
 const resolveSinks = (
   modules: Modules,
   entry: Location,
-  placeOf: (loom: Location, sink: string) => Effect.Effect<Location>,
+  placesOf: (looms: ReadonlyArray<Location>) => Effect.Effect<PlaceOf>,
   written: WrittenFor,
 ): Effect.Effect<Resolved> =>
   pipe(
@@ -738,11 +1383,12 @@ const resolveSinks = (
       onNone: () => Effect.succeed<Resolved>({ files: [], unwritten: [] }),
       onSome: (module) => {
         const catalogue = catalogueOf(modules)
-        const landing = landingOf(catalogue, modules)
-        return Effect.forEach(module.product.files, (file) =>
-          placeOf(entry, file.path).pipe(
-            Effect.flatMap((path) =>
-              written(modules, catalogue, landing, file.code, path).pipe(
+        const landing = landingOf(modules)
+        return placesOf([entry]).pipe(
+          Effect.flatMap((placeOf) =>
+            Effect.forEach(module.product.files, (file) => {
+              const path = placeOf(entry, file.path)
+              return written(modules, catalogue, landing, file.code, path).pipe(
                 Effect.map((paths) => ({
                   file: {
                     section: file.code.origin.name,
@@ -751,13 +1397,13 @@ const resolveSinks = (
                   },
                   unwritten: paths.unwritten,
                 })),
-              ),
-            ),
+              )
+            }),
           ),
         ).pipe(
           Effect.map((each) => ({
-            files: Array.map(each, (one) => one.file),
-            unwritten: Array.flatMap(each, (one) => one.unwritten),
+            files: each.map((one) => one.file),
+            unwritten: each.flatMap((one) => one.unwritten),
           })),
         )
       },
@@ -774,7 +1420,7 @@ const unsettledFailures = (
     Option.match({
       onNone: (): ReadonlyArray<Unsettled> => [],
       onSome: (module) =>
-        Array.flatMap(module.product.files, (file) => unsettledIn(modules, file.code, catalogue)),
+        module.product.files.flatMap((file) => unsettledIn(modules, file.code, catalogue)),
     }),
     Array.dedupeWith(
       (one, other) =>
@@ -784,11 +1430,10 @@ const unsettledFailures = (
     Record.toEntries,
     Array.map(([path, unsettled]) => ({
       path,
-      diagnostics: Array.flatMap(
-        unsettled,
+      diagnostics: unsettled.flatMap(
         (one) =>
           faulty(
-            one.reference
+            one.moduleAnchor
               ? UnsettledModule({ name: one.name, declared: one.declared })
               : UnsettledSection({ name: one.name, declared: one.declared }),
             one.anchor,
@@ -804,23 +1449,15 @@ export class TangleError extends Data.TaggedError('TangleError')<{
     readonly path: Location
     readonly diagnostics: ReadonlyArray<Diagnostic>
   }>
-}> {
-  get message(): string {
-    const count = this.failures.reduce((n, f) => n + f.diagnostics.length, 0)
-    const lines = this.failures.flatMap((f) =>
-      f.diagnostics.map((d) => `  ${f.path}:${d.position.start.line}: ${d.message}`),
-    )
-    return `loom: refusing to tangle ${this.entry} — ${count} problem(s) across the corpus:\n${lines.join('\n')}`
-  }
-}
+}> {}
 
-## Writing a reference's path
+## Writing a module anchor's path
 
-A file that holds a reference needs the reference's path before it is written, and only the language package can write it. The compiler finds the file the reference names with the product pass's `referredFileOf`, places that file and the file being written through `placeOf`, and asks the package for the specifier between the two. `writtenFor` does this for every reference one root's composition holds, which `referencesIn` gathers, and answers with what it `Written`.
+A file that holds a module anchor needs the module anchor's path before it is written, and only the language package can write it. The compiler finds the file the module anchor names with the product pass's `moduleFileOf`, places that file and the file being written through `placesOf`, and asks the package for the specifier between the two. `writtenFor` does this for every module anchor one root's composition holds, which `moduleRefsIn` gathers, and answers with what it `Written`.
 
-A `Written` holds the specifiers it wrote, keyed by the loom and the offset of each reference's anchor, and the references it could not write as `Unwritten`. A package that fails, or no package at all, leaves a reference unwritten, with a `SpecifierUnknown` fault that gives the reason. `specifiersOf` reads a `Written` as the `Specifiers` the projection takes. The tangle refuses a file with an unwritten path, since the file would import nothing, and `byLoom` groups the faults by the loom that holds each reference. The editor writes what it can and leaves the rest, so the language reports the import that has no path. A reference to a module nobody has written yet, or one that a fault already stops, needs no specifier and gets none.
+A `Written` holds the specifiers it wrote, keyed by the loom and the offset of each module anchor, and the module anchors it could not write as `Unwritten`. A package that fails, or no package at all, leaves a module anchor unwritten, with a `SpecifierUnknown` fault that gives the reason. `specifiersOf` reads a `Written` as the `Specifiers` the projection takes. The tangle refuses a file with an unwritten path, since the file would import nothing, and `byLoom` groups the faults by the loom that holds each module anchor. The editor writes what it can and leaves the rest, so the language reports the import that has no path. A module anchor that names a module nobody has written yet, or one that a fault already stops, needs no specifier and gets none.
 
-A specifier depends on the file being written, so `writtenFor` takes that file as `from`. The tangle and the composition hand it the path the root tangles to. A root that tangles nowhere is checked beside its loom under a name of its own, so `fileOfRoot` hands in a path in the loom's own folder, the folder the TypeScript service checks such a root in. A corpus that holds no reference writes no specifier, so `rootSpecifiers` asks nothing for it.
+A specifier depends on the file being written, so `writtenFor` takes that file as `from`. The tangle and the composition hand it the path the root tangles to. A root that tangles nowhere is checked beside its loom under a name of its own, so `fileOfRoot` hands in a path in the loom's own folder, the folder the TypeScript service checks such a root in. A corpus that holds no module anchor writes no specifier, so `rootSpecifiers` asks nothing for it.
 
 =>
 
@@ -846,19 +1483,19 @@ const nothingWritten: Written = { specifiers: new Map(), unwritten: [] }
 
 const specifierKey = (owner: Location, at: Position): string => `${owner}#${at.start.offset}`
 
-const writtenOf = (reference: Reference, text: string): Written => ({
-  specifiers: new Map([[specifierKey(reference.owner, reference.ref.anchor), text]]),
+const writtenOf = (held: HeldModuleRef, text: string): Written => ({
+  specifiers: new Map([[specifierKey(held.owner, held.ref.anchor), text]]),
   unwritten: [],
 })
 
-const unwrittenOf = (reference: Reference, reason: string): Written => ({
+const unwrittenOf = (held: HeldModuleRef, reason: string): Written => ({
   specifiers: new Map(),
   unwritten: [
     {
-      path: reference.owner,
+      path: held.owner,
       diagnostic: faultAt(
-        SpecifierUnknown({ name: reference.ref.name, language: reference.host.languageId, reason }),
-        reference.ref.anchor,
+        SpecifierUnknown({ name: held.ref.name, language: held.host.languageId, reason }),
+        held.ref.anchor,
       ),
     },
   ],
@@ -881,12 +1518,16 @@ const byLoom = (
     unwritten,
     Array.groupBy((one) => one.path),
     Record.toEntries,
-    Array.map(([path, each]) => ({ path, diagnostics: Array.map(each, (one) => one.diagnostic) })),
+    Array.map(([path, each]) => ({ path, diagnostics: each.map((one) => one.diagnostic) })),
   )
 
 ## Locating a source span
 
-The navigation verbs answer in `FrameLocation`s — a path and a line-and-character range — so the editor places a result without re-reading the file. `definitionAt` and `referencesAt` give a `CorpusLocation` in the source's own offsets, since the corpus walks in offsets. `frameLocationOf` converts one to the other, reading the target module's text to turn each offset into a line and a character. `lineCharAt` counts the newlines before an offset for the line, and the distance from the last newline for the character — the zero-based pair the editor speaks. `headingLocationOf` finds a root's section by its name and gives the `FrameLocation` of its heading title, so the composition can point a cross-file `import` at the section that writes the file. A `SummaryEdit` is one edit that keeps a box and its chapter in step, placed the way the editor places it. `lastLineOf` finds the last line of a box, the line that closes it, or the last line of its body when nothing closes it, so the editor folds the box through that line.
+The navigation verbs answer in `FrameLocation`s — a path and a line-and-character range — so the editor places a result without re-reading the file. `definitionAt` and `referencesAt` give a `CorpusLocation` in the source's own offsets, since the corpus walks in offsets. `frameLocationOf` converts one to the other, turning each offset into a line and a character of the target module's text.
+
+One request places many offsets in one text, so the compiler finds where the lines of a text begin only once. `lineStartsOf` lists the offset at which each line of a module's text begins, and keeps the list for as long as the module stands. `lineCharAt` finds the line an offset stands in, which is the last line that begins at or before the offset. The distance from that line's beginning is the character. Both numbers count from zero, as the editor counts them. `lineHolding` finds the line by halving the lines it searches. It asks whether the middle line begins at or before the offset, and keeps the half that holds the answer.
+
+`frameFixOf` places each edit of an offer the same way, so a link the editor offers, or a concept it moves up, reaches the editor as a `FrameFix` it applies as it stands. `approvalTitle` words the approval the editor lists, by the relation's status: a drifted reference is approved as its section stands now, and an untracked one is tracked from now on. `headingLocationOf` finds a root's section by its name and gives the `FrameLocation` of its heading title, so the composition can point a cross-file `import` at the section that writes the file. A `SummaryEdit` is one edit that keeps a box and its chapter in step, placed the way the editor places it. `lastLineOf` finds the last line of a box, the line that closes it, or the last line of its body when nothing closes it, so the editor folds the box through that line.
 
 =>
 
@@ -902,28 +1543,63 @@ const lastLineOf = (opened: OpenedBox): LoomWeft =>
     () => opened.opener,
   )
 
+const lineStartsOf: (module: LoomModule) => ReadonlyArray<number> = memoize(
+  (module: LoomModule) => [
+    0,
+    ...[...module.text.matchAll(/\n/g)].map((newline) => newline.index + 1),
+  ],
+)
+
+const lineHolding = (
+  starts: ReadonlyArray<number>,
+  offset: number,
+  first: number,
+  last: number,
+): number => {
+  if (first >= last) return first
+  const middle = Math.ceil((first + last) / 2)
+  return (starts[middle] ?? Infinity) <= offset
+    ? lineHolding(starts, offset, middle, last)
+    : lineHolding(starts, offset, first, middle - 1)
+}
+
 const lineCharAt = (
-  text: string,
+  module: LoomModule,
   offset: number,
 ): { readonly line: number; readonly character: number } => {
-  const before = text.slice(0, offset)
-  return {
-    line: before.split('\n').length - 1,
-    character: offset - (before.lastIndexOf('\n') + 1),
-  }
+  const starts = lineStartsOf(module)
+  const line = lineHolding(starts, offset, 0, starts.length - 1)
+  return { line, character: offset - (starts[line] ?? 0) }
 }
+
+const approvalTitle = (relation: Relation): string =>
+  relation.status === 'drifted'
+    ? `Approve \`${relation.to}\` as it stands now`
+    : `Track changes to \`${relation.to}\``
 
 const frameLocationOf = (
   modules: Modules,
   location: CorpusLocation,
 ): Option.Option<FrameLocation> =>
-  Option.map(Option.fromNullishOr(modules.get(location.path)?.text), (text) => ({
+  Option.map(Option.fromNullishOr(modules.get(location.path)), (module) => ({
     path: location.path,
     range: {
-      start: lineCharAt(text, location.position.start.offset),
-      end: lineCharAt(text, location.position.end.offset),
+      start: lineCharAt(module, location.position.start.offset),
+      end: lineCharAt(module, location.position.end.offset),
     },
   }))
+
+const frameFixOf = (modules: Modules, fix: ConceptFix): FrameFix => ({
+  title: fix.title,
+  edits: Array.getSomes(
+    fix.edits.map((edit) =>
+      Option.map(
+        frameLocationOf(modules, { path: edit.path, position: edit.at }),
+        (location): FrameEdit => ({ ...location, text: edit.text }),
+      ),
+    ),
+  ),
+})
 
 const headingLocationOf = (modules: Modules, module: LoomModule, name: string): FrameLocation =>
   pipe(
@@ -943,15 +1619,16 @@ const headingLocationOf = (modules: Modules, module: LoomModule, name: string): 
 
 ## What other files see of a module
 
-An edit to a file can leave every other file as it was. Most edits to a loom change its prose, and no other file reads a loom's prose. Another file reads a module's code, through an anchor or through the files the module tangles, and it finds the module's sections by their titles. Some of its frontmatter matters too. The part and the chapter, with their titles, are how anchors and the woven contents name the chapter. The package decides where its files land, and the language decides how its code is checked.
+An edit to a file can leave every other file as it was. Most edits to a loom change its prose, and no other file reads a loom's prose. Another file reads a module's code, through an anchor or through the files the module tangles, and it finds the module's sections by their titles. Some of its frontmatter matters too. The part and the chapter, with their titles, are how anchors and the woven contents name the chapter. A discussion's number names it the same way, and so do the kind and the number of a loom of a kind a trope declares. The package decides where its files land, and the language decides how its code is checked.
 
-`faceOf` reduces a module to that face. It keeps those six frontmatter values, but not a chapter's status or priority, which no other file reads. It keeps the title of every section, the code of every section, and the file each sink tangles to. In the code, an anchor appears as the section it resolves to, or as the name it writes when the product pass left its target open. A reference appears the same way, marked as a module, with the file it names in parentheses. It leaves out the prose, and every position in the source, since an edit to the prose shifts the positions of the code below it without changing the code. Two builds of a module with the same face look the same to every other file.
+`faceOf` reduces a module to that face. It keeps those frontmatter values, but not a chapter's status or priority, which no other file reads. `kindFaceOf` writes a declared kind with its number, such as `Tasks 1`. It keeps the title of every section, the code of every section, and the file each sink tangles to. In the code, an anchor appears as the section it resolves to, or as the name it writes when the product pass left its target open. A module anchor appears the same way, marked as a module, with the file it names in parentheses. It leaves out the prose, and every position in the source, since an edit to the prose shifts the positions of the code below it without changing the code. Two builds of a module with the same face look the same to every other file.
 
 `rebuild` uses the face to tell an edit that reaches other files from one that does not. It notes the face of the build the cache holds, builds the file again from the source when its text has changed, and compares the two faces. A file the cache did not hold has no face to compare, so `rebuild` reports it as changed.
 
 =>
 
-export const within = (dir: Location, path: Location): boolean => path.startsWith(join(dir, sep))
+export const within = (dir: Location, path: Location): boolean =>
+  path.startsWith(isAbsolute(dir) ? join(dir, sep) : `${dir.replace(/\/+$/, '')}/`)
 
 const tokenValue = (token: { readonly value: string } | undefined): string =>
   Option.getOrElse(
@@ -959,52 +1636,52 @@ const tokenValue = (token: { readonly value: string } | undefined): string =>
     () => '',
   )
 
-const partFaceOf = (part: Part): string =>
-  Match.value(part).pipe(
-    Match.when({ type: 'Fragment' }, (fragment) => fragment.text),
-    Match.when({ type: 'NameRef' }, (ref) =>
-      Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf }),
-    ),
-    Match.when(
-      { type: 'ModuleRef' },
-      (ref) =>
-        `module ${Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf })} ${Option.match(
-          ref.file,
-          { onNone: () => '', onSome: (file) => file.name },
-        )}`,
-    ),
-    Match.exhaustive,
+const kindFaceOf = (frontmatter: LoomFrontmatter): { readonly value: string } | undefined =>
+  Option.getOrUndefined(
+    Option.map(Option.fromNullishOr(frontmatter.kind), (named) => ({
+      value: `${named.value} ${named.number}`,
+    })),
   )
+
+const partFaceOf: (part: Part) => string = byType<Part>()({
+  Fragment: (fragment) => fragment.text,
+  NameRef: (ref) =>
+    Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf }),
+  ModuleRef: (ref) =>
+    `module ${Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf })} ${Option.match(
+      ref.file,
+      { onNone: () => '', onSome: (file) => file.name },
+    )}`,
+})
 
 const faceOf = (module: LoomModule): string =>
   JSON.stringify({
     frontmatter: Option.match(Option.fromNullishOr(module.doc.frontmatter), {
       onNone: () => [],
       onSome: (frontmatter) =>
-        Array.map(
-          [
-            frontmatter.part,
-            frontmatter.partName,
-            frontmatter.chapter,
-            frontmatter.title,
-            frontmatter.package,
-            frontmatter.language,
-          ],
-          tokenValue,
-        ),
+        [
+          frontmatter.part,
+          frontmatter.partName,
+          frontmatter.chapter,
+          frontmatter.discussion,
+          kindFaceOf(frontmatter),
+          frontmatter.title,
+          frontmatter.package,
+          frontmatter.language,
+        ].map(tokenValue),
     }),
-    titles: Array.map(module.doc.sections, (section) =>
+    titles: module.doc.sections.map((section) =>
       Option.getOrElse(
         Option.map(Option.fromNullishOr(section.heading.title), (title) => title.source),
         () => '',
       ),
     ),
-    code: Array.map(module.product.code, (code) => [
+    code: module.product.code.map((code) => [
       code.origin.name,
       code.languageId,
-      Array.map(code.fragments, partFaceOf),
+      code.fragments.map(partFaceOf),
     ]),
-    files: Array.map(module.product.files, (file) => [file.path, file.code.origin.name]),
+    files: module.product.files.map((file) => [file.path, file.code.origin.name]),
   })
 
 ## Composing only what changed
@@ -1013,11 +1690,11 @@ The editor asks for the composition on nearly every request. The TypeScript serv
 
 A `Composition` holds what the last call composed. Its `modules` are the corpus that call built, its `placed` give each module the paths its files land at, in the order of its files, and its `files` hold the files each module composed. The compiler keeps one `Composition` for the whole session, starting from `noComposition`, which holds nothing.
 
-`changedSince` names the modules whose files may differ from last time. The memo hands back the very same module object until the module is rebuilt, so a module whose object differs from the kept one has changed. So has a module that was added or removed, or one whose files land somewhere new. `samePlaces` compares two lists of paths, place by place.
+`changedSince` names the modules whose files may differ from last time. It judges each module of the last corpus, and each module of the new corpus that the last one lacks. The memo hands back the very same module object until the module is rebuilt, so a module whose object differs from the kept one has changed. So has a module that was added or removed, or one whose files land somewhere new. `samePlaces` compares two lists of paths, place by place.
 
 A change also reaches the modules that anchor into the changed one, because their files inline its sections. `staleSince` adds them. It asks `dependentsOf` twice, once over the old corpus and once over the new. The old corpus finds a module that anchored a section the change removed. The new corpus finds a module whose anchor the change has just satisfied.
 
-`recompose` builds the next `Composition`. When nothing is stale, it keeps the last composition whole, over the corpus just built. Otherwise it keeps the files of every module that is not stale and composes the rest with `composedFilesOf`, the same composition each file always had, with each reference's path written from the file it lands in. It builds the corpus's `Catalogue` and `Landing` once for all of them, for the open edges `fromProduct` binds and the references it writes. `composition` reads the last composition, recomposes, and keeps the result for the next call. `composedFiles` flattens the result in the corpus's own order, the order `composition` has always returned.
+`recompose` builds the next `Composition`. When nothing is stale, it keeps the last composition whole, over the corpus just built. Otherwise it keeps the files of every module that is not stale and composes the rest with `composedFilesOf`, the same composition each file always had, with each module anchor's path written from the file it lands in. It builds the corpus's `Catalogue` and `Landing` once for all of them, for the open edges `fromProduct` binds and the module anchors it writes. `composition` reads the last composition, recomposes, and keeps the result for the next call. `composedFiles` flattens the result in the corpus's own order, the order `composition` has always returned.
 
 =>
 
@@ -1055,8 +1732,7 @@ const samePlaces = (
 ): boolean =>
   Option.match(Option.all([Option.fromNullishOr(before), Option.fromNullishOr(after)]), {
     onNone: () => before === after,
-    onSome: ([was, now]) =>
-      was.length === now.length && Array.every(was, (path, i) => path === now[i]),
+    onSome: ([was, now]) => was.length === now.length && was.every((path, i) => path === now[i]),
   })
 
 const changedSince = (
@@ -1064,8 +1740,10 @@ const changedSince = (
   modules: Modules,
   placed: ReadonlyMap<Location, ReadonlyArray<Location>>,
 ): ReadonlyArray<Location> =>
-  Array.filter(
-    Array.dedupe([...previous.modules.keys(), ...modules.keys()]),
+  [
+    ...previous.modules.keys(),
+    ...Array.fromIterable(modules.keys()).filter((path) => !previous.modules.has(path)),
+  ].filter(
     (path) =>
       previous.modules.get(path) !== modules.get(path) ||
       !samePlaces(previous.placed.get(path), placed.get(path)),
@@ -1095,7 +1773,7 @@ const recompose = (
   const stale = staleSince(previous, modules, placed)
   if (stale.size === 0) return Effect.succeed({ ...previous, modules, placed })
   const catalogue = catalogueOf(modules)
-  const landing = landingOf(catalogue, modules)
+  const landing = landingOf(modules)
   return Effect.forEach(Array.fromIterable(modules.values()), (module) =>
     pipe(
       Option.fromNullishOr(previous.files.get(module.path)),
@@ -1117,7 +1795,7 @@ const recompose = (
 }
 
 const composedFiles = (composition: Composition): ReadonlyArray<ComposedFile> =>
-  Array.flatten(Array.fromIterable(composition.files.values()))
+  Array.fromIterable(composition.files.values()).flat()
 
 ## The names a root is promised
 
@@ -1140,24 +1818,94 @@ const promisedNamesIn = (
     Option.match({
       onNone: (): ReadonlyArray<PromisedName> => [],
       onSome: (root) =>
-        pipe(
-          unsettledIn(modules, root),
-          Array.flatMap((unsettled) =>
-            Array.map(unsettled.provides, (provided): PromisedName => ({
+        Array.dedupeWith(
+          unsettledIn(modules, root).flatMap((unsettled) =>
+            unsettled.provides.map((provided): PromisedName => ({
               name: provided.name,
               section: unsettled.name,
             })),
           ),
-          Array.dedupeWith(
-            (one, other) => one.name === other.name && one.section === other.section,
-          ),
+          (one, other) => one.name === other.name && one.section === other.section,
         ),
     }),
   )
 
+## What braces are offered
+
+While an author writes braces, the editor offers what may stand at the cursor. Three readers each know a part of the answer. The tokeniser reads the `BraceSlot` the cursor stands in and what the slot wants: a label, a key, or a value. The corpus finds the bearer of the braces. The row of small passes says what that bearer takes, its keys and its kinds, as a `Taken`, and it is told the kind the slot found written in the braces, since braces that are half written give their bearer no kind yet. The function `offersIn` puts the three together into the offers, each an `Offer`: the `label` the editor lists and the `text` it writes.
+
+- **A slot that wants a label** is offered each kind the bearer takes. A label is all its braces hold, so the offer closes braces the author has only opened. The slot is also offered every key, since the first word in braces may begin a parameter.
+- **A slot that wants a key** is offered each key the bearer takes that the braces do not hold already. The function `keyOffer` writes a key with its equals sign, so the author goes on to the value.
+- **A slot that wants a value** is offered the words its key takes, which `wordsUnder` lists. Under `kind` they are the bearer's kinds. Under any other key they are what `choicesOf` reads from the key's type: the words of a choice, or `true` and `false`. A key that takes text, a number, a language tag, or a name is offered nothing. A word that could not stand bare, such as `To be settled`, is written in quotes, unless the author opened the quotes already.
+
+=>
+
+type Offer = { readonly label: string; readonly text: string }
+
+const choicesOf: (type: ScalarType) => ReadonlyArray<string> = Match.type<ScalarType>().pipe(
+  Match.withReturnType<ReadonlyArray<string>>(),
+  Match.when({ choice: Match.any }, ({ choice }) => choice),
+  Match.when('boolean', () => ['true', 'false']),
+  Match.orElse(() => []),
+)
+
+const wordsUnder = (taken: Taken, key: string): ReadonlyArray<string> =>
+  key === 'kind'
+    ? taken.kinds
+    : Option.match(keyType(taken.keys, key), {
+        onNone: (): ReadonlyArray<string> => [],
+        onSome: (type) => choicesOf(eachType(type)),
+      })
+
+const keyOffer = (key: string): Offer => ({ label: key, text: `${key}=` })
+
+const standsBare = (word: string): boolean => /^[A-Za-z0-9_.-]+$/.test(word)
+
+const offersIn = byType<Wanted, [taken: Taken, slot: BraceSlot]>()<ReadonlyArray<Offer>>({
+  label: (_wanted, taken, slot) => [
+    ...taken.kinds.map((kind): Offer => ({ label: kind, text: slot.closed ? kind : `${kind}}` })),
+    ...Object.keys(taken.keys).map(keyOffer),
+  ],
+  key: ({ written }, taken) =>
+    Object.keys(taken.keys)
+      .filter((key) => !written.includes(key))
+      .map(keyOffer),
+  value: ({ key, quoted }, taken) =>
+    wordsUnder(taken, key).map((word): Offer => ({
+      label: word,
+      text: quoted || standsBare(word) ? word : `"${word}"`,
+    })),
+})
+
+~
+
+A reader who rests on a key wants its card. The function `keyHoverAt` finds the key under the cursor with its bearer, reads the key's type from what the bearer takes, and has the registry word the card. A key the bearer does not take has no card, and the fault on it says what the bearer takes.
+
+=>
+
+const keyHoverAt = (
+  { modules, kinds }: Corpus,
+  path: Location,
+  offset: number,
+): Option.Option<CorpusHover> =>
+  Option.flatMap(Option.fromNullishOr(modules.get(path)), (module) =>
+    Option.flatMap(keyAt({ modules }, path, offset), ({ bearer, key }) =>
+      Option.map(
+        keyType(
+          takenBy({ declared: declaredIn(kinds), document: module.doc }, bearer).keys,
+          key.value,
+        ),
+        (type): CorpusHover => ({
+          position: key.position,
+          markdown: keyCard(kinds, bearer.on, namedKind(bearer), key.value, type),
+        }),
+      ),
+    ),
+  )
+
 ## Projecting a file's tree
 
-`projectTree` assembles a file's virtual-code tree. It emits the file's prose as a Markdown document with `fromProse`, one product document per composition root with `fromProduct`, and gathers them under a `loom` root with `rootVirtualCode` — the source itself, the surface Loom serves the Loom syntax on. It also hands the root the section symbols `symbolMappings` reads from the parse — each heading and anchor span — so go-to-definition and rename reach them on the file the author opened. A root is a section that no same-file anchor pulls into another, and `rootsAt` keeps those names and drops the members. `fromProduct` inlines the members a root pulls in, so each emitted document is a whole resolved Product — and a member's span maps into the root that carries it, rather than standing as a document of its own. The projection follows cross-file `::[…]` references through the corpus modules it is handed, over one `Catalogue` for all the file's roots, so it treats a lone file and a whole corpus the same way. Each root writes its references' paths from the `Specifiers` that `rootSpecifiers` worked out for it.
+`projectTree` assembles a file's virtual-code tree. It emits the file's prose as a Markdown document with `fromProse`, one product document per composition root with `fromProduct`, and gathers them under a `loom` root with `rootVirtualCode` — the source itself, the surface Loom serves the Loom syntax on. It also hands the root the section symbols `symbolMappings` reads from the parse — each heading and anchor span — so go-to-definition and rename reach them on the file the author opened. A root is a section that no same-file anchor pulls into another, and `rootsAt` keeps those names and drops the members. `fromProduct` inlines the members a root pulls in, so each emitted document is a whole resolved Product — and a member's span maps into the root that carries it, rather than standing as a document of its own. The projection follows cross-file `::[…]` references through the corpus modules it is handed, over one `Catalogue` for all the file's roots, so it treats a lone file and a whole corpus the same way. Each root writes the paths of its module anchors from the `Specifiers` that `rootSpecifiers` worked out for it.
 
 =>
 
@@ -1166,13 +1914,13 @@ const namesAt = (modules: Modules, path: Location): ReadonlyArray<string> =>
     Option.fromNullishOr(modules.get(path)),
     Option.match({
       onNone: () => [],
-      onSome: (module) => Array.map(module.product.code, (c) => c.origin.name),
+      onSome: (module) => module.product.code.map((c) => c.origin.name),
     }),
   )
 
 const rootsAt = (modules: Modules, path: Location): ReadonlyArray<string> => {
   const roots = rootNamesAt(modules, path)
-  return Array.filter(namesAt(modules, path), (name) => roots.has(name.toLowerCase()))
+  return namesAt(modules, path).filter((name) => roots.has(name.toLowerCase()))
 }
 
 const projectTree = (
@@ -1185,15 +1933,12 @@ const projectTree = (
     entry.text,
     [
       fromProse(modules, entry.path),
-      ...pipe(
-        rootsAt(modules, entry.path),
-        Array.map((name) =>
-          fromProduct(
-            modules,
-            { path: entry.path, name },
-            catalogue,
-            Option.getOrElse(Option.fromNullishOr(specifiers.get(name)), () => noSpecifiers),
-          ),
+      ...rootsAt(modules, entry.path).map((name) =>
+        fromProduct(
+          modules,
+          { path: entry.path, name },
+          catalogue,
+          Option.getOrElse(Option.fromNullishOr(specifiers.get(name)), () => noSpecifiers),
         ),
       ),
     ],
@@ -1223,19 +1968,20 @@ const productFeatures: CodeMapping['data'] = {
   structure: true,
 }
 
-const featuresOf = (kind: Mapping['kind']): CodeMapping['data'] =>
-  Match.value(kind).pipe(
-    Match.when('source', () => ({
-      verification: true,
-      format: true,
-      semantic: { shouldHighlight: () => false },
-      completion: true,
-      structure: true,
-    })),
-    Match.when('product', () => productFeatures),
-    Match.when(Match.defined, (symbol) => profileOf(symbol).features),
-    Match.orElse(() => productFeatures),
-  )
+const featuresOf: (kind: Mapping['kind']) => CodeMapping['data'] = Match.type<
+  Mapping['kind']
+>().pipe(
+  Match.when('source', () => ({
+    verification: true,
+    format: true,
+    semantic: { shouldHighlight: () => false },
+    completion: true,
+    structure: true,
+  })),
+  Match.when('product', () => productFeatures),
+  Match.when(Match.defined, (symbol) => profileOf(symbol).features),
+  Match.orElse(() => productFeatures),
+)
 
 const toCodeMapping = (m: Mapping): CodeMapping => ({
   sourceOffsets: [m.source.start.offset],
@@ -1249,9 +1995,142 @@ export const toVolar = (vc: LoomVirtualCode): VirtualCode => ({
   id: vc.id,
   languageId: vc.languageId,
   snapshot: stringSnapshot(vc.code),
-  mappings: Array.map(vc.mappings, toCodeMapping),
-  embeddedCodes: Array.map(vc.embeddedCodes, toVolar),
+  mappings: vc.mappings.map(toCodeMapping),
+  embeddedCodes: vc.embeddedCodes.map(toVolar),
 })
+
+## Answering an application
+
+An application asks the compiler for an outline, the concepts of a corpus, or an edit, and the compiler answers in the editor's coordinates, as every other verb does. An `EditAnswer` holds the looms an edit makes, each a `MadeLoom` with its whole text, its `edits`, the looms it `removed`, and the configuration's new text when the edit sets a variable. Each edit is a `RangedEdit`: the loom, the range it replaces, its line and character at either end, and the text it writes there. The application removes the looms the answer lists as removed, and no others. The function `answerOf` turns each splice of a `LoomEdit` into a `RangedEdit` through `lineCharAt`, which reads the offsets against the loom's text before the edit. A workspace that holds no loom yet has nothing to build a corpus around, so its edits read `noCorpus`, which holds no module and no declared kind.
+
+The edits never read the configuration's text. An edit that sets a variable says which value it sets, and the compiler writes that value into the text, as `settingsAfter` does. It reads the text through the document source, from the file the configuration's `manifestFileOf` names, and sets the value with the configuration's `editedSettings`, which leaves every other line of the file as it was written. Storage that keeps no such file, as remote storage keeps a workspace's manifest as data, gives the manifest written out by `manifestText` to start from.
+
+The check builds each loom the edit touches from its new text. The function `editedTexts` gives that text for each: a made loom's text as it is made, and a changed loom's text with its splices applied through `splicedText`. The function `brokenBy` judges each rebuilt loom against the corpus after the edit, without the looms the edit leaves gone, and the same loom against the corpus as it stands now, both through `corpusDiagnostics`, as the editor's diagnostics are judged. It judges no other loom. An edit may take away a section that another loom composes, and the writer may mean to mend that loom next, so the edit goes through and that loom shows the problem, as code that calls a removed function shows it. A problem the edit adds is an error that the loom did not hold before, which `problemsAdded` finds by its words, and `errorsOf` reads the words of a loom's errors. A warning, such as a language no service serves, never refuses an edit. The first loom that holds a problem the edit adds gives the failure `EditBreaksLoom`, with the problems it lists.
+
+=>
+
+export type RangedEdit = {
+  readonly path: Location
+  readonly range: FrameLocation['range']
+  readonly text: string
+}
+
+export type EditAnswer = {
+  readonly made: ReadonlyArray<MadeLoom>
+  readonly edits: ReadonlyArray<RangedEdit>
+  readonly removed: ReadonlyArray<Location>
+  readonly configuration: Option.Option<string>
+}
+
+const noCorpus: Corpus = { modules: new Map(), kinds: { ...noDeclarations, refusals: [] } }
+
+const answerOf = (
+  modules: Modules,
+  edit: LoomEdit,
+  configuration: Option.Option<string>,
+): EditAnswer => ({
+  made: edit.made,
+  edits: Array.getSomes(
+    edit.splices.map((splice) =>
+      Option.map(Option.fromNullishOr(modules.get(splice.path)), (module) => ({
+        path: splice.path,
+        range: { start: lineCharAt(module, splice.start), end: lineCharAt(module, splice.end) },
+        text: splice.text,
+      })),
+    ),
+  ),
+  removed: edit.gone,
+  configuration,
+})
+
+const editedTexts = (modules: Modules, edit: LoomEdit): ReadonlyMap<Location, string> =>
+  new Map([
+    ...edit.made.map((made) => [made.path, made.text] as const),
+    ...Object.entries(Array.groupBy(edit.splices, (splice) => splice.path)).map(
+      ([path, splices]) =>
+        [
+          path,
+          splicedText(
+            Option.getOrElse(
+              Option.map(Option.fromNullishOr(modules.get(path)), (module) => module.text),
+              () => '',
+            ),
+            splices,
+          ),
+        ] as const,
+    ),
+  ])
+
+const errorsOf = (
+  judged: (module: LoomModule) => ReadonlyArray<Diagnostic>,
+  module: LoomModule,
+): ReadonlyArray<string> =>
+  judged(module)
+    .filter((diagnostic) => diagnostic.severity === 'error')
+    .map((diagnostic) => diagnostic.message)
+
+const brokenBy = (
+  corpus: Corpus,
+  edit: LoomEdit,
+  rebuilt: ReadonlyArray<LoomModule>,
+): Option.Option<EditBreaksLoom> => {
+  const after: Modules = new Map([
+    ...Array.fromIterable(corpus.modules).filter(([path]) => !Array.contains(edit.gone, path)),
+    ...rebuilt.map((module) => [module.path, module] as const),
+  ])
+  const before = corpusDiagnostics(corpus.modules, corpus.kinds, [], Option.none())
+  const now = corpusDiagnostics(after, corpus.kinds, [], Option.none())
+  return Array.head(
+    Array.getSomes(
+      rebuilt.map((module) => {
+        const added = problemsAdded(
+          Option.match(Option.fromNullishOr(corpus.modules.get(module.path)), {
+            onNone: (): ReadonlyArray<string> => [],
+            onSome: (was) => errorsOf(before, was),
+          }),
+          errorsOf(now, module),
+        )
+        return added.length === 0
+          ? Option.none()
+          : Option.some(new EditBreaksLoom({ path: module.path, problems: added }))
+      }),
+    ),
+  )
+}
+
+~
+
+The answers come from the chapters that build them. The outline gives `buildOutline`, `buildConcepts`, and `buildTypes`, the `Outline`, the `Concepts`, and the `Types` they build, and the failure `NoSuchLoom`. The edits give `buildEdit`, the `LoomIntent` it reads, the `LoomEdit` and `MadeLoom` it builds, the `Setting` an edit of the configuration holds, the `EditRefusal` it may fail with, `splicedText`, which applies splices to a loom's text, `problemsAdded`, which finds the problems an edit adds, and the failure `EditBreaksLoom`. The configuration gives `manifestFileOf`, `manifestText`, and `editedSettings`, and the type of a manifest.
+
+=>
+
+import {
+  editedSettings,
+  manifestFileOf,
+  manifestText,
+  type WorkspaceManifest,
+} from '@athrio/loom-config/WorkspaceManifest'
+
+import {
+  buildConcepts,
+  buildOutline,
+  buildTypes,
+  type Concepts,
+  NoSuchLoom,
+  type Outline,
+  type Types,
+} from './OutlineBuilder'
+import {
+  buildEdit,
+  EditBreaksLoom,
+  type EditRefusal,
+  type LoomEdit,
+  type LoomIntent,
+  type MadeLoom,
+  problemsAdded,
+  type Setting,
+  splicedText,
+} from './EditBuilder'
 
 ## The document source
 
@@ -1259,7 +2138,7 @@ export const toVolar = (vc: LoomVirtualCode): VirtualCode => ({
 
 Its `hold` method keeps the text of each loom it is given, keyed by path, and replaces any text it held for those looms. The language server hands it every loom of the workspace that the `open` method of the `WorkspaceSource` service fetches, as the chapter "Where a workspace is kept" describes. Later the server hands it each loom that storage reports as changed. Its `forget` method drops a loom that storage no longer holds. A read of that loom then goes to the `WorkspaceSource` service and fails, as a read of a deleted file does. In short, the `WorkspaceSource` service fetches, and `DocumentSource` remembers.
 
-It also lists a loom's corpus. `list` asks the `WorkspaceSource` service's `corpusOf` method for the looms that share the loom's corpus, the siblings the compiler builds into one corpus. On the file system the method walks through `loomsIn`, as the tangler does, so every listing of a corpus follows the same rule.
+It also lists a loom's corpus. `list` asks the `WorkspaceSource` service's `corpusOf` method for the looms that share the loom's corpus, the siblings the compiler builds into one corpus. On the file system the method walks as `loomsIn` does for the tangler, so every listing of a corpus follows the same rule.
 
 =>
 
@@ -1280,7 +2159,7 @@ export class DocumentSource extends Context.Service<DocumentSource>()('DocumentS
       hold: (looms: ReadonlyMap<Location, string>): Effect.Effect<void> =>
         Ref.update(held, (texts) => new Map([...texts, ...looms])),
       forget: (loom: Location): Effect.Effect<void> =>
-        Ref.update(held, (texts) => new Map(Array.filter([...texts], ([path]) => path !== loom))),
+        Ref.update(held, (texts) => new Map([...texts].filter(([path]) => path !== loom))),
       list: Option.some((loom: Location): Effect.Effect<ReadonlyArray<Location>> => source.corpusOf(loom)),
     }
   }),
@@ -1290,19 +2169,26 @@ export class DocumentSource extends Context.Service<DocumentSource>()('DocumentS
 
 ## What the compiler draws on
 
-From Volar come the `VirtualCode` and `CodeMapping` types the adapter targets. From the pipeline come its collaborators: `LoomCorpusAstBuilder` with its `Source` seam and `ReadError`; the projection functions `fromCode`, `fromProduct`, `fromProse`, `unsettledIn` with the `Unsettled` reference it finds, `contractsIn`, which reads what each anchor says its section provides, `rootNamesAt`, `rootVirtualCode`, and `symbolMappings`; the corpus model — `LoomModule`, the `Catalogue` that a judgement and a projection resolve names through, with `catalogueOf`, which builds it, the `corpusErrors` and `moduleDiagnostics` readers, `namesakesOf`, which finds the chapters of a part that share a title, `bookTwinsOf` and `unopenedBookOf`, which judge the book a `Book:` line names, `linksOf` and `anchorTrails`, which find the links in prose and resolve them, with `pathsTo`, which names each candidate of an ambiguous link, `hoverAt`, which gives a concept's card, `conceptSymbolsIn`, which gives the concepts a symbol search finds, and `conceptRenameAt`, which keeps a concept's old name as a form, `boxNoticesIn` with the `BoxNotice` it gives, which says what each box of a loom that points to a loom needs, `openedBoxesOf` with the `OpenedBox` it gives and `captionOf`, which give each box of a loom and its caption, with the `LoomWeft` a box's lines are, `refreshedSummaries`, which brings every box back in step, and `syncedSummaries`, which carries an edit to a box or its loom across to the other, the `reachable`, `transitiveDependents` and `dependentsOf` reaches over the anchor graph, and the `definitionAt`, `referencesAt`, `renameAt`, `renameRangeAt`, and `navigationRangeAt` navigation walks with the `CorpusLocation` they yield, beside `hintsAt`, which finds the titles numbered references stand for, and `labelSlotAt`, which finds the braces after an anchor that the cursor stands in; the product pass's `crossFileFaults`, which judges an anchor that reaches beyond its loom against the corpus, `compositionCycles`, which faults a composing anchor that loops back to its own section, and `usedSections` and `unusedSections`, which find the code no file includes; the `anchorKinds` from `LoomTokens`, the kinds an anchor takes, which the editor offers as labels; the fault catalog's `faulty`, with the `AmbiguousAnchor`, `DuplicateName`, `UnopenedBook`, `UnresolvedLink`, `UnsettledSection`, `UnwrittenLoom`, `UnsettledTrope`, and `StaleSummary` notes and faults the compiler raises itself, and `faultAt`, which gives the `MissingSymbol` diagnostic a contract hands the editor; the product model's `Part` and its `keyOf`, which names the section an anchor resolves to; the virtual-code model, `LoomVirtualCode` and its `Mapping`; and the `LoomMemo` cache with the `LoomDiskCache` behind it. The `WeaveBuilder` pass projects the whole corpus into the `WovenCorpus` the `weave` verb returns. `declaredKindsOf` and `kindFaults` from the registry gather what tropes declare, each a `DeclaredKind`, and judge each module's boxes against it, `TropePackages` reads the kinds of the tropes a workspace installs, and `boundariesOf` and `boundaryFaults` derive each trope's boundary and judge each module's reaches against them. `profileOf` and `symbolsOf` from `LoomSymbol` give each mapped span its editor features and each of a file's tokens its colour, and `normaliseTitle` folds a heading title to the name an anchor resolves. From the language-service contract come `FrameLocation`, the editor-shaped range the navigation verbs return, `FrameEdit`, a range paired with the text a rename writes there when it is not the new name, `FrameHover`, a range paired with the card `hover` returns, `FrameSymbol`, a concept as `symbols` returns it, `FrameToken`, a range paired with the colour `semanticTokens` returns, `FrameHint`, a position paired with the label `hints` returns, `FrameBox`, a box's lines paired with its caption, which `boxes` returns, `FrameCompletion`, a label paired with the range it replaces and the text it writes there, which `completions` returns, `FrameContract`, which `contracts` returns, and `PromisedName`, which `promised` returns. `Diagnostic` carries an error's message and place, and `Health` the diagnostics a judgement gives. From the `WorkspaceSource` module comes the `WorkspaceSource` service, which `DocumentSource` stands in front of and whose `placeOf` method places a sink. Effect supplies the composition primitives, `Data` among them for the tagged `TangleError`, `Record` for grouping the unsettled references of a tangle, and `Ref` for the composition the compiler keeps, and Bun's `path` tells what lies under a folder.
+From Volar come the `VirtualCode` and `CodeMapping` types the adapter targets. From Effect comes `memoize`, which keeps what is computed from a state of the corpus. From the node foundation comes `byType`, which tells the parts of a section's code apart. From the pipeline come its collaborators: `LoomCorpusAstBuilder` with its `Source` seam, `ReadError`, and the `ParsedLoom` its `parse` gives; the projection functions `fromCode`, `fromProduct`, `fromProse`, `unsettledIn` with the `Unsettled` reference it finds, `contractsIn`, which reads what each anchor says its section provides, `rootNamesAt`, `rootVirtualCode`, and `symbolMappings`; the corpus model — `LoomModule`, the `Catalogue` that a judgement and a projection resolve names through, with `catalogueOf`, which builds it, the `corpusErrors` and `moduleDiagnostics` readers, `namesakesOf`, which finds the chapters of a part that share a title, `bookTwinsOf` and `unopenedBookOf`, which judge the book a `Book:` line names, `linksOf` and `anchorTrails`, which find the links in prose and resolve them, with `pathsTo`, which names each candidate of an ambiguous link, `referencesOf` and `referenceTrails`, which find the references that braces hold and the places each could name, with `isTropeEntry`, which tells a trope box's own, `hoverAt`, which gives a concept's card, `conceptSymbolsIn`, which gives the concepts a symbol search finds, and `conceptRenameAt`, which keeps a concept's old name as a form, `boxNoticesIn` with the `BoxNotice` it gives, which says what each box of a loom that points to a loom needs, `openedBoxesOf` with the `OpenedBox` it gives and `captionOf`, which give each box of a loom and its caption, with the `LoomWeft` a box's lines are, `refreshedSummaries`, which brings every box back in step, and `syncedSummaries`, which carries an edit to a box or its loom across to the other, the `reachable`, `transitiveDependents` and `dependentsOf` reaches over the anchor graph, and the `definitionAt`, `referencesAt`, `renameAt`, `renameRangeAt`, and `navigationRangeAt` navigation walks with the `CorpusLocation` they yield, beside `hintsAt`, which finds the titles numbered references stand for, `bearerAt`, which finds the bearer of the braces a cursor stands in, and `keyAt`, which finds the key under a cursor, whose card is a `CorpusHover` as a concept's is; the product pass's `crossFileFaults`, which judges an anchor that reaches beyond its loom against the corpus, `compositionCycles`, which faults a composing anchor that loops back to its own section, `usedSections` and `unusedSections`, which find the code no file includes, `extensionLanguage`, which tells the language an extension belongs to, and `singleFile`, which tells a `Package` that names a file; from `LoomTokens`, `headingLangToken`, which gives the token that names a heading's language, and `keyType` and `eachType`, which read the `ScalarType` of the values a key takes; the fault catalog's `faulty`, with the `AmbiguousAnchor`, `DuplicateName`, `UnopenedBook`, `UnservedLanguage`, `UnresolvedLink`, `UnresolvedReference`, `UnsettledSection`, `UnwrittenLoom`, `UnsettledTrope`, and `StaleSummary` notes and faults the compiler raises itself, and `faultAt`, which gives the `MissingSymbol` diagnostic a contract hands the editor; the product model's `Part` and its `keyOf`, which names the section an anchor resolves to; the virtual-code model, `LoomVirtualCode` and its `Mapping`; and the `LoomMemo` cache with the `LoomDiskCache` behind it, the `Built` it gives and `declaredKey`, which writes what a module was built with, beside the `BuildSettings` a loom's build takes. The `WeaveBuilder` pass projects the whole corpus into the `WovenCorpus` the `weave` verb returns, and `buildContents` lays the corpus out as the `TableOfContents` the `contents` verb returns. The functions `declaredKindsOf` and `kindFaults` from the registry gather what tropes declare, `declaredIn` reads from the registry what a build is handed, as the `DeclaredKinds` a corpus is built with, and judge each module's boxes against them, with `Declarations` and `noDeclarations` for what a workspace installs, `tropeOf`, which reads the trope a chapter names, `tropeIn`, which reads it from a parsed tree, `tropesOf`, which gathers each trope's chapters, with `keyCard`, which words the card of a key, and, from the row of small passes, the `Declared` a build is handed, `nothingDeclared`, and `takenBy`, which gives the `Taken` of one bearer of braces, with `namedKind`, which reads the bearer's kind. The `TropePackages` service reads the kinds of the tropes a workspace installs, and `boundariesOf` and `boundaryFaults` derive each trope's boundary and judge each module's reaches against them. The scopes of concepts lend `vocabulariesIn`, which gives every vocabulary of a corpus, and the answers recognition gives the editor: `recognisedDefinitionAt`, `recognisedHoverAt`, `recognisedRangeAt`, and `conceptReferencesAt` for a recognised word, `linksAt` for a word two concepts claim, and `movesAt` for a concept that moves up, each offer a `ConceptFix`. The functions `profileOf` and `symbolsOf` from `LoomSymbol` give each mapped span its editor features and each of a file's tokens its colour, and the tokeniser lends `normaliseTitle`, which folds a heading title to the name an anchor resolves, and `slotAt`, which reads the `BraceSlot` a cursor stands in and what the slot `Wanted`. From the language-service contract come `FrameLocation`, the editor-shaped range the navigation verbs return, `FrameEdit`, a range paired with the text a rename writes there when it is not the new name, `FrameHover`, a range paired with the card `hover` returns, `FrameSymbol`, a concept as `symbols` returns it, `FrameToken`, a range paired with the colour `semanticTokens` returns, `FrameHint`, a position paired with the label `hints` returns, `FrameBox`, a box's lines paired with its caption, which `boxes` returns, `FrameCompletion`, an offer's label paired with the range it replaces and the text it writes there, which `completions` returns, `FrameContract`, which `contracts` returns, `FrameFix`, an offer the editor applies as it stands, which `links` returns, `FrameMove`, the targets of a concept's move, which `moves` returns, and `PromisedName`, which `promised` returns. The type `Diagnostic` carries an error's message and place, and the type `Health` the diagnostics a judgement gives. The type `LoomSection` is a section of a loom, whose heading may name a language. From the `WorkspaceSource` module comes the `WorkspaceSource` service, which `DocumentSource` stands in front of and whose `placesOf` method places sinks, each through the `PlaceOf` it gives. Effect supplies the composition primitives, `Data` among them for the tagged `TangleError`, `Record` for grouping the unsettled references of a tangle, and `Ref` for the composition the compiler keeps, and Bun's `path` tells what lies under a folder.
 
-References add a few more. From the product pass comes what fits a reference to its file: `referredFileOf`, the `Referred` it answers, the `Landing` it reads, `landingOf`, which builds the landing, and `holdsReferences`, which tells whether a corpus refers at all. The projection gives `referencesIn`, which gathers a root's references as `Reference`s, and the `Specifiers` the projection writes them with, `noSpecifiers` among them. The product model gives the `Code` of a root, and `Position` keys a specifier by its anchor's place. The fault catalog gives `UnsettledModule` and `SpecifierUnknown`, and the language-service contract gives the `SpecifierRequest` a package answers and the `ServiceError` it fails with. `LanguagePackages` is the service that asks the packages, which the environment may provide.
+Module anchors add a few more. From the product pass comes what fits a module anchor to its file: `moduleFileOf`, the `ModuleFile` it answers, the `Landing` it reads, `landingOf`, which builds the landing, and `holdsModuleRefs`, which tells whether a corpus holds a module anchor at all. The projection gives `moduleRefsIn`, which gathers a root's module anchors as `HeldModuleRef`s, and the `Specifiers` the projection writes them with, `noSpecifiers` among them. The product model gives the `Code` of a root, and `Position` keys a specifier by its anchor's place. The fault catalog gives `UnsettledModule` and `SpecifierUnknown`, and the language-service contract gives the `SpecifierRequest` a package answers and the `ServiceError` it fails with. `LanguagePackages` is the service that asks the packages, which the environment may provide.
 
 =>
 
 import type { CodeMapping, VirtualCode } from '@volar/language-core'
 import { Array, Context, Data, Effect, Layer, Match, Option, pipe, Record, Ref } from 'effect'
-import { join, sep } from 'node:path'
+import { memoize } from 'effect/Function'
+import { isAbsolute, join, sep } from 'node:path'
 import type * as ts from 'typescript'
-import { type Diagnostic, type Health, type Position } from '@athrio/loom-ast/LoomNode'
+import { type Diagnostic, type Health, type Position, byType } from '@athrio/loom-ast/LoomNode'
+import type { LoomFrontmatter, LoomSection } from '@athrio/loom-ast/LoomAst'
 import { type LoomWeft } from '@athrio/loom-ast/Weft'
-import { LoomCorpusAstBuilder, type ReadError, type Source } from '#ast/LoomCorpusAstBuilder'
+import {
+  LoomCorpusAstBuilder,
+  type ParsedLoom,
+  type ReadError,
+  type Source,
+} from '#ast/LoomCorpusAstBuilder'
 import {
   catalogueOf,
   type Catalogue,
@@ -1320,12 +2206,17 @@ import {
   conceptSymbolsIn,
   hintsAt,
   hoverAt,
-  labelSlotAt,
+  type CorpusHover,
+  isTropeEntry,
+  bearerAt,
+  keyAt,
   linksOf,
   moduleDiagnostics,
   namesakesOf,
   reachable,
   referencesAt,
+  referencesOf,
+  referenceTrails,
   renameAt,
   renameRangeAt,
   navigationRangeAt,
@@ -1347,24 +2238,34 @@ import {
   SpecifierUnknown,
   StaleSummary,
   UnopenedBook,
+  UnresolvedReference,
+  UnservedLanguage,
   UnresolvedLink,
   UnwrittenLoom,
   UnsettledTrope,
   UnsettledModule,
   UnsettledSection,
 } from '#ast/LoomFault'
+import { broke, describe, lineOf } from '#ast/LoomFailure'
 import {
   compositionCycles,
   crossFileFaults,
-  holdsReferences,
+  extensionLanguage,
+  holdsModuleRefs,
   type Landing,
   landingOf,
-  Referred,
-  referredFileOf,
+  ModuleFile,
+  moduleFileOf,
+  singleFile,
   unusedSections,
   usedSections,
 } from '#ast/ProductBuilder'
-import { anchorKinds } from '@athrio/loom-ast/LoomTokens'
+import {
+  eachType,
+  headingLangToken,
+  keyType,
+  type ScalarType,
+} from '@athrio/loom-ast/LoomTokens'
 import { type Code, keyOf, type Part } from '@athrio/loom-ast/ProductAst'
 import {
   type ComposedFile,
@@ -1372,26 +2273,67 @@ import {
   type FrameContract,
   type FrameBox,
   type FrameEdit,
+  type FrameApproval,
+  type FrameFix,
   type FrameHint,
   type FrameHover,
   type FrameLocation,
+  type FrameMove,
   type FrameSymbol,
   type FrameToken,
   type PromisedName,
   type ServiceError,
   type SpecifierRequest,
 } from '@athrio/loom-lang-services/LanguageService'
-import { normaliseTitle } from '#ast/WeftTokeniser'
-import { type DeclaredKind, declaredKindsOf, kindFaults } from '#ast/DeclaredKinds'
+import { type BraceSlot, normaliseTitle, slotAt, type Wanted } from '#ast/WeftTokeniser'
+import {
+  type Declarations,
+  type DeclaredKinds,
+  declaredIn,
+  declaredKindsOf,
+  keyCard,
+  kindFaults,
+  noDeclarations,
+  tropeIn,
+  tropeOf,
+  tropesOf,
+} from '#ast/DeclaredKinds'
+import {
+  type Declared,
+  namedKind,
+  nothingDeclared,
+  type Taken,
+  takenBy,
+} from '#ast/LoomDocumentBuilder'
+import {
+  type Approval,
+  approvalsAt,
+  approvedRelations,
+  chosenRelations,
+  driftFaults,
+  type KeptRelation,
+  type Relation,
+  relationsOf,
+} from '#ast/Relations'
 import { TropePackages } from './TropePackages'
 import { boundariesOf, boundaryFaults } from '#ast/TropeBoundaries'
+import {
+  type ConceptFix,
+  conceptReferencesAt,
+  linksAt,
+  movesAt,
+  recognisedDefinitionAt,
+  recognisedHoverAt,
+  recognisedRangeAt,
+  vocabulariesIn,
+} from '#ast/ConceptScope'
 import {
   contractsIn,
   fromCode,
   fromProduct,
   noSpecifiers,
-  type Reference,
-  referencesIn,
+  type HeldModuleRef,
+  moduleRefsIn,
   type Specifiers,
   type Unsettled,
   unsettledIn,
@@ -1403,10 +2345,16 @@ import {
 import { type LoomVirtualCode, type Mapping } from '@athrio/loom-ast/LoomVirtualCode'
 import { profileOf, symbolsOf } from '@athrio/loom-ast/LoomSymbol'
 import { LoomMemo } from './LoomMemo'
-import { LoomDiskCache } from './LoomDiskCache'
-import { WorkspaceSettings } from './WorkspaceSettings'
-import { WorkspaceSource } from './WorkspaceSource'
+import { type Built, declaredKey, LoomDiskCache } from './LoomDiskCache'
+import { type BuildSettings, WorkspaceSettings } from './WorkspaceSettings'
+import {
+  type PlaceOf,
+  type RelationsNotKept,
+  type StorageTakesNoWrite,
+  WorkspaceSource,
+} from './WorkspaceSource'
 import { LanguagePackages } from './LanguagePackages'
+import { buildContents, type TableOfContents } from './weave/TableOfContentsBuilder'
 import { WeaveBuilder } from './weave/WeaveBuilder'
 import { type WovenCorpus } from './weave/WovenCorpus'
 
@@ -1424,7 +2372,7 @@ import { type WovenCorpus } from './weave/WovenCorpus'
 
 ::[Tangling a file]
 
-::[Writing a reference's path]
+::[Writing a module anchor's path]
 
 ::[Locating a source span]
 
@@ -1434,39 +2382,44 @@ import { type WovenCorpus } from './weave/WovenCorpus'
 
 ::[The names a root is promised]
 
+::[What braces are offered]
+
 ::[Projecting a file's tree]
 
 ::[Crossing to Volar]
 
 ::[The document source]
 
+::[Answering an application]
+
 ::[The chain and its verbs]
 
 ## Refreshing the summaries [src/LoomSummaries.ts]
 
-`LoomSummaries` is the writer behind `loom refresh`, the command that brings every box back in step with the loom it points to. A chapter box holds a copy of its chapter's opening prose, a discussion box a copy of its discussion's summary, and the editor warns when a copy differs from its source, as the chapter "The multi-file AST" describes. The command fixes every such box at once. `write` runs the compiler's `summaries` verb over the corpus of the loom at `entry`, writes each loom it rewrote, and reports their paths so the command can name them.
+`LoomSummaries` is the writer behind `loom refresh`, the command that brings every box back in step with the loom it points to. A chapter box holds a copy of its chapter's opening prose, a discussion box a copy of its discussion's summary, and the editor warns when a copy differs from its source, as the chapter "The multi-file AST" describes. The command fixes every such box at once. `write` runs the compiler's `summaries` verb over the corpus of the loom at `entry`, writes each loom it rewrote, and reports their paths so the command can name them. It asks the disk for `entry` first, through the tangler's function `found`, and writes through the tangler's function `writeText`. So a path where nothing is fails with the error `ReadError`, and a loom the disk refuses with the error `NotWritten`.
 
 =>
 
 import { Context, Effect, FileSystem, Layer } from 'effect'
+import type { ReadError } from '#ast/LoomCorpusAstBuilder'
 import { type Path } from './LoomProject'
 import { LoomCompiler } from './LoomCompiler'
+import { found, type NotWritten, writeText } from './LoomTangler'
 
 export class LoomSummaries extends Context.Service<LoomSummaries>()('LoomSummaries', {
   make: Effect.gen(function* () {
     const compiler = yield* LoomCompiler
     const fs = yield* FileSystem.FileSystem
 
-    const write = (entry: Path): Effect.Effect<ReadonlyArray<Path>> =>
-      compiler
-        .summaries(entry)
-        .pipe(
-          Effect.flatMap((looms) =>
-            Effect.forEach(looms, (loom) =>
-              fs.writeFileString(loom.path, loom.text).pipe(Effect.orDie, Effect.as(loom.path)),
-            ),
+    const write = (entry: Path): Effect.Effect<ReadonlyArray<Path>, ReadError | NotWritten> =>
+      found(fs, entry).pipe(
+        Effect.andThen(compiler.summaries(entry)),
+        Effect.flatMap((looms) =>
+          Effect.forEach(looms, (loom) =>
+            writeText(fs, loom.path, loom.text).pipe(Effect.as(loom.path)),
           ),
-        )
+        ),
+      )
 
     return { write }
   }),
@@ -1482,6 +2435,8 @@ Invalidating the chapter evicts it and names the chapter and the book that draws
 
 A second case invalidates a whole folder. It builds a loom in the folder, one beside it, and one in a sibling folder whose name starts with the folder's, then evicts the folder with a trailing slash. The loom in the folder is named and evicted, so invalidating it afterwards names nothing. The other two are kept. An anchor in this loom's own code would be read as an anchor of this loom, so `anchor` spells the book's in two pieces.
 
+A third case asks `within` about a remote workspace's URL. A loom beneath the workspace lies within it, with or without a trailing slash on the workspace, and a loom of a workspace whose name merely starts the same does not.
+
 =>
 
 import { describe, expect, it } from 'bun:test'
@@ -1490,15 +2445,15 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { DocumentSource, LoomCompiler, within } from '../src/LoomCompiler'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
 
 const runtime = ManagedRuntime.make(
   LoomCompiler.layer.pipe(
     Layer.provide(DocumentSource.layer),
-    Layer.provide(LoomDiskCache.layer),
+    Layer.provide(DiskCache),
     Layer.provide(FileSystemSource),
     Layer.provide(FileSystemSettings),
     Layer.provide(LoomConfig.layer),
@@ -1549,6 +2504,13 @@ describe('LoomCompiler — what an edit evicts', () => {
     expect(await run((compiler) => compiler.invalidate(beside))).toEqual([beside])
     expect(await run((compiler) => compiler.invalidate(sibling))).toEqual([sibling])
   })
+
+  it('tells the looms within a remote workspace', () => {
+    const loom = 'https://storage.example/books/42/corpus/book.loom'
+    expect(within('https://storage.example/books/42', loom)).toBe(true)
+    expect(within('https://storage.example/books/42/', loom)).toBe(true)
+    expect(within('https://storage.example/books/4', loom)).toBe(false)
+  })
 })
 
 ## The test file [test/LoomInvalidate.test.ts]
@@ -1572,7 +2534,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -1680,11 +2642,11 @@ The `invalidate` verb evicts a loom from the cache and names what an edit to tha
 
 ~
 
-The memo keeps every module the compiler builds, so a second request rebuilds nothing. The first `reach` builds the book and the chapter, two misses that leave two modules in the memo. The second `reach` finds both modules there. The misses stay at two, and the hits grow.
+The memo keeps every module the compiler builds, so a second request rebuilds nothing. The first `reach` builds the book and the chapter, two misses that leave two modules in the memo. The second `reach` is answered from the corpus the compiler kept, so the memo is not asked at all and its counts stand as they were. A `reach` from the chapter is a request the compiler has not answered before. It lists the corpus again and finds both modules in the memo, so the misses stay at two.
 
 =>
 
-  it.effect('reuses built modules across requests (the memo)', () =>
+  it.effect('builds each module once, and keeps the corpus between requests', () =>
     Effect.gen(function* () {
       const c = yield* LoomCompiler
       const memo = yield* LoomMemo
@@ -1693,10 +2655,138 @@ The memo keeps every module the compiler builds, so a second request rebuilds no
       expect(first).toMatchObject({ misses: 2, size: 2 })
 
       yield* c.reach('/book.loom')
-      const second = yield* memo.stats
-      expect(second.misses).toBe(2)
-      expect(second.hits).toBeGreaterThan(first.hits)
+      expect(yield* memo.stats).toEqual(first)
+
+      yield* c.reach('/chapter.loom')
+      expect(yield* memo.stats).toMatchObject({ misses: 2, size: 2 })
     }).pipe(Effect.provide(layer)),
+  )
+})
+
+## A loom is parsed once and finished once
+
+A process that starts over a corpus nobody has built must not build that corpus twice. The registry is read from the chapters of tropes, and no loom can be finished until it is read. So the compiler parses each loom, reads the registry, and only then finishes each loom. This case counts the builder's steps, to hold the compiler to that order.
+
+`Steps` keeps three counts: how often the builder parsed a loom, finished one, and built one whole. `CountedBuilder` stands in front of the real builder and counts each call before it passes the call on. The compiler under test is made from `LoomCompiler.make` over that builder, so every step the compiler takes is counted. The case reads the counts from the very `Steps` the builder writes, since Effect builds a layer once.
+
+=>
+
+import { Context, Ref } from 'effect'
+import { LoomCorpusAstBuilder } from '#ast/LoomCorpusAstBuilder'
+import { WeaveBuilder } from '../src/weave/WeaveBuilder'
+
+type Step = 'parsed' | 'finished' | 'built'
+
+class Steps extends Context.Service<Steps>()('Steps', {
+  make: Effect.map(Ref.make<Record<Step, number>>({ parsed: 0, finished: 0, built: 0 }), (counts) => ({
+    counts,
+  })),
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+}
+
+const CountedBuilder = Layer.effect(
+  LoomCorpusAstBuilder,
+  Effect.gen(function* () {
+    const builder = yield* LoomCorpusAstBuilder
+    const { counts } = yield* Steps
+    const counted =
+      <Args extends ReadonlyArray<unknown>, A>(
+        step: Step,
+        run: (...args: Args) => Effect.Effect<A>,
+      ) =>
+      (...args: Args): Effect.Effect<A> =>
+        Ref.update(counts, (was) => ({ ...was, [step]: was[step] + 1 })).pipe(
+          Effect.andThen(run(...args)),
+        )
+    return {
+      parse: counted('parsed', builder.parse),
+      finish: counted('finished', builder.finish),
+      build: counted('built', builder.build),
+    }
+  }),
+).pipe(Layer.provide(Layer.merge(LoomCorpusAstBuilder.layer, Steps.layer)))
+
+~
+
+The corpus holds the book, the chapter, and a trope that declares a kind of box. The trope gives the registry something to say, so every loom must be finished with what it says. The stand-in source reads these three looms, and the layer puts the counted builder under the compiler.
+
+=>
+
+const withTrope: Record<string, string> = {
+  ...files,
+  '/mermaid.loom': lines(
+    '---',
+    'Trope Chapter: Mermaid',
+    '---',
+    '',
+    '# Mermaid',
+    '',
+    '## What it declares {Manifest}',
+    '',
+    '=>',
+    JSON.stringify({
+      contract: '1',
+      contributes: { kinds: { box: [{ kind: 'Mermaid', body: 'text' }] } },
+    }),
+  ),
+}
+
+const TropeDocs = Layer.succeed(DocumentSource, {
+  read: (path: string) => Effect.succeed(withTrope[path] ?? ''),
+  list: Option.some(() => Effect.succeed(Object.keys(withTrope))),
+  hold: () => Effect.void,
+  forget: () => Effect.void,
+})
+
+const countedLayer = Layer.provide(
+  Layer.merge(
+    Layer.effect(LoomCompiler, LoomCompiler.make).pipe(
+      Layer.provide(Layer.mergeAll(CountedBuilder, LoomMemo.layer, WeaveBuilder.layer)),
+    ),
+    Steps.layer,
+  ),
+  Layer.mergeAll(TropeDocs, TestConfig, FileSystemSource, LoomDiskCache.none),
+)
+
+~
+
+The first `reach` parses the three looms. It finishes the trope's chapter twice, once as core Loom reads it and once with the registry, and each of the other two once. It builds no loom whole, since no module was kept from an earlier process. The case then edits the chapter. The next `reach` parses the chapter and finishes it, and takes no step for the book or the trope.
+
+A second case counts what a keystroke costs. The editor's server answers a keystroke with two verbs: `rebuild`, with the text the editor now shows, and `summaryEdits`, with the text before the keystroke and after it. Together they must parse the chapter once and finish it once, and build nothing whole. The loom before the keystroke is the module the edit replaced, and the loom after it is the module the corpus holds, so `summaryEdits` has both without building either.
+
+=>
+
+describe('LoomCompiler — a corpus nobody has built', () => {
+  it.effect('parses each loom once and finishes it once', () =>
+    Effect.gen(function* () {
+      const c = yield* LoomCompiler
+      const { counts } = yield* Steps
+      yield* c.reach('/book.loom')
+      expect(yield* Ref.get(counts)).toEqual({ parsed: 3, finished: 4, built: 0 })
+
+      yield* c.invalidate('/chapter.loom')
+      yield* c.reach('/book.loom')
+      expect(yield* Ref.get(counts)).toEqual({ parsed: 4, finished: 5, built: 0 })
+    }).pipe(Effect.provide(countedLayer)),
+  )
+
+  it.effect('builds an edited loom once for a keystroke', () =>
+    Effect.gen(function* () {
+      const c = yield* LoomCompiler
+      const { counts } = yield* Steps
+      yield* c.reach('/book.loom')
+      const before = withTrope['/chapter.loom']!
+      const after = `${before}export const d = 2\n`
+      const started = yield* Ref.get(counts)
+      yield* c.rebuild({ read: () => Effect.succeed(after), list: Option.none() }, '/chapter.loom')
+      yield* c.summaryEdits('/chapter.loom', before, after)
+      expect(yield* Ref.get(counts)).toEqual({
+        parsed: started.parsed + 1,
+        finished: started.finished + 1,
+        built: started.built,
+      })
+    }).pipe(Effect.provide(countedLayer)),
   )
 })
 
@@ -1889,6 +2979,8 @@ The second case changes `c = 1` to `c = 2` in the chapter and invalidates the ch
 
 ::[What a book reaches, and what the memo keeps]
 
+::[A loom is parsed once and finished once]
+
 ::[The composition as a filesystem]
 
 ::[Recomposing only what an edit reaches]
@@ -1905,9 +2997,11 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { Array, Effect, Layer, Option } from 'effect'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
+import { refusedBy } from '#ast/LoomFailure'
+import { LanguagePackages } from '../src/LanguagePackages'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -1948,7 +3042,7 @@ console.log(greet('world'))
 
 ~
 
-The `layerOf` function builds the compiler over a record of looms. Its stand-in source reads the record, and its stand-in configuration names TypeScript as the primary language. The `tangled` function tangles an entry over that layer. The `refusal` function expects the tangle to fail and gives back the message the failure carries.
+The `layerOf` function builds the compiler over a record of looms. Its stand-in source reads the record, and its stand-in configuration names TypeScript as the primary language. The `tangled` function tangles an entry over that layer. The `refusal` function expects the tangle to fail and gives back what refused it, one line for each diagnostic, as the failure catalog's function `refusedBy` lists them.
 
 =>
 
@@ -1986,7 +3080,7 @@ const tangled = (files: Record<string, string>, entry: string) =>
 const refusal = (files: Record<string, string>, entry: string) =>
   tangled(files, entry).pipe(
     Effect.flip,
-    Effect.map((error) => error.message),
+    Effect.map((error) => refusedBy(error).join('\n')),
   )
 
 ## A section from another loom, inlined or refused
@@ -2012,7 +3106,7 @@ describe('a code anchor composes a section from another loom', () => {
 
 ~
 
-An anchor that composes, yet writes a loom's path after its name, composes nothing. Only a reference names a file in parentheses, so the tangle refuses the anchor with the `StrayTarget` fault, whose span covers the target, and the fault's one fix removes the target.
+An anchor that composes, yet writes a loom's path after its name, composes nothing. Only a module anchor names a file in parentheses, so the tangle refuses the anchor with the `StrayTarget` fault, whose span covers the target, and the fault's one fix removes the target.
 
 =>
 
@@ -2023,7 +3117,7 @@ An anchor that composes, yet writes a loom's path after its name, composes nothi
         '/corpus/hello.loom': helloAnchoring(`${anchor('Saying hello')}(greeting.loom)`),
       }
       expect(yield* refusal(files, '/corpus/hello.loom')).toContain(
-        '/corpus/hello.loom:6: Only a reference names a file, and this anchor composes code. Remove `(greeting.loom)`.',
+        '/corpus/hello.loom:6: Only an anchor of the `Module` kind names a file, and this anchor composes code. Remove `(greeting.loom)`.',
       )
       const [diagnostic] = yield* LoomCompiler.pipe(
         Effect.flatMap((c) => c.diagnose('/corpus/hello.loom')),
@@ -2502,7 +3596,7 @@ describe('a fix declares a missing section', () => {
 
 ## Sections to be settled
 
-A section to be settled holds no code yet. The editor marks the anchor that composes it with a note, since nothing is wrong while the author writes, and the tangle refuses the file the anchor composes into. `settleDiagnose` gives the severity and message of each diagnostic, and `refusal` gives the message a refused tangle carries.
+A section to be settled holds no code yet. The editor marks the anchor that composes it with a note, since nothing is wrong while the author writes, and the tangle refuses the file the anchor composes into. `settleDiagnose` gives the severity and message of each diagnostic, and `refusal` gives the lines that say what refused a tangle.
 
 The first case declares `Greeting` below the program, with prose and no code. The anchor on line 6 composes it, so the note says the section holds no code yet, and the tangle refuses the program with that note.
 
@@ -2621,11 +3715,13 @@ Beside other parameters, the kind is written in full. The anchor still marks its
   )
 })
 
-## Completing an anchor's label
+## Completing what an anchor's braces hold
 
-The `completions` verb offers the labels an anchor takes while the cursor stands between the anchor's braces. The `complete` function asks for them at an offset in a loom that anchors `Greeting` on line 6, and the `at` function writes a range on that line. The anchor, `::[Greeting]`, takes twelve characters, so its braces open at character 12.
+The `completions` verb offers what braces may hold where the cursor stands in them. The `complete` function asks for the offers at an offset in a loom that anchors `Greeting` on line 6, and the `at` function writes a range on that line. The anchor, `::[Greeting]`, takes twelve characters, so its braces open at character 12.
 
-The verb offers both kinds an anchor takes, `To be settled` and `Reference`, and leaves it to the editor to narrow them to what the author typed. Between closed braces, each offer replaces the label typed so far, `To b`, from character 13 to character 17. After a brace the author has only opened, the offer writes the label and the closing brace at the cursor. Anywhere else, as on the anchor's name, the verb offers nothing.
+Where the braces hold a label or nothing, the verb offers both kinds an anchor takes, `To be settled` and `Module`, and then the anchor's two keys. It leaves it to the editor to narrow them to what the author typed. Between closed braces, each offer replaces the label typed so far, `To b`, from character 13 to character 17. After a brace the author has only opened, a kind is written with the closing brace, and a key is written with its equals sign and no brace, since its value follows.
+
+Where the braces hold a parameter already, the verb offers only the keys they do not hold. After the equals sign of `kind` it offers the kinds again, and writes `To be settled` in quotes, since a value of several words cannot stand bare. Between quotes the author opened, it writes the words alone. Anywhere else, as on the anchor's name, the verb offers nothing.
 
 =>
 
@@ -2640,20 +3736,48 @@ const at = (from: number, to: number) => ({
   end: { line: 5, character: to },
 })
 
-describe("completing an anchor's label", () => {
-  it.effect('offers the label between the braces, and closes braces left open', () =>
+describe("completing what an anchor's braces hold", () => {
+  it.effect('offers the kinds and the keys between the braces, and closes braces left open', () =>
     Effect.gen(function* () {
       const closed = helloAnchoring(`${anchor('Greeting')}{To b}`)
       expect(yield* complete(closed, closed.indexOf('To b') + 4)).toEqual([
         { label: 'To be settled', range: at(13, 17), text: 'To be settled' },
-        { label: 'Reference', range: at(13, 17), text: 'Reference' },
+        { label: 'Module', range: at(13, 17), text: 'Module' },
+        { label: 'kind', range: at(13, 17), text: 'kind=' },
+        { label: 'provides', range: at(13, 17), text: 'provides=' },
       ])
       const open = helloAnchoring(`${anchor('Greeting')}{`)
       expect(yield* complete(open, open.indexOf('{') + 1)).toEqual([
         { label: 'To be settled', range: at(13, 13), text: 'To be settled}' },
-        { label: 'Reference', range: at(13, 13), text: 'Reference}' },
+        { label: 'Module', range: at(13, 13), text: 'Module}' },
+        { label: 'kind', range: at(13, 13), text: 'kind=' },
+        { label: 'provides', range: at(13, 13), text: 'provides=' },
       ])
       expect(yield* complete(closed, closed.indexOf('Greeting') + 2)).toEqual([])
+    }),
+  )
+
+  it.effect('offers only the keys the braces do not hold yet', () =>
+    Effect.gen(function* () {
+      const held = helloAnchoring(`${anchor('Greeting')}{provides=greet }`)
+      expect(yield* complete(held, held.indexOf('greet ') + 6)).toEqual([
+        { label: 'kind', range: at(28, 28), text: 'kind=' },
+      ])
+    }),
+  )
+
+  it.effect('offers the kinds under the kind key, in quotes where a value needs them', () =>
+    Effect.gen(function* () {
+      const bare = helloAnchoring(`${anchor('Greeting')}{kind=}`)
+      expect(yield* complete(bare, bare.indexOf('kind=') + 5)).toEqual([
+        { label: 'To be settled', range: at(18, 18), text: '"To be settled"' },
+        { label: 'Module', range: at(18, 18), text: 'Module' },
+      ])
+      const quoted = helloAnchoring(`${anchor('Greeting')}{kind="To"}`)
+      expect(yield* complete(quoted, quoted.indexOf('"To') + 3)).toEqual([
+        { label: 'To be settled', range: at(19, 21), text: 'To be settled' },
+        { label: 'Module', range: at(19, 21), text: 'Module' },
+      ])
     }),
   )
 })
@@ -2841,7 +3965,7 @@ A loop may run through several looms. Each loom here is a chapter titled by its 
 
 ~
 
-Composing one section twice is no loop. `A` and `B` both compose `C`, and the tangle writes `C` once in each place. A reference composes nothing, so two sections that refer to each other raise nothing either.
+Composing one section twice is no loop. `A` and `B` both compose `C`, and the tangle writes `C` once in each place. A module anchor composes nothing, so two sections that each name the other as a module raise nothing either.
 
 =>
 
@@ -2886,13 +4010,13 @@ Composing one section twice is no loop. `A` and `B` both compose `C`, and the ta
           '# Main [main.ts]',
           '',
           '=>',
-          `${anchor('Helper')}{Reference}`,
+          `${anchor('Helper')}{Module}`,
           'const main = 1',
           '',
           '## Helper [helper.ts]',
           '',
           '=>',
-          `${anchor('Main')}{Reference}`,
+          `${anchor('Main')}{Module}`,
           'const helper = 1',
         ),
       }
@@ -2903,7 +4027,7 @@ Composing one section twice is no loop. `A` and `B` both compose `C`, and the ta
 
 ## Code that no file includes
 
-A section whose code no file includes is never used, and its heading carries a warning. A section an anchor composes is used, and so is one that writes a file. A corpus that writes no file at all is documentation, so its code raises nothing, and neither does the code of an unfinished chapter, one marked `Canvas` or `Planned`, nor a chapter written in prose, whose arrows carry a fault of their own. `unused` keeps the line and the message of each such warning.
+A section whose code no file includes is never used, and its heading carries a warning. A section an anchor composes is used, and so is one that writes a file. A corpus that writes no file at all is documentation, so its code raises nothing, and neither does the code of an unfinished chapter, one whose status is `Planned`, nor a chapter written in prose, whose arrows carry a fault of their own. `unused` keeps the line and the message of each such warning.
 
 =>
 
@@ -2953,7 +4077,7 @@ describe('code that no file includes', () => {
     Effect.gen(function* () {
       const files = {
         '/corpus/main.loom': lines('# Main [main.ts]', '', '=>', 'const main = 1'),
-        '/corpus/sketch.loom': withHelper(['---', 'Status: Canvas', '---', '', '# Sketch']),
+        '/corpus/sketch.loom': withHelper(['---', 'Status: Planned', '---', '', '# Sketch']),
       }
       expect(yield* unused(files, '/corpus/sketch.loom')).toEqual([])
     }),
@@ -3056,6 +4180,255 @@ describe('code in prose', () => {
   )
 })
 
+## A language no service serves
+
+A loom may use a language that no language service of its workspace serves. The compiler warns of the language where the loom first names it, in the frontmatter's `Language` field, in a heading's braces, or in a file whose extension belongs to the language. A file with no extension names the language its whole name stands for, and a file of plain text names none. It tangles the code all the same.
+
+`servingLayer` builds the compiler over a stand-in for `LanguagePackages` that serves the languages a case names. A stand-in that answers nothing stands for a workspace whose packages are not known. `unserved` keeps the line, the severity, and the message of each warning, and `unservedFault` writes the message for one language. The `recipe` loom names three languages that nothing serves: Lua for the chapter, and Bash and `sh` on two headings. Its sink writes a Lua file, which names no new language.
+
+=>
+
+const servingLayer = (
+  files: Record<string, string>,
+  served: Option.Option<ReadonlyArray<string>>,
+) =>
+  Layer.provide(
+    layerOf(files),
+    Layer.succeed(LanguagePackages, {
+      hold: () => Effect.void,
+      moduleSpecifier: () => Effect.succeed(Option.none()),
+      languagesFor: () => Effect.succeed(served),
+    }),
+  )
+
+const unservedFault = (language: string): string =>
+  `No language service of this workspace serves \`${language}\`, so the editor checks none of its code. The code tangles all the same. Turn the language on with \`loom add ${language}\`.`
+
+const unserved = (
+  files: Record<string, string>,
+  entry: string,
+  served: Option.Option<ReadonlyArray<string>> = Option.some(['typescript', 'javascript']),
+) =>
+  LoomCompiler.pipe(
+    Effect.flatMap((c) => c.diagnose(entry)),
+    Effect.provide(servingLayer(files, served)),
+    Effect.map((found) =>
+      found
+        .filter((d) => d.message.startsWith('No language service'))
+        .map((d) => ({ line: d.position.start.line, severity: d.severity, message: d.message })),
+    ),
+  )
+
+const recipe = lines(
+  '---',
+  'Language: Lua',
+  '---',
+  '',
+  '# A recipe [recipe.lua]',
+  '',
+  '=>',
+  'print("stir")',
+  '',
+  '## Installing it {Bash}',
+  '',
+  '=>',
+  'bun install',
+  '',
+  '## The same, in full {lang=sh}',
+  '',
+  '=>',
+  'bun install',
+)
+
+describe('a language no service serves', () => {
+  it.effect('warns of the chapter language and of each language a heading names', () =>
+    Effect.gen(function* () {
+      expect(yield* unserved({ '/corpus/recipe.loom': recipe }, '/corpus/recipe.loom')).toEqual([
+        { line: 2, severity: 'warning', message: unservedFault('lua') },
+        { line: 10, severity: 'warning', message: unservedFault('bash') },
+        { line: 15, severity: 'warning', message: unservedFault('sh') },
+      ])
+    }),
+  )
+
+  it.effect('tangles the code all the same', () =>
+    Effect.gen(function* () {
+      const files = yield* LoomCompiler.pipe(
+        Effect.flatMap((c) => c.tangle('/corpus/recipe.loom')),
+        Effect.provide(servingLayer({ '/corpus/recipe.loom': recipe }, Option.some([]))),
+      )
+      expect(files.length).toBe(1)
+      expect(files[0]!.content).toContain('print("stir")')
+    }),
+  )
+
+  it.effect('warns of the language a sink\'s extension belongs to, once for the loom', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/packaging.loom': lines(
+          '# The program [main.ts]',
+          '',
+          '=>',
+          'const main = 1',
+          '',
+          '## The manifest [package.json]',
+          '',
+          '=>',
+          '{ "name": "main" }',
+          '',
+          '## The compiler\'s settings [tsconfig.json]',
+          '',
+          '=>',
+          '{ "strict": true }',
+          '',
+          '## The read-me [README.md]',
+          '',
+          '=>',
+          'Programs written to be read.',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/packaging.loom')).toEqual([
+        { line: 6, severity: 'warning', message: unservedFault('json') },
+        { line: 16, severity: 'warning', message: unservedFault('markdown') },
+      ])
+    }),
+  )
+
+  it.effect('reads the language of the file a chapter\'s Package names', () =>
+    Effect.gen(function* () {
+      const chapterInto = (file: string) => ({
+        '/corpus/room.loom': lines(
+          '---',
+          `Package: ${file}`,
+          '---',
+          '',
+          '# A room {Tangle}',
+          '',
+          '=>',
+          'room = {}',
+        ),
+      })
+      expect(yield* unserved(chapterInto('src/room.lua'), '/corpus/room.loom')).toEqual([
+        { line: 2, severity: 'warning', message: unservedFault('lua') },
+      ])
+      expect(yield* unserved(chapterInto('src/room.ts'), '/corpus/room.loom')).toEqual([])
+      expect(yield* unserved(chapterInto('src/'), '/corpus/room.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('reads one language from every ignore file, and none from plain text', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/shipping.loom': lines(
+          '# The licence [LICENSE]',
+          '',
+          '=>',
+          'MIT',
+          '',
+          '## What git ignores [.gitignore]',
+          '',
+          '=>',
+          'node_modules',
+          '',
+          '## The image [docker/Dockerfile]',
+          '',
+          '=>',
+          'FROM oven/bun',
+          '',
+          '## The notes [notes.txt]',
+          '',
+          '=>',
+          'Shipped on a Friday.',
+          '',
+          '## What the image leaves out [.dockerignore]',
+          '',
+          '=>',
+          'node_modules',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/shipping.loom')).toEqual([
+        { line: 6, severity: 'warning', message: unservedFault('ignore') },
+        { line: 11, severity: 'warning', message: unservedFault('dockerfile') },
+      ])
+    }),
+  )
+
+  it.effect('reads a heading\'s own language before its sink\'s', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/notes.loom': lines('# Notes {TypeScript} [notes.txt]', '', '=>', 'const notes = 1'),
+      }
+      expect(yield* unserved(files, '/corpus/notes.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('keeps quiet about a language a service serves beside its own', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/script.loom': lines(
+          '---',
+          'Language: JavaScript',
+          '---',
+          '',
+          '# A script [script.mjs]',
+          '',
+          '=>',
+          'const main = 1',
+          '',
+          '## Typed {TypeScript}',
+          '',
+          '=>',
+          'const typed: number = 1',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/script.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('keeps quiet about prose, a kind, and code in no language', () =>
+    Effect.gen(function* () {
+      const files = {
+        '/corpus/notes.loom': lines(
+          '---',
+          'Language: Prose',
+          'Package: notes.ts',
+          '---',
+          '',
+          '# Notes',
+          '',
+          '## The module {Tangle}',
+          '',
+          '=>',
+          'const notes = 1',
+          '',
+          '## Plain {plaintext}',
+          '',
+          '=>',
+          'no language at all',
+        ),
+      }
+      expect(yield* unserved(files, '/corpus/notes.loom')).toEqual([])
+    }),
+  )
+
+  it.effect('judges nothing while the packages of the workspace are not known', () =>
+    Effect.gen(function* () {
+      const files = { '/corpus/recipe.loom': recipe }
+      expect(yield* unserved(files, '/corpus/recipe.loom', Option.none())).toEqual([])
+    }),
+  )
+
+  it.effect('judges nothing where the environment provides no packages', () =>
+    Effect.gen(function* () {
+      const found = yield* LoomCompiler.pipe(
+        Effect.flatMap((c) => c.diagnose('/corpus/recipe.loom')),
+        Effect.provide(layerOf({ '/corpus/recipe.loom': recipe })),
+      )
+      expect(found.filter((d) => d.message.startsWith('No language service'))).toEqual([])
+    }),
+  )
+})
+
 ## The cross-file anchor test file [test/CrossFileAnchor.test.ts]
 
 =>
@@ -3074,7 +4447,7 @@ describe('code in prose', () => {
 
 ::[Sections to be settled]
 
-::[Completing an anchor's label]
+::[Completing what an anchor's braces hold]
 
 ::[Brackets after an anchor]
 
@@ -3087,6 +4460,8 @@ describe('code in prose', () => {
 ::[Code that no file includes]
 
 ::[Code in prose]
+
+::[A language no service serves]
 
 ## Testing navigation within one loom
 
@@ -3101,7 +4476,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -3574,7 +4949,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)
@@ -3691,7 +5066,7 @@ import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { LoomMemo } from '../src/LoomMemo'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 
 const it = effectify(it_)

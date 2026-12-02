@@ -10,14 +10,14 @@ Language: TypeScript
 
 ## The heading weft
 
-A `HeadingWeft` is a `#`-heading line. Its `headingStart` records the level for the reader, and `title` is the optional trimmed text after the marker — the title names the section, normalised to an identifier. The `specifier` and the `sink` are optional too: the specifier is the language label `{Lang}`, the sink is the bracketed file `[file]`, and a heading may carry either, both, or neither. The classifier emits the weft with incomplete placeholders for the subtokens it has not recognised, and the tokeniser settles them.
+A `HeadingWeft` is a `#`-heading line. Its `headingStart` records the heading's level, and its optional `title` is the trimmed text after the marker, which names the section once normalised to an identifier. The `specifier` and the `sink` are optional too. The specifier is the pair of braces after the title, holding a label such as `{Bash}` or parameters such as `{kind=Tangle}`, and the sink is a file in square brackets, such as `[main.ts]`. A heading may carry either, both, or neither. The classifier emits the weft with placeholders for the subtokens it has not recognised, and the tokeniser settles them.
 
 =>
 
 export const HeadingWeftSchema = loomNode('HeadingWeft', {
   headingStart: HeadingStartTokenSchema,
   title: Schema.optional(HeadingTitleTokenSchema),
-  specifier: Schema.optional(SpecifierTokenSchema),
+  specifier: Schema.optional(Schema.Union([SpecifierTokenSchema, ParametersTokenSchema])),
   sink: Schema.optional(SinkTokenSchema),
 })
 export type HeadingWeft = typeof HeadingWeftSchema.Type
@@ -80,7 +80,7 @@ export type FenceWeft = typeof FenceWeftSchema.Type
 
 ## The frontmatter weft
 
-A `FrontmatterWeft` is one line of the frontmatter block: a fence, a line that names the loom's place, or a `key: value` field. One weft kind covers them all, and each line fills the slots it owns. A fence line fills `fence`. A `Part` line fills `part` and `partName`, a `Chapter` line fills `chapter` and `title`, and the joined `Part …, Chapter …` line fills `part`, `chapter`, and `title`. A `Discussion` line, alone or joined to its part, fills `discussion` in place of `chapter`. A trope chapter's line fills `trope` beside its chapter and title, a `Rooted in` line fills `rootedIn`, and an `Entries` line fills `entries`, one token for each chapter it names. A `Book` line fills `book`. A `Package` or `Language` line fills `key` and `value`.
+A `FrontmatterWeft` is one line of the frontmatter block: a fence, a line that names the loom's place, or a `key: value` field. One weft kind covers them all, and each line fills the slots it owns. A fence line fills `fence`. A `Part` line fills `part` and `partName`, a `Chapter` line fills `chapter` and `title`, and the joined `Part …, Chapter …` line fills `part`, `chapter`, and `title`. A `Discussion` line, alone or joined to its part, fills `discussion` in place of `chapter`. A line that names any other kind of loom, as `Tasks 1` does, fills `kind` in that place. A trope chapter's line fills `trope` beside its chapter and title, a `Rooted in` line fills `rootedIn`, and an `Entries` line fills `entries`, one token for each chapter it names. A `Book` line fills `book`. A `Package` or `Language` line fills `key` and `value`.
 
 One optional slot for each part of a line mirrors the heading weft, which carries its title, specifier, and sink the same way. The document builder gathers a file's frontmatter wefts into one `LoomFrontmatter`.
 
@@ -92,6 +92,7 @@ export const FrontmatterWeftSchema = loomNode('FrontmatterWeft', {
   partName: Schema.optional(FrontmatterPartNameTokenSchema),
   chapter: Schema.optional(FrontmatterChapterTokenSchema),
   discussion: Schema.optional(FrontmatterDiscussionTokenSchema),
+  kind: Schema.optional(FrontmatterKindTokenSchema),
   trope: Schema.optional(FrontmatterTropeTokenSchema),
   rootedIn: Schema.optional(FrontmatterTropeTokenSchema),
   entries: Schema.optional(Schema.Array(FrontmatterEntryTokenSchema)),
@@ -115,7 +116,7 @@ export type DividerWeft = typeof DividerWeftSchema.Type
 
 ## The weft unions
 
-`LoomWeft` is the union of every weft kind — the tokeniser's stream element. `SectionBodyWeft` is the narrower union the grammar admits inside a section body: arrow, code, fence, tilde, and prose, in the forward-only order the classifier enforces.
+`LoomWeft` is the union of every weft kind. The classifier and the tokeniser each give a list of them, one weft for each line. `SectionBodyWeft` is the narrower union the grammar admits inside a section body: arrow, code, fence, tilde, and prose, in the forward-only order the classifier enforces.
 
 =>
 
@@ -143,43 +144,60 @@ export type SectionBodyWeft = typeof SectionBodyWeftSchema.Type
 
 ~
 
-`boxOf` reads the `Box` token a weft carries. Only a preamble weft or a prose weft can carry one, so every other weft has none.
+`boxOf` reads the `Box` token a weft carries. Only a preamble weft or a prose weft can carry one, so every other weft has none. `boxOf` runs for every line of every loom, so its match is built once, when the module loads, and `boxOf` is the function that match gives.
 
 =>
 
-export const boxOf = (weft: LoomWeft): Option.Option<BoxToken> =>
-  Match.value(weft).pipe(
-    Match.when({ type: 'PreambleWeft' }, (line) => Option.fromNullishOr(line.box)),
-    Match.when({ type: 'ProseWeft' }, (line) => Option.fromNullishOr(line.box)),
-    Match.orElse(() => Option.none<BoxToken>()),
-  )
+export const boxOf: (weft: LoomWeft) => Option.Option<BoxToken> = byTypeOr<LoomWeft>()(
+  {
+    PreambleWeft: (line) => Option.fromNullishOr(line.box),
+    ProseWeft: (line) => Option.fromNullishOr(line.box),
+  },
+  () => Option.none<BoxToken>(),
+)
 
 ~
 
-A box spans many lines, so a pass that reads wefts one at a time keeps a flag that says whether a box is open, and `nextBox` moves the flag past one weft. A line that opens a box sets it, a line that closes the box clears it, and a stray leaves it as it was, since a stray opens and closes nothing. So does a weft that carries no box. The classifier keeps the flag to mark the lines that close a box, and the tokeniser keeps it because no quote opens inside a box.
+An anchor stands in prose, where it is a link a reader follows, or in code, where it composes its section, and the line it is written on says which. `standingOf` reads a line's place. A line of a preamble, a tilde's own line, and a line after a tilde are prose. An arrow's line, a line of code, and a fence are code.
 
 =>
+
+export const standingOf: (weft: PreambleWeft | SectionBodyWeft) => Standing = byType<PreambleWeft | SectionBodyWeft>()({
+  PreambleWeft: (): Standing => 'prose',
+  TildeWeft: (): Standing => 'prose',
+  ProseWeft: (): Standing => 'prose',
+  ArrowWeft: (): Standing => 'code',
+  CodeWeft: (): Standing => 'code',
+  FenceWeft: (): Standing => 'code',
+})
+
+~
+
+A box spans many lines, so a pass that reads wefts one at a time keeps a flag that says whether a box is open, and `nextBox` moves the flag past one weft. A line that opens a box sets it, a line that closes the box clears it, and a stray leaves it as it was, since a stray opens and closes nothing. So does a weft that carries no box. The classifier keeps the flag to mark the lines that close a box, and the tokeniser keeps it because no quote opens inside a box. `openAfter` reads the flag after a box line, by the side the line stands on.
+
+=>
+
+const openAfter = Match.fn((_inBox: boolean, side: BoxToken['side']) => side).pipe(
+  Match.when('open', () => true),
+  Match.when('close', () => false),
+  Match.when('stray', (_side, inBox) => inBox),
+  Match.exhaustive,
+)
 
 export const nextBox = (inBox: boolean, weft: LoomWeft): boolean =>
   Option.match(boxOf(weft), {
     onNone: () => inBox,
-    onSome: (box) =>
-      Match.value(box.side).pipe(
-        Match.when('open', () => true),
-        Match.when('close', () => false),
-        Match.when('stray', () => inBox),
-        Match.exhaustive,
-      ),
+    onSome: (box) => openAfter(inBox, box.side),
   })
 
 ## What this module draws on
 
-Each weft is a `loomNode` built from Effect's `Schema`; its subtokens are the heading, arrow, tilde, code, prose, fence, box, divider, specifier, sink, warp, and anchor schemas from `LoomTokens`. `Match` and `Option` read the box a weft carries and follow whether a box is open.
+Each weft is a `loomNode` built from Effect's `Schema`; its subtokens are the heading, arrow, tilde, code, prose, fence, box, divider, specifier, sink, warp, and anchor schemas from `LoomTokens`. `byType` and `byTypeOr` from the foundation read the box a weft carries and where a weft stands, and `Match` and `Option` follow whether a box is open.
 
 =>
 
 import { Match, Option, Schema } from 'effect'
-import { loomNode } from '#ast/LoomNode'
+import { byType, byTypeOr, loomNode } from '#ast/LoomNode'
 import {
   ArrowTokenSchema,
   type BoxToken,
@@ -191,6 +209,7 @@ import {
   FrontmatterBookTokenSchema,
   FrontmatterChapterTokenSchema,
   FrontmatterDiscussionTokenSchema,
+  FrontmatterKindTokenSchema,
   FrontmatterTropeTokenSchema,
   FrontmatterEntryTokenSchema,
   FrontmatterFenceTokenSchema,
@@ -201,9 +220,11 @@ import {
   FrontmatterValueTokenSchema,
   HeadingStartTokenSchema,
   HeadingTitleTokenSchema,
+  ParametersTokenSchema,
   ProseTokenSchema,
   SinkTokenSchema,
   SpecifierTokenSchema,
+  type Standing,
   TildeTokenSchema,
   WarpAnchorTokenSchema,
   WarpTokenSchema,

@@ -1,13 +1,14 @@
 import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
-import { Array, Effect, Layer, Option } from 'effect'
+import { Effect, Layer, Option } from 'effect'
 import { dirname, relative } from 'node:path'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
+import { refusedBy } from '#ast/LoomFailure'
 import { LoomDiskCache } from '../src/LoomDiskCache'
 import { LanguagePackages, type LanguagePackagesApi } from '../src/LanguagePackages'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
@@ -15,13 +16,14 @@ const lines = (...all: ReadonlyArray<string>): string => `${all.join('\n')}\n`
 
 const anchor = (name: string): string => `::${'['}${name}]`
 
-const reference = (name: string, file = ''): string =>
-  `${anchor(name)}${file === '' ? '' : `(${file})`}{Reference}`
+const moduleAnchor = (name: string, file = ''): string =>
+  `${anchor(name)}${file === '' ? '' : `(${file})`}{Module}`
 
 const plainPaths: LanguagePackagesApi = {
   hold: () => Effect.void,
   moduleSpecifier: (request) =>
     Effect.succeed(Option.some(`'./${relative(dirname(request.from), request.to)}'`)),
+  languagesFor: () => Effect.succeed(Option.some(['typescript'])),
 }
 
 const sourceOf = (files: Record<string, string>) => ({
@@ -67,7 +69,7 @@ const room = lines(
   'export const roomBuilder = { createNewRoom: () => ({ ghosts: 0 }) }',
 )
 
-const interiorWith = (reference: string): string =>
+const interiorWith = (specifier: string): string =>
   lines(
     '---',
     'Language: TypeScript',
@@ -78,7 +80,7 @@ const interiorWith = (reference: string): string =>
     '',
     '=>',
     '',
-    `import { roomBuilder } from ${reference}`,
+    `import { roomBuilder } from ${specifier}`,
     '',
     'export const spookyRoom = roomBuilder.createNewRoom()',
   )
@@ -100,15 +102,15 @@ const diagnosed = (files: Record<string, string>, entry: string) =>
   )
 
 const messagesOf = (files: Record<string, string>, entry: string) =>
-  Effect.map(diagnosed(files, entry), (found) => Array.map(found, (one) => one.message))
+  Effect.map(diagnosed(files, entry), (found) => found.map((one) => one.message))
 
-describe('an anchor of the Reference kind refers to the module', () => {
+describe('an anchor of the Module kind names its module', () => {
   it.effect('writes the path to the file the name finds', () =>
     Effect.gen(function* () {
       const files = yield* tangled(
         {
           '/corpus/room.loom': room,
-          '/corpus/interior.loom': interiorWith(reference("Room's 2d system")),
+          '/corpus/interior.loom': interiorWith(moduleAnchor("Room's 2d system")),
         },
         '/corpus/interior.loom',
       )
@@ -159,11 +161,11 @@ const rooms = lines(
   'export const roomBuilder = { createNewRoom: () => ({ open: true }) }',
 )
 
-describe('a reference picks one of the files a chapter emits', () => {
+describe('a module anchor picks one of the files a chapter emits', () => {
   it.effect('asks for a file when the chapter emits several', () =>
     Effect.gen(function* () {
       const found = yield* diagnosed(
-        { '/corpus/rooms.loom': rooms, '/corpus/interior.loom': interiorWith(reference('Rooms')) },
+        { '/corpus/rooms.loom': rooms, '/corpus/interior.loom': interiorWith(moduleAnchor('Rooms')) },
         '/corpus/interior.loom',
       )
       expect(found.map((one) => one.message)).toEqual([
@@ -178,7 +180,7 @@ describe('a reference picks one of the files a chapter emits', () => {
       const files = yield* tangled(
         {
           '/corpus/rooms.loom': rooms,
-          '/corpus/interior.loom': interiorWith(reference('Rooms', 'door.ts')),
+          '/corpus/interior.loom': interiorWith(moduleAnchor('Rooms', 'door.ts')),
         },
         '/corpus/interior.loom',
       )
@@ -192,7 +194,7 @@ describe('a reference picks one of the files a chapter emits', () => {
         yield* messagesOf(
           {
             '/corpus/rooms.loom': rooms,
-            '/corpus/interior.loom': interiorWith(reference('Rooms', 'window.ts')),
+            '/corpus/interior.loom': interiorWith(moduleAnchor('Rooms', 'window.ts')),
           },
           '/corpus/interior.loom',
         ),
@@ -240,7 +242,7 @@ const importingHelpers = (composed: boolean): string =>
     '=>',
     '',
     ...(composed ? [anchor('Utilities, Helpers'), ''] : []),
-    `import { helper } from ${reference('Utilities, Helpers')}`,
+    `import { helper } from ${moduleAnchor('Utilities, Helpers')}`,
   )
 
 describe('a section with no sink names the file it lands in', () => {
@@ -266,7 +268,7 @@ describe('a section with no sink names the file it lands in', () => {
           '/corpus/interior.loom',
         ),
       ).toEqual([
-        '`Utilities, Helpers` has no sink and lands in no file, so no path can name it. Take `Reference` off the anchor and move it out of the import, so it composes the section.',
+        '`Utilities, Helpers` has no sink and lands in no file, so no path can name it. Take `Module` off the anchor and move it out of the import, so it composes the section.',
       ])
       expect(
         yield* messagesOf(
@@ -274,18 +276,18 @@ describe('a section with no sink names the file it lands in', () => {
           '/corpus/interior.loom',
         ),
       ).toEqual([
-        '`Utilities, Helpers` lands in the file this reference stands in, so no path can name it. Take `Reference` off the anchor and move it out of the import, so it composes the section.',
+        '`Utilities, Helpers` lands in the file this anchor stands in, so no path can name it. Take `Module` off the anchor and move it out of the import, so it composes the section.',
       ])
     }),
   )
 })
 
-describe('a reference waits for a module nobody has written', () => {
+describe('a module anchor waits for a module nobody has written', () => {
   it.effect('reports a name that finds nothing', () =>
     Effect.gen(function* () {
       expect(
         yield* messagesOf(
-          { '/corpus/interior.loom': interiorWith(reference('Nowhere')) },
+          { '/corpus/interior.loom': interiorWith(moduleAnchor('Nowhere')) },
           '/corpus/interior.loom',
         ),
       ).toEqual([
@@ -298,15 +300,15 @@ describe('a reference waits for a module nobody has written', () => {
     Effect.gen(function* () {
       const files = {
         '/corpus/interior.loom': interiorWith(
-          `${anchor('Nowhere')}{kind=Reference provides=roomBuilder}`,
+          `${anchor('Nowhere')}{kind=Module provides=roomBuilder}`,
         ),
       }
       const found = yield* diagnosed(files, '/corpus/interior.loom')
       expect(found.map((one) => [one.severity, one.message])).toEqual([
-        ['info', 'Nothing is called `Nowhere` yet, so this reference names no module.'],
+        ['info', 'Nothing is called `Nowhere` yet, so this anchor names no module.'],
       ])
       const refusal = yield* Effect.flip(tangled(files, '/corpus/interior.loom'))
-      expect(refusal.message).toContain('Nothing is called `Nowhere` yet')
+      expect(refusedBy(refusal).join('\n')).toContain('Nothing is called `Nowhere` yet')
     }),
   )
 })
@@ -324,6 +326,16 @@ describe('a heading marks the file it writes once', () => {
     }),
   )
 
+  it.effect('keeps the other parameters when the fix removes the kind', () =>
+    Effect.gen(function* () {
+      const text = lines('---', 'Language: TypeScript', '---', '', '# Room {kind=Tangle lang=typescript}[room.ts]', '', '=>', '', 'export const r = 1')
+      const found = yield* diagnosed({ '/corpus/room.loom': text }, '/corpus/room.loom')
+      const fault = found.find((one) => one.message.startsWith('The sink `[room.ts]`'))
+      const at = fault!.fixes![0]!.at!
+      expect(text.slice(at.start.offset, at.end.offset)).toBe('kind=Tangle ')
+    }),
+  )
+
   it.effect('faults a {Tangle} whose Package names a folder', () =>
     Effect.gen(function* () {
       const text = lines('---', 'Language: TypeScript', 'Package: out/', '---', '', '# Room {Tangle}', '', '=>', '', 'export const r = 1')
@@ -338,7 +350,7 @@ describe('the editor sees the path the tangle writes', () => {
   const files = {
     '/corpus/room.loom': room,
     '/corpus/interior.loom': interiorWith(
-      `${anchor("Room's 2d system")}{kind=Reference provides=roomBuilder}`,
+      `${anchor("Room's 2d system")}{kind=Module provides=roomBuilder}`,
     ),
   }
 
@@ -355,7 +367,7 @@ describe('the editor sees the path the tangle writes', () => {
     }).pipe(Effect.provide(compilerOver(files))),
   )
 
-  it.effect('holds a contract over the file a reference names', () =>
+  it.effect('holds a contract over the file a module anchor names', () =>
     Effect.gen(function* () {
       const compiler = yield* LoomCompiler
       const [contract] = yield* compiler.contracts('/corpus/interior.loom')
@@ -370,12 +382,13 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { FileSystemEnvironment } from '../src/WorkspaceSource'
+import { FileSystemEnvironment } from '../src/FileSystemSource'
+import { LanguagePackagesFromStore } from '../src/LanguagePackagesFromStore'
 import { serviceStore } from './store'
 import { type LanguageService } from '@athrio/loom-lang-services/LanguageService'
 
 const onDisk = LoomCompiler.layer.pipe(
-  Layer.provideMerge(LanguagePackages.layer),
+  Layer.provideMerge(LanguagePackagesFromStore),
   Layer.provideMerge(DocumentSource.layer),
   Layer.provideMerge(FileSystemEnvironment),
   Layer.provideMerge(LoomConfig.layer),
@@ -393,7 +406,7 @@ const workspaceWith = (looms: Record<string, string>): string => {
   return workspace
 }
 
-describe('the TypeScript service writes a reference end to end', () => {
+describe('the TypeScript service writes a module anchor end to end', () => {
   let teardown: () => void = () => undefined
   beforeAll(() => {
     teardown = serviceStore()
@@ -406,11 +419,28 @@ describe('the TypeScript service writes a reference end to end', () => {
       Effect.gen(function* () {
         const workspace = workspaceWith({
           'room.loom': room,
-          'interior.loom': interiorWith(reference("Room's 2d system")),
+          'interior.loom': interiorWith(moduleAnchor("Room's 2d system")),
         })
         const compiler = yield* LoomCompiler
         const files = yield* compiler.tangle(join(workspace, 'corpus', 'interior.loom'))
         expect(files[0]!.content).toContain("import { roomBuilder } from './room.js'")
+      }).pipe(Effect.provide(onDisk)),
+    60_000,
+  )
+
+  it.effect(
+    'serves JavaScript beside TypeScript, and no other language',
+    () =>
+      Effect.gen(function* () {
+        const workspace = workspaceWith({})
+        const packages = yield* LanguagePackages
+        const served = yield* packages.languagesFor(join(workspace, 'corpus', 'room.loom'))
+        expect(Option.map(served, (languages) => languages.includes('javascript'))).toEqual(
+          Option.some(true),
+        )
+        expect(Option.map(served, (languages) => languages.includes('lua'))).toEqual(
+          Option.some(false),
+        )
       }).pipe(Effect.provide(onDisk)),
     60_000,
   )
@@ -438,6 +468,29 @@ describe('the held layer answers from the packages the server holds', () => {
       expect(yield* packages.moduleSpecifier(request)).toEqual(Option.none())
       yield* packages.hold(workspace, [answering])
       expect(yield* packages.moduleSpecifier(request)).toEqual(Option.some("'./a.js'"))
-    }).pipe(Effect.provide(LanguagePackages.held.pipe(Layer.provide(LoomConfig.layer)))),
+    }).pipe(Effect.provide(
+      LanguagePackages.layer.pipe(
+        Layer.provide(FileSystemEnvironment),
+        Layer.provide(LoomConfig.layer),
+      ),
+    )),
+  )
+
+  it.effect('names the languages its packages serve, once it holds them', () =>
+    Effect.gen(function* () {
+      const workspace = workspaceWith({})
+      const bare = realpathSync(mkdtempSync(join(tmpdir(), 'loom-bare-')))
+      const packages = yield* LanguagePackages
+      const loom = join(workspace, 'corpus', 'b.loom')
+      expect(yield* packages.languagesFor(loom)).toEqual(Option.none())
+      yield* packages.hold(workspace, [{ ...answering, extensions: ['.ts', '.tsx', '.mts'] }])
+      expect(yield* packages.languagesFor(loom)).toEqual(Option.some(['typescript', 'tsx']))
+      expect(yield* packages.languagesFor(join(bare, 'b.loom'))).toEqual(Option.none())
+    }).pipe(Effect.provide(
+      LanguagePackages.layer.pipe(
+        Layer.provide(FileSystemEnvironment),
+        Layer.provide(LoomConfig.layer),
+      ),
+    )),
   )
 })

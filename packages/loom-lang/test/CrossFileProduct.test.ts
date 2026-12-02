@@ -6,13 +6,14 @@ import { afterAll, beforeAll, describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 const it = effectify(it_)
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { DiskCache } from '../src/DiskCache'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import { LoomFormatter } from '../src/LoomFormatter'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { loomLanguagePlugin, loomServicePlugins } from '../src/LoomLanguagePlugin'
+import { servicesFromStore } from '../src/ServicesFromStore'
 import { serviceStore, classicSdk } from './store'
 
 // End-to-end through Volar, across two .loom files. library.loom exports `greet`
@@ -74,14 +75,14 @@ const checkerFor = async (entry: string) => {
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer, configMock).pipe(
       Layer.provideMerge(DocumentSource.layer),
-      Layer.provide(LoomDiskCache.layer),
+      Layer.provide(DiskCache),
       Layer.provideMerge(FileSystemSource),
       Layer.provideMerge(settingsMock),
       Layer.provide(configMock),
     ),
   )
   const servicePlugins = await runtime.runPromise(
-    loomServicePlugins(runtime, classicSdk(ts), entry),
+    loomServicePlugins(runtime, classicSdk(ts), servicesFromStore, entry),
   )
   return createTypeScriptInferredChecker(
     [loomLanguagePlugin(runtime)],

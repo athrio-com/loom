@@ -1,10 +1,17 @@
 import type { CodeMapping, VirtualCode } from '@volar/language-core'
 import { Array, Context, Data, Effect, Layer, Match, Option, pipe, Record, Ref } from 'effect'
-import { join, sep } from 'node:path'
+import { memoize } from 'effect/Function'
+import { isAbsolute, join, sep } from 'node:path'
 import type * as ts from 'typescript'
-import { type Diagnostic, type Health, type Position } from '@athrio/loom-ast/LoomNode'
+import { type Diagnostic, type Health, type Position, byType } from '@athrio/loom-ast/LoomNode'
+import type { LoomFrontmatter, LoomSection } from '@athrio/loom-ast/LoomAst'
 import { type LoomWeft } from '@athrio/loom-ast/Weft'
-import { LoomCorpusAstBuilder, type ReadError, type Source } from '#ast/LoomCorpusAstBuilder'
+import {
+  LoomCorpusAstBuilder,
+  type ParsedLoom,
+  type ReadError,
+  type Source,
+} from '#ast/LoomCorpusAstBuilder'
 import {
   catalogueOf,
   type Catalogue,
@@ -22,12 +29,17 @@ import {
   conceptSymbolsIn,
   hintsAt,
   hoverAt,
-  labelSlotAt,
+  type CorpusHover,
+  isTropeEntry,
+  bearerAt,
+  keyAt,
   linksOf,
   moduleDiagnostics,
   namesakesOf,
   reachable,
   referencesAt,
+  referencesOf,
+  referenceTrails,
   renameAt,
   renameRangeAt,
   navigationRangeAt,
@@ -49,24 +61,34 @@ import {
   SpecifierUnknown,
   StaleSummary,
   UnopenedBook,
+  UnresolvedReference,
+  UnservedLanguage,
   UnresolvedLink,
   UnwrittenLoom,
   UnsettledTrope,
   UnsettledModule,
   UnsettledSection,
 } from '#ast/LoomFault'
+import { broke, describe, lineOf } from '#ast/LoomFailure'
 import {
   compositionCycles,
   crossFileFaults,
-  holdsReferences,
+  extensionLanguage,
+  holdsModuleRefs,
   type Landing,
   landingOf,
-  Referred,
-  referredFileOf,
+  ModuleFile,
+  moduleFileOf,
+  singleFile,
   unusedSections,
   usedSections,
 } from '#ast/ProductBuilder'
-import { anchorKinds } from '@athrio/loom-ast/LoomTokens'
+import {
+  eachType,
+  headingLangToken,
+  keyType,
+  type ScalarType,
+} from '@athrio/loom-ast/LoomTokens'
 import { type Code, keyOf, type Part } from '@athrio/loom-ast/ProductAst'
 import {
   type ComposedFile,
@@ -74,26 +96,67 @@ import {
   type FrameContract,
   type FrameBox,
   type FrameEdit,
+  type FrameApproval,
+  type FrameFix,
   type FrameHint,
   type FrameHover,
   type FrameLocation,
+  type FrameMove,
   type FrameSymbol,
   type FrameToken,
   type PromisedName,
   type ServiceError,
   type SpecifierRequest,
 } from '@athrio/loom-lang-services/LanguageService'
-import { normaliseTitle } from '#ast/WeftTokeniser'
-import { type DeclaredKind, declaredKindsOf, kindFaults } from '#ast/DeclaredKinds'
+import { type BraceSlot, normaliseTitle, slotAt, type Wanted } from '#ast/WeftTokeniser'
+import {
+  type Declarations,
+  type DeclaredKinds,
+  declaredIn,
+  declaredKindsOf,
+  keyCard,
+  kindFaults,
+  noDeclarations,
+  tropeIn,
+  tropeOf,
+  tropesOf,
+} from '#ast/DeclaredKinds'
+import {
+  type Declared,
+  namedKind,
+  nothingDeclared,
+  type Taken,
+  takenBy,
+} from '#ast/LoomDocumentBuilder'
+import {
+  type Approval,
+  approvalsAt,
+  approvedRelations,
+  chosenRelations,
+  driftFaults,
+  type KeptRelation,
+  type Relation,
+  relationsOf,
+} from '#ast/Relations'
 import { TropePackages } from './TropePackages'
 import { boundariesOf, boundaryFaults } from '#ast/TropeBoundaries'
+import {
+  type ConceptFix,
+  conceptReferencesAt,
+  linksAt,
+  movesAt,
+  recognisedDefinitionAt,
+  recognisedHoverAt,
+  recognisedRangeAt,
+  vocabulariesIn,
+} from '#ast/ConceptScope'
 import {
   contractsIn,
   fromCode,
   fromProduct,
   noSpecifiers,
-  type Reference,
-  referencesIn,
+  type HeldModuleRef,
+  moduleRefsIn,
   type Specifiers,
   type Unsettled,
   unsettledIn,
@@ -105,10 +168,16 @@ import {
 import { type LoomVirtualCode, type Mapping } from '@athrio/loom-ast/LoomVirtualCode'
 import { profileOf, symbolsOf } from '@athrio/loom-ast/LoomSymbol'
 import { LoomMemo } from './LoomMemo'
-import { LoomDiskCache } from './LoomDiskCache'
-import { WorkspaceSettings } from './WorkspaceSettings'
-import { WorkspaceSource } from './WorkspaceSource'
+import { type Built, declaredKey, LoomDiskCache } from './LoomDiskCache'
+import { type BuildSettings, WorkspaceSettings } from './WorkspaceSettings'
+import {
+  type PlaceOf,
+  type RelationsNotKept,
+  type StorageTakesNoWrite,
+  WorkspaceSource,
+} from './WorkspaceSource'
 import { LanguagePackages } from './LanguagePackages'
+import { buildContents, type TableOfContents } from './weave/TableOfContentsBuilder'
 import { WeaveBuilder } from './weave/WeaveBuilder'
 import { type WovenCorpus } from './weave/WovenCorpus'
 
@@ -116,8 +185,39 @@ type Modules = ReadonlyMap<Location, LoomModule>
 
 const scopedTo = (modules: Modules, paths: ReadonlyArray<Location>): Modules => {
   const keep = new Set(paths)
-  return new Map(Array.filter(Array.fromIterable(modules), ([p]) => keep.has(p)))
+  return new Map(Array.fromIterable(modules).filter(([p]) => keep.has(p)))
 }
+
+type Corpus = { readonly modules: Modules; readonly kinds: DeclaredKinds }
+
+type KeptCorpus = {
+  readonly held: Modules
+  readonly installed: Declarations
+  readonly corpus: Corpus
+}
+
+const sameModules = (one: Modules, other: Modules): boolean =>
+  one.size === other.size &&
+  Array.zip(Array.fromIterable(one), Array.fromIterable(other)).every(
+    ([[path, module], [otherPath, otherModule]]) => path === otherPath && module === otherModule,
+  )
+
+const without = (modules: Modules, paths: ReadonlyArray<Location>): Modules => {
+  const drop = new Set(paths)
+  return new Map(Array.fromIterable(modules).filter(([p]) => !drop.has(p)))
+}
+
+const inTrope = (module: LoomModule): boolean => Option.isSome(tropeOf(module))
+
+type Waiting = { readonly loom: ParsedLoom; readonly settings: BuildSettings }
+
+const wasBuiltWith =
+  (wanted: Option.Option<Declared>) =>
+  (kept: Built): boolean =>
+    Option.match(wanted, {
+      onNone: () => true,
+      onSome: (declared) => kept.builtAs === declaredKey(declared),
+    })
 
 const entryOf = (
   modules: Modules,
@@ -138,14 +238,14 @@ const namesakeFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray
         DuplicateName({
           name: title.source,
           sibling: 'chapter',
-          where: Array.join(Array.map(looms, loomName), ', '),
+          where: looms.map(loomName).join(', '),
         }),
         title.position,
       ).diagnostics,
   })
 
 const linkFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Diagnostic> =>
-  Array.flatMap(linksOf(module), (link) => {
+  linksOf(module).flatMap((link) => {
     const trails = anchorTrails(catalogue, module.path, link)
     return Array.match(trails, {
       onEmpty: () =>
@@ -164,6 +264,30 @@ const linkFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Dia
     })
   })
 
+const referenceFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Diagnostic> =>
+  referencesOf(module)
+    .filter((held) => !isTropeEntry(held))
+    .flatMap((held) =>
+      Array.match(referenceTrails(catalogue, module.path, held), {
+        onEmpty: () =>
+          faulty(
+            UnresolvedReference({ key: held.key, name: held.value.value }),
+            held.value.position,
+          ).diagnostics,
+        onNonEmpty: (all) =>
+          all.length === 1
+            ? []
+            : faulty(
+                AmbiguousAnchor({
+                  name: held.value.value,
+                  count: all.length,
+                  paths: pathsTo(catalogue, module.path, all),
+                }),
+                held.value.position,
+              ).diagnostics,
+      }),
+    )
+
 const bookFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Diagnostic> => [
   ...Option.match(bookTwinsOf(catalogue, module), {
     onNone: (): ReadonlyArray<Diagnostic> => [],
@@ -172,7 +296,7 @@ const bookFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Dia
         DuplicateName({
           name: title.source,
           sibling: 'book',
-          where: Array.join(Array.map(looms, loomName), ', '),
+          where: looms.map(loomName).join(', '),
         }),
         title.position,
       ).diagnostics,
@@ -182,6 +306,61 @@ const bookFaults = (catalogue: Catalogue, module: LoomModule): ReadonlyArray<Dia
     onSome: (line) => faulty(UnopenedBook({ name: line.value }), line.position).diagnostics,
   }),
 ]
+
+type NamedLanguage = { readonly language: string; readonly position: Position }
+
+type Wording = { readonly value: string; readonly position: Position }
+
+const ownLanguages: ReadonlyArray<string> = ['loom', 'prose', 'plaintext']
+
+const namedLanguage = (written: Wording): NamedLanguage => ({
+  language: written.value.trim().toLowerCase(),
+  position: written.position,
+})
+
+const fileLanguage = (file: Wording): NamedLanguage => ({
+  language: extensionLanguage(file.value),
+  position: file.position,
+})
+
+const sectionLanguageAt = (section: LoomSection): Option.Option<NamedLanguage> =>
+  pipe(
+    Option.fromNullishOr(section.heading.specifier),
+    Option.flatMap(headingLangToken),
+    Option.map(namedLanguage),
+    Option.orElse(() =>
+      Option.map(Option.fromNullishOr(section.heading.sink), (sink) => fileLanguage(sink.file)),
+    ),
+  )
+
+const namedLanguages = (module: LoomModule): ReadonlyArray<NamedLanguage> =>
+  pipe(
+    [
+      Option.map(Option.fromNullishOr(module.doc.frontmatter?.language), namedLanguage),
+      Option.flatMap(Option.fromNullishOr(module.doc.frontmatter?.package), (named) =>
+        Option.map(singleFile(Option.some(named.value)), () => fileLanguage(named)),
+      ),
+      ...module.doc.sections.map(sectionLanguageAt),
+    ],
+    Array.getSomes,
+    Array.dedupeWith((one, other) => one.language === other.language),
+  )
+
+const languageFaults = (
+  served: Option.Option<ReadonlyArray<string>>,
+  module: LoomModule,
+): ReadonlyArray<Diagnostic> =>
+  Option.match(served, {
+    onNone: (): ReadonlyArray<Diagnostic> => [],
+    onSome: (languages) => {
+      const servedHere = [...ownLanguages, ...languages]
+      return namedLanguages(module)
+        .filter(({ language }) => !Array.contains(servedHere, language))
+        .flatMap(
+          ({ language, position }) => faulty(UnservedLanguage({ language }), position).diagnostics,
+        )
+    },
+  })
 
 const boxNoticeHealth = (notice: BoxNotice): Health =>
   BoxNotice.$match(notice, {
@@ -199,12 +378,16 @@ const boxNoticeHealth = (notice: BoxNotice): Health =>
       faulty(StaleSummary({ of, name: title, summary, at: body }), name.position),
   })
 
-const corpusDiagnostics = (modules: Modules, installed: ReadonlyArray<DeclaredKind>) => {
+const corpusDiagnostics = (
+  modules: Modules,
+  kinds: DeclaredKinds,
+  relations: ReadonlyArray<KeptRelation>,
+  served: Option.Option<ReadonlyArray<string>>,
+) => {
   const catalogue = catalogueOf(modules)
-  const landing = landingOf(catalogue, modules)
-  const kinds = declaredKindsOf(modules, catalogue, installed)
-  const boundaries = boundariesOf(modules, catalogue, kinds.tropes)
-  const used = usedSections(catalogue, modules)
+  const landing = landingOf(modules)
+  const boundaries = boundariesOf(modules, catalogue, tropesOf(modules))
+  const used = usedSections(modules)
   return (module: LoomModule): ReadonlyArray<Diagnostic> => [
     ...moduleDiagnostics(module),
     ...crossFileFaults(catalogue, modules, module, landing),
@@ -213,14 +396,18 @@ const corpusDiagnostics = (modules: Modules, installed: ReadonlyArray<DeclaredKi
     ...namesakeFaults(catalogue, module),
     ...bookFaults(catalogue, module),
     ...linkFaults(catalogue, module),
+    ...referenceFaults(catalogue, module),
     ...kindFaults(kinds, module),
+    ...driftFaults(catalogue, module, relations),
+    ...languageFaults(served, module),
     ...boundaryFaults(boundaries, catalogue, modules, module),
-    ...Array.flatMap(
-      boxNoticesIn({ modules }, module),
-      (notice) => boxNoticeHealth(notice).diagnostics,
-    ),
+    ...boxNoticesIn({ modules }, module).flatMap((notice) => boxNoticeHealth(notice).diagnostics),
   ]
 }
+
+const tangleFaults: (corpus: Corpus) => (module: LoomModule) => ReadonlyArray<Diagnostic> = memoize(
+  (corpus: Corpus) => memoize(corpusDiagnostics(corpus.modules, corpus.kinds, [], Option.none())),
+)
 
 export interface TangledFile {
   readonly section: string
@@ -236,7 +423,7 @@ interface Resolved {
 const resolveSinks = (
   modules: Modules,
   entry: Location,
-  placeOf: (loom: Location, sink: string) => Effect.Effect<Location>,
+  placesOf: (looms: ReadonlyArray<Location>) => Effect.Effect<PlaceOf>,
   written: WrittenFor,
 ): Effect.Effect<Resolved> =>
   pipe(
@@ -245,11 +432,12 @@ const resolveSinks = (
       onNone: () => Effect.succeed<Resolved>({ files: [], unwritten: [] }),
       onSome: (module) => {
         const catalogue = catalogueOf(modules)
-        const landing = landingOf(catalogue, modules)
-        return Effect.forEach(module.product.files, (file) =>
-          placeOf(entry, file.path).pipe(
-            Effect.flatMap((path) =>
-              written(modules, catalogue, landing, file.code, path).pipe(
+        const landing = landingOf(modules)
+        return placesOf([entry]).pipe(
+          Effect.flatMap((placeOf) =>
+            Effect.forEach(module.product.files, (file) => {
+              const path = placeOf(entry, file.path)
+              return written(modules, catalogue, landing, file.code, path).pipe(
                 Effect.map((paths) => ({
                   file: {
                     section: file.code.origin.name,
@@ -258,13 +446,13 @@ const resolveSinks = (
                   },
                   unwritten: paths.unwritten,
                 })),
-              ),
-            ),
+              )
+            }),
           ),
         ).pipe(
           Effect.map((each) => ({
-            files: Array.map(each, (one) => one.file),
-            unwritten: Array.flatMap(each, (one) => one.unwritten),
+            files: each.map((one) => one.file),
+            unwritten: each.flatMap((one) => one.unwritten),
           })),
         )
       },
@@ -281,7 +469,7 @@ const unsettledFailures = (
     Option.match({
       onNone: (): ReadonlyArray<Unsettled> => [],
       onSome: (module) =>
-        Array.flatMap(module.product.files, (file) => unsettledIn(modules, file.code, catalogue)),
+        module.product.files.flatMap((file) => unsettledIn(modules, file.code, catalogue)),
     }),
     Array.dedupeWith(
       (one, other) =>
@@ -291,11 +479,10 @@ const unsettledFailures = (
     Record.toEntries,
     Array.map(([path, unsettled]) => ({
       path,
-      diagnostics: Array.flatMap(
-        unsettled,
+      diagnostics: unsettled.flatMap(
         (one) =>
           faulty(
-            one.reference
+            one.moduleAnchor
               ? UnsettledModule({ name: one.name, declared: one.declared })
               : UnsettledSection({ name: one.name, declared: one.declared }),
             one.anchor,
@@ -311,15 +498,7 @@ export class TangleError extends Data.TaggedError('TangleError')<{
     readonly path: Location
     readonly diagnostics: ReadonlyArray<Diagnostic>
   }>
-}> {
-  get message(): string {
-    const count = this.failures.reduce((n, f) => n + f.diagnostics.length, 0)
-    const lines = this.failures.flatMap((f) =>
-      f.diagnostics.map((d) => `  ${f.path}:${d.position.start.line}: ${d.message}`),
-    )
-    return `loom: refusing to tangle ${this.entry} — ${count} problem(s) across the corpus:\n${lines.join('\n')}`
-  }
-}
+}> {}
 
 interface Unwritten {
   readonly path: Location
@@ -343,19 +522,19 @@ const nothingWritten: Written = { specifiers: new Map(), unwritten: [] }
 
 const specifierKey = (owner: Location, at: Position): string => `${owner}#${at.start.offset}`
 
-const writtenOf = (reference: Reference, text: string): Written => ({
-  specifiers: new Map([[specifierKey(reference.owner, reference.ref.anchor), text]]),
+const writtenOf = (held: HeldModuleRef, text: string): Written => ({
+  specifiers: new Map([[specifierKey(held.owner, held.ref.anchor), text]]),
   unwritten: [],
 })
 
-const unwrittenOf = (reference: Reference, reason: string): Written => ({
+const unwrittenOf = (held: HeldModuleRef, reason: string): Written => ({
   specifiers: new Map(),
   unwritten: [
     {
-      path: reference.owner,
+      path: held.owner,
       diagnostic: faultAt(
-        SpecifierUnknown({ name: reference.ref.name, language: reference.host.languageId, reason }),
-        reference.ref.anchor,
+        SpecifierUnknown({ name: held.ref.name, language: held.host.languageId, reason }),
+        held.ref.anchor,
       ),
     },
   ],
@@ -378,7 +557,7 @@ const byLoom = (
     unwritten,
     Array.groupBy((one) => one.path),
     Record.toEntries,
-    Array.map(([path, each]) => ({ path, diagnostics: Array.map(each, (one) => one.diagnostic) })),
+    Array.map(([path, each]) => ({ path, diagnostics: each.map((one) => one.diagnostic) })),
   )
 
 export type SummaryEdit = {
@@ -393,28 +572,63 @@ const lastLineOf = (opened: OpenedBox): LoomWeft =>
     () => opened.opener,
   )
 
+const lineStartsOf: (module: LoomModule) => ReadonlyArray<number> = memoize(
+  (module: LoomModule) => [
+    0,
+    ...[...module.text.matchAll(/\n/g)].map((newline) => newline.index + 1),
+  ],
+)
+
+const lineHolding = (
+  starts: ReadonlyArray<number>,
+  offset: number,
+  first: number,
+  last: number,
+): number => {
+  if (first >= last) return first
+  const middle = Math.ceil((first + last) / 2)
+  return (starts[middle] ?? Infinity) <= offset
+    ? lineHolding(starts, offset, middle, last)
+    : lineHolding(starts, offset, first, middle - 1)
+}
+
 const lineCharAt = (
-  text: string,
+  module: LoomModule,
   offset: number,
 ): { readonly line: number; readonly character: number } => {
-  const before = text.slice(0, offset)
-  return {
-    line: before.split('\n').length - 1,
-    character: offset - (before.lastIndexOf('\n') + 1),
-  }
+  const starts = lineStartsOf(module)
+  const line = lineHolding(starts, offset, 0, starts.length - 1)
+  return { line, character: offset - (starts[line] ?? 0) }
 }
+
+const approvalTitle = (relation: Relation): string =>
+  relation.status === 'drifted'
+    ? `Approve \`${relation.to}\` as it stands now`
+    : `Track changes to \`${relation.to}\``
 
 const frameLocationOf = (
   modules: Modules,
   location: CorpusLocation,
 ): Option.Option<FrameLocation> =>
-  Option.map(Option.fromNullishOr(modules.get(location.path)?.text), (text) => ({
+  Option.map(Option.fromNullishOr(modules.get(location.path)), (module) => ({
     path: location.path,
     range: {
-      start: lineCharAt(text, location.position.start.offset),
-      end: lineCharAt(text, location.position.end.offset),
+      start: lineCharAt(module, location.position.start.offset),
+      end: lineCharAt(module, location.position.end.offset),
     },
   }))
+
+const frameFixOf = (modules: Modules, fix: ConceptFix): FrameFix => ({
+  title: fix.title,
+  edits: Array.getSomes(
+    fix.edits.map((edit) =>
+      Option.map(
+        frameLocationOf(modules, { path: edit.path, position: edit.at }),
+        (location): FrameEdit => ({ ...location, text: edit.text }),
+      ),
+    ),
+  ),
+})
 
 const headingLocationOf = (modules: Modules, module: LoomModule, name: string): FrameLocation =>
   pipe(
@@ -432,7 +646,8 @@ const headingLocationOf = (modules: Modules, module: LoomModule, name: string): 
     })),
   )
 
-export const within = (dir: Location, path: Location): boolean => path.startsWith(join(dir, sep))
+export const within = (dir: Location, path: Location): boolean =>
+  path.startsWith(isAbsolute(dir) ? join(dir, sep) : `${dir.replace(/\/+$/, '')}/`)
 
 const tokenValue = (token: { readonly value: string } | undefined): string =>
   Option.getOrElse(
@@ -440,52 +655,52 @@ const tokenValue = (token: { readonly value: string } | undefined): string =>
     () => '',
   )
 
-const partFaceOf = (part: Part): string =>
-  Match.value(part).pipe(
-    Match.when({ type: 'Fragment' }, (fragment) => fragment.text),
-    Match.when({ type: 'NameRef' }, (ref) =>
-      Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf }),
-    ),
-    Match.when(
-      { type: 'ModuleRef' },
-      (ref) =>
-        `module ${Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf })} ${Option.match(
-          ref.file,
-          { onNone: () => '', onSome: (file) => file.name },
-        )}`,
-    ),
-    Match.exhaustive,
+const kindFaceOf = (frontmatter: LoomFrontmatter): { readonly value: string } | undefined =>
+  Option.getOrUndefined(
+    Option.map(Option.fromNullishOr(frontmatter.kind), (named) => ({
+      value: `${named.value} ${named.number}`,
+    })),
   )
+
+const partFaceOf: (part: Part) => string = byType<Part>()({
+  Fragment: (fragment) => fragment.text,
+  NameRef: (ref) =>
+    Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf }),
+  ModuleRef: (ref) =>
+    `module ${Option.match(ref.target, { onNone: () => ref.name, onSome: keyOf })} ${Option.match(
+      ref.file,
+      { onNone: () => '', onSome: (file) => file.name },
+    )}`,
+})
 
 const faceOf = (module: LoomModule): string =>
   JSON.stringify({
     frontmatter: Option.match(Option.fromNullishOr(module.doc.frontmatter), {
       onNone: () => [],
       onSome: (frontmatter) =>
-        Array.map(
-          [
-            frontmatter.part,
-            frontmatter.partName,
-            frontmatter.chapter,
-            frontmatter.title,
-            frontmatter.package,
-            frontmatter.language,
-          ],
-          tokenValue,
-        ),
+        [
+          frontmatter.part,
+          frontmatter.partName,
+          frontmatter.chapter,
+          frontmatter.discussion,
+          kindFaceOf(frontmatter),
+          frontmatter.title,
+          frontmatter.package,
+          frontmatter.language,
+        ].map(tokenValue),
     }),
-    titles: Array.map(module.doc.sections, (section) =>
+    titles: module.doc.sections.map((section) =>
       Option.getOrElse(
         Option.map(Option.fromNullishOr(section.heading.title), (title) => title.source),
         () => '',
       ),
     ),
-    code: Array.map(module.product.code, (code) => [
+    code: module.product.code.map((code) => [
       code.origin.name,
       code.languageId,
-      Array.map(code.fragments, partFaceOf),
+      code.fragments.map(partFaceOf),
     ]),
-    files: Array.map(module.product.files, (file) => [file.path, file.code.origin.name]),
+    files: module.product.files.map((file) => [file.path, file.code.origin.name]),
   })
 
 interface Composition {
@@ -522,8 +737,7 @@ const samePlaces = (
 ): boolean =>
   Option.match(Option.all([Option.fromNullishOr(before), Option.fromNullishOr(after)]), {
     onNone: () => before === after,
-    onSome: ([was, now]) =>
-      was.length === now.length && Array.every(was, (path, i) => path === now[i]),
+    onSome: ([was, now]) => was.length === now.length && was.every((path, i) => path === now[i]),
   })
 
 const changedSince = (
@@ -531,8 +745,10 @@ const changedSince = (
   modules: Modules,
   placed: ReadonlyMap<Location, ReadonlyArray<Location>>,
 ): ReadonlyArray<Location> =>
-  Array.filter(
-    Array.dedupe([...previous.modules.keys(), ...modules.keys()]),
+  [
+    ...previous.modules.keys(),
+    ...Array.fromIterable(modules.keys()).filter((path) => !previous.modules.has(path)),
+  ].filter(
     (path) =>
       previous.modules.get(path) !== modules.get(path) ||
       !samePlaces(previous.placed.get(path), placed.get(path)),
@@ -562,7 +778,7 @@ const recompose = (
   const stale = staleSince(previous, modules, placed)
   if (stale.size === 0) return Effect.succeed({ ...previous, modules, placed })
   const catalogue = catalogueOf(modules)
-  const landing = landingOf(catalogue, modules)
+  const landing = landingOf(modules)
   return Effect.forEach(Array.fromIterable(modules.values()), (module) =>
     pipe(
       Option.fromNullishOr(previous.files.get(module.path)),
@@ -584,7 +800,7 @@ const recompose = (
 }
 
 const composedFiles = (composition: Composition): ReadonlyArray<ComposedFile> =>
-  Array.flatten(Array.fromIterable(composition.files.values()))
+  Array.fromIterable(composition.files.values()).flat()
 
 const promisedNamesIn = (
   modules: Modules,
@@ -599,19 +815,73 @@ const promisedNamesIn = (
     Option.match({
       onNone: (): ReadonlyArray<PromisedName> => [],
       onSome: (root) =>
-        pipe(
-          unsettledIn(modules, root),
-          Array.flatMap((unsettled) =>
-            Array.map(unsettled.provides, (provided): PromisedName => ({
+        Array.dedupeWith(
+          unsettledIn(modules, root).flatMap((unsettled) =>
+            unsettled.provides.map((provided): PromisedName => ({
               name: provided.name,
               section: unsettled.name,
             })),
           ),
-          Array.dedupeWith(
-            (one, other) => one.name === other.name && one.section === other.section,
-          ),
+          (one, other) => one.name === other.name && one.section === other.section,
         ),
     }),
+  )
+
+type Offer = { readonly label: string; readonly text: string }
+
+const choicesOf: (type: ScalarType) => ReadonlyArray<string> = Match.type<ScalarType>().pipe(
+  Match.withReturnType<ReadonlyArray<string>>(),
+  Match.when({ choice: Match.any }, ({ choice }) => choice),
+  Match.when('boolean', () => ['true', 'false']),
+  Match.orElse(() => []),
+)
+
+const wordsUnder = (taken: Taken, key: string): ReadonlyArray<string> =>
+  key === 'kind'
+    ? taken.kinds
+    : Option.match(keyType(taken.keys, key), {
+        onNone: (): ReadonlyArray<string> => [],
+        onSome: (type) => choicesOf(eachType(type)),
+      })
+
+const keyOffer = (key: string): Offer => ({ label: key, text: `${key}=` })
+
+const standsBare = (word: string): boolean => /^[A-Za-z0-9_.-]+$/.test(word)
+
+const offersIn = byType<Wanted, [taken: Taken, slot: BraceSlot]>()<ReadonlyArray<Offer>>({
+  label: (_wanted, taken, slot) => [
+    ...taken.kinds.map((kind): Offer => ({ label: kind, text: slot.closed ? kind : `${kind}}` })),
+    ...Object.keys(taken.keys).map(keyOffer),
+  ],
+  key: ({ written }, taken) =>
+    Object.keys(taken.keys)
+      .filter((key) => !written.includes(key))
+      .map(keyOffer),
+  value: ({ key, quoted }, taken) =>
+    wordsUnder(taken, key).map((word): Offer => ({
+      label: word,
+      text: quoted || standsBare(word) ? word : `"${word}"`,
+    })),
+})
+
+const keyHoverAt = (
+  { modules, kinds }: Corpus,
+  path: Location,
+  offset: number,
+): Option.Option<CorpusHover> =>
+  Option.flatMap(Option.fromNullishOr(modules.get(path)), (module) =>
+    Option.flatMap(keyAt({ modules }, path, offset), ({ bearer, key }) =>
+      Option.map(
+        keyType(
+          takenBy({ declared: declaredIn(kinds), document: module.doc }, bearer).keys,
+          key.value,
+        ),
+        (type): CorpusHover => ({
+          position: key.position,
+          markdown: keyCard(kinds, bearer.on, namedKind(bearer), key.value, type),
+        }),
+      ),
+    ),
   )
 
 const namesAt = (modules: Modules, path: Location): ReadonlyArray<string> =>
@@ -619,13 +889,13 @@ const namesAt = (modules: Modules, path: Location): ReadonlyArray<string> =>
     Option.fromNullishOr(modules.get(path)),
     Option.match({
       onNone: () => [],
-      onSome: (module) => Array.map(module.product.code, (c) => c.origin.name),
+      onSome: (module) => module.product.code.map((c) => c.origin.name),
     }),
   )
 
 const rootsAt = (modules: Modules, path: Location): ReadonlyArray<string> => {
   const roots = rootNamesAt(modules, path)
-  return Array.filter(namesAt(modules, path), (name) => roots.has(name.toLowerCase()))
+  return namesAt(modules, path).filter((name) => roots.has(name.toLowerCase()))
 }
 
 const projectTree = (
@@ -638,15 +908,12 @@ const projectTree = (
     entry.text,
     [
       fromProse(modules, entry.path),
-      ...pipe(
-        rootsAt(modules, entry.path),
-        Array.map((name) =>
-          fromProduct(
-            modules,
-            { path: entry.path, name },
-            catalogue,
-            Option.getOrElse(Option.fromNullishOr(specifiers.get(name)), () => noSpecifiers),
-          ),
+      ...rootsAt(modules, entry.path).map((name) =>
+        fromProduct(
+          modules,
+          { path: entry.path, name },
+          catalogue,
+          Option.getOrElse(Option.fromNullishOr(specifiers.get(name)), () => noSpecifiers),
         ),
       ),
     ],
@@ -668,19 +935,20 @@ const productFeatures: CodeMapping['data'] = {
   structure: true,
 }
 
-const featuresOf = (kind: Mapping['kind']): CodeMapping['data'] =>
-  Match.value(kind).pipe(
-    Match.when('source', () => ({
-      verification: true,
-      format: true,
-      semantic: { shouldHighlight: () => false },
-      completion: true,
-      structure: true,
-    })),
-    Match.when('product', () => productFeatures),
-    Match.when(Match.defined, (symbol) => profileOf(symbol).features),
-    Match.orElse(() => productFeatures),
-  )
+const featuresOf: (kind: Mapping['kind']) => CodeMapping['data'] = Match.type<
+  Mapping['kind']
+>().pipe(
+  Match.when('source', () => ({
+    verification: true,
+    format: true,
+    semantic: { shouldHighlight: () => false },
+    completion: true,
+    structure: true,
+  })),
+  Match.when('product', () => productFeatures),
+  Match.when(Match.defined, (symbol) => profileOf(symbol).features),
+  Match.orElse(() => productFeatures),
+)
 
 const toCodeMapping = (m: Mapping): CodeMapping => ({
   sourceOffsets: [m.source.start.offset],
@@ -694,8 +962,8 @@ export const toVolar = (vc: LoomVirtualCode): VirtualCode => ({
   id: vc.id,
   languageId: vc.languageId,
   snapshot: stringSnapshot(vc.code),
-  mappings: Array.map(vc.mappings, toCodeMapping),
-  embeddedCodes: Array.map(vc.embeddedCodes, toVolar),
+  mappings: vc.mappings.map(toCodeMapping),
+  embeddedCodes: vc.embeddedCodes.map(toVolar),
 })
 
 export class DocumentSource extends Context.Service<DocumentSource>()('DocumentSource', {
@@ -715,13 +983,130 @@ export class DocumentSource extends Context.Service<DocumentSource>()('DocumentS
       hold: (looms: ReadonlyMap<Location, string>): Effect.Effect<void> =>
         Ref.update(held, (texts) => new Map([...texts, ...looms])),
       forget: (loom: Location): Effect.Effect<void> =>
-        Ref.update(held, (texts) => new Map(Array.filter([...texts], ([path]) => path !== loom))),
+        Ref.update(held, (texts) => new Map([...texts].filter(([path]) => path !== loom))),
       list: Option.some((loom: Location): Effect.Effect<ReadonlyArray<Location>> => source.corpusOf(loom)),
     }
   }),
 }) {
   static readonly layer = Layer.effect(this, this.make)
 }
+
+export type RangedEdit = {
+  readonly path: Location
+  readonly range: FrameLocation['range']
+  readonly text: string
+}
+
+export type EditAnswer = {
+  readonly made: ReadonlyArray<MadeLoom>
+  readonly edits: ReadonlyArray<RangedEdit>
+  readonly removed: ReadonlyArray<Location>
+  readonly configuration: Option.Option<string>
+}
+
+const noCorpus: Corpus = { modules: new Map(), kinds: { ...noDeclarations, refusals: [] } }
+
+const answerOf = (
+  modules: Modules,
+  edit: LoomEdit,
+  configuration: Option.Option<string>,
+): EditAnswer => ({
+  made: edit.made,
+  edits: Array.getSomes(
+    edit.splices.map((splice) =>
+      Option.map(Option.fromNullishOr(modules.get(splice.path)), (module) => ({
+        path: splice.path,
+        range: { start: lineCharAt(module, splice.start), end: lineCharAt(module, splice.end) },
+        text: splice.text,
+      })),
+    ),
+  ),
+  removed: edit.gone,
+  configuration,
+})
+
+const editedTexts = (modules: Modules, edit: LoomEdit): ReadonlyMap<Location, string> =>
+  new Map([
+    ...edit.made.map((made) => [made.path, made.text] as const),
+    ...Object.entries(Array.groupBy(edit.splices, (splice) => splice.path)).map(
+      ([path, splices]) =>
+        [
+          path,
+          splicedText(
+            Option.getOrElse(
+              Option.map(Option.fromNullishOr(modules.get(path)), (module) => module.text),
+              () => '',
+            ),
+            splices,
+          ),
+        ] as const,
+    ),
+  ])
+
+const errorsOf = (
+  judged: (module: LoomModule) => ReadonlyArray<Diagnostic>,
+  module: LoomModule,
+): ReadonlyArray<string> =>
+  judged(module)
+    .filter((diagnostic) => diagnostic.severity === 'error')
+    .map((diagnostic) => diagnostic.message)
+
+const brokenBy = (
+  corpus: Corpus,
+  edit: LoomEdit,
+  rebuilt: ReadonlyArray<LoomModule>,
+): Option.Option<EditBreaksLoom> => {
+  const after: Modules = new Map([
+    ...Array.fromIterable(corpus.modules).filter(([path]) => !Array.contains(edit.gone, path)),
+    ...rebuilt.map((module) => [module.path, module] as const),
+  ])
+  const before = corpusDiagnostics(corpus.modules, corpus.kinds, [], Option.none())
+  const now = corpusDiagnostics(after, corpus.kinds, [], Option.none())
+  return Array.head(
+    Array.getSomes(
+      rebuilt.map((module) => {
+        const added = problemsAdded(
+          Option.match(Option.fromNullishOr(corpus.modules.get(module.path)), {
+            onNone: (): ReadonlyArray<string> => [],
+            onSome: (was) => errorsOf(before, was),
+          }),
+          errorsOf(now, module),
+        )
+        return added.length === 0
+          ? Option.none()
+          : Option.some(new EditBreaksLoom({ path: module.path, problems: added }))
+      }),
+    ),
+  )
+}
+
+import {
+  editedSettings,
+  manifestFileOf,
+  manifestText,
+  type WorkspaceManifest,
+} from '@athrio/loom-config/WorkspaceManifest'
+
+import {
+  buildConcepts,
+  buildOutline,
+  buildTypes,
+  type Concepts,
+  NoSuchLoom,
+  type Outline,
+  type Types,
+} from './OutlineBuilder'
+import {
+  buildEdit,
+  EditBreaksLoom,
+  type EditRefusal,
+  type LoomEdit,
+  type LoomIntent,
+  type MadeLoom,
+  problemsAdded,
+  type Setting,
+  splicedText,
+} from './EditBuilder'
 
 export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler', {
   make: Effect.gen(function* () {
@@ -735,11 +1120,22 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
     const composed = yield* Ref.make<Composition>(noComposition)
     const packages = yield* Effect.serviceOption(LanguagePackages)
     const tropes = yield* Effect.serviceOption(TropePackages)
+    const coreChapters = yield* Ref.make<Modules>(new Map())
+    const declaredFor = yield* Ref.make<ReadonlyMap<Location, Declared>>(new Map())
+    const builtAs = yield* Ref.make<ReadonlyMap<Location, string>>(new Map())
+    const keptCorpora = yield* Ref.make<ReadonlyMap<Location, KeptCorpus>>(new Map())
+    const replaced = yield* Ref.make<ReadonlyMap<Location, Built>>(new Map())
 
-    const installedKinds = (loom: Location): Effect.Effect<ReadonlyArray<DeclaredKind>> =>
+    const installedKinds = (loom: Location): Effect.Effect<Declarations> =>
       Option.match(tropes, {
-        onNone: () => Effect.succeed<ReadonlyArray<DeclaredKind>>([]),
+        onNone: () => Effect.succeed(noDeclarations),
         onSome: (installed) => installed.kindsFor(loom),
+      })
+
+    const servedFor = (loom: Location): Effect.Effect<Option.Option<ReadonlyArray<string>>> =>
+      Option.match(packages, {
+        onNone: () => Effect.succeed(Option.none<ReadonlyArray<string>>()),
+        onSome: (held) => held.languagesFor(loom),
       })
 
     const specifierOf = (request: SpecifierRequest): Effect.Effect<Option.Option<string>, ServiceError> =>
@@ -749,33 +1145,33 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       })
 
     const writtenFor: WrittenFor = (modules, catalogue, landing, root, from) =>
-      Effect.forEach(referencesIn(modules, root, catalogue), (reference) =>
+      Effect.forEach(moduleRefsIn(modules, root, catalogue), (held) =>
         pipe(
-          Option.fromNullishOr(modules.get(reference.owner)),
+          Option.fromNullishOr(modules.get(held.owner)),
           Option.map((module) =>
-            referredFileOf(catalogue, modules, landing, module, reference.host, reference.ref),
+            moduleFileOf(catalogue, modules, landing, module, held.host, held.ref),
           ),
-          Option.filter(Referred.$is('Named')),
+          Option.filter(ModuleFile.$is('Named')),
           Option.match({
             onNone: () => Effect.succeed(nothingWritten),
             onSome: ({ landed }) =>
-              workspaces.placeOf(landed.loom, landed.file.path).pipe(
-                Effect.flatMap((to) =>
+              workspaces.placesOf([landed.loom]).pipe(
+                Effect.flatMap((placeOf) =>
                   specifierOf({
-                    language: reference.host.languageId,
-                    loom: reference.owner,
+                    language: held.host.languageId,
+                    loom: held.owner,
                     from,
-                    to,
+                    to: placeOf(landed.loom, landed.file.path),
                   }),
                 ),
                 Effect.map(
                   Option.match({
-                    onNone: () => unwrittenOf(reference, 'No package writes its paths.'),
-                    onSome: (text) => writtenOf(reference, text),
+                    onNone: () => unwrittenOf(held, 'No package writes its paths.'),
+                    onSome: (text) => writtenOf(held, text),
                   }),
                 ),
                 Effect.catchTag('ServiceError', (error) =>
-                  Effect.succeed(unwrittenOf(reference, error.reason)),
+                  Effect.succeed(unwrittenOf(held, error.reason)),
                 ),
               ),
           }),
@@ -787,7 +1183,10 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         Array.findFirst(entry.product.files, (file) => file.code.origin.name === root.origin.name),
         {
           onNone: () => Effect.succeed(`${entry.path}.${root.origin.name.toLowerCase()}`),
-          onSome: (file) => workspaces.placeOf(entry.path, file.path),
+          onSome: (file) =>
+            workspaces
+              .placesOf([entry.path])
+              .pipe(Effect.map((placeOf) => placeOf(entry.path, file.path))),
         },
       )
 
@@ -795,9 +1194,9 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       modules: Modules,
       entry: LoomModule,
     ): Effect.Effect<ReadonlyMap<string, Specifiers>> => {
-      if (!holdsReferences(modules)) return Effect.succeed(new Map())
+      if (!holdsModuleRefs(modules)) return Effect.succeed(new Map())
       const catalogue = catalogueOf(modules)
-      const landing = landingOf(catalogue, modules)
+      const landing = landingOf(modules)
       return Effect.forEach(entry.product.code, (root) =>
         fileOfRoot(entry, root).pipe(
           Effect.flatMap((from) => writtenFor(modules, catalogue, landing, root, from)),
@@ -806,34 +1205,83 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       ).pipe(Effect.map((pairs) => new Map(pairs)))
     }
 
+    const declaredOf = (path: Location): Effect.Effect<Declared> =>
+      Ref.get(declaredFor).pipe(
+        Effect.map((kept) =>
+          Option.getOrElse(Option.fromNullishOr(kept.get(path)), () => nothingDeclared),
+        ),
+      )
+
+    const remembered = (path: Location, load: Effect.Effect<Built>): Effect.Effect<LoomModule> =>
+      memo.get(
+        path,
+        load.pipe(
+          Effect.tap((built) =>
+            Ref.update(builtAs, (was) => new Map(was).set(path, built.builtAs)),
+          ),
+          Effect.map((built) => built.module),
+        ),
+      )
+
+    const finished =
+      (settings: BuildSettings, declared: Declared) =>
+      (loom: ParsedLoom): Effect.Effect<Built> =>
+        builder.finish(loom, settings.primaryLanguage, settings.variables, declared).pipe(
+          Effect.map((module): Built => ({ module, builtAs: declaredKey(declared) })),
+          Effect.tap((built) => disk.keep(documents, settings, built)),
+        )
+
     const loadOne = (source: Source, path: Location): Effect.Effect<LoomModule> =>
-      config
-        .resolve(path)
-        .pipe(
-          Effect.flatMap((settings) =>
-            memo.get(
-              path,
-              disk.through(
-                source,
-                documents,
-                path,
-                settings,
-                builder.build(
-                  source,
-                  path,
-                  settings.delims,
-                  settings.primaryLanguage,
-                  settings.variables,
-                ),
+      Effect.all([config.resolve(path), Ref.get(declaredFor)]).pipe(
+        Effect.flatMap(([settings, settled]) => {
+          const wanted = Option.fromNullishOr(settled.get(path))
+          return remembered(
+            path,
+            disk.recalled(source, path, settings).pipe(
+              Effect.map(Option.filter(wasBuiltWith(wanted))),
+              Effect.flatMap(
+                Option.match({
+                  onSome: (kept) => Effect.succeed(kept),
+                  onNone: () =>
+                    builder
+                      .parse(source, path, settings.delims)
+                      .pipe(
+                        Effect.flatMap(
+                          finished(settings, Option.getOrElse(wanted, () => nothingDeclared)),
+                        ),
+                      ),
+                }),
               ),
             ),
-          ),
-        )
+          )
+        }),
+      )
+
+    const evict = (paths: ReadonlyArray<Location>): Effect.Effect<void> =>
+      memo.evict(paths).pipe(Effect.andThen(Ref.update(coreChapters, (kept) => without(kept, paths))))
+
+    const noteReplaced = (module: LoomModule): Effect.Effect<void> =>
+      Ref.get(builtAs).pipe(
+        Effect.flatMap((built) =>
+          Option.match(Option.fromNullishOr(built.get(module.path)), {
+            onNone: () => Effect.void,
+            onSome: (builtWith) =>
+              Ref.update(replaced, (was) =>
+                new Map(was).set(module.path, { module, builtAs: builtWith }),
+              ),
+          }),
+        ),
+      )
 
     const corpusPaths = (source: Source, entry: Location): Effect.Effect<ReadonlyArray<Location>> =>
       Option.match(source.list, {
         onNone: () => Effect.succeed<ReadonlyArray<Location>>([entry]),
-        onSome: (list) => list(entry).pipe(Effect.map((found) => Array.dedupe([entry, ...found]))),
+        onSome: (list) =>
+          list(entry).pipe(
+            Effect.map((found) =>
+              Array.dedupe(Array.contains(found, entry) ? found : [entry, ...found]),
+            ),
+          ),
       })
 
     const matchEntry = (source: Source, path: Location): Effect.Effect<void> =>
@@ -842,20 +1290,268 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
           pipe(
             Option.all([text, Option.fromNullishOr(modules.get(path))]),
             Option.filter(([shown, kept]) => kept.text !== shown),
-            Option.match({ onNone: () => Effect.void, onSome: () => memo.evict([path]) }),
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: ([, kept]) => noteReplaced(kept).pipe(Effect.andThen(evict([path]))),
+            }),
+          ),
+        ),
+      )
+
+    const waitingAmong = (
+      source: Source,
+      paths: ReadonlyArray<Location>,
+    ): Effect.Effect<ReadonlyArray<Waiting>> =>
+      memo.entries.pipe(
+        Effect.flatMap((held) =>
+          Effect.forEach(
+            paths.filter((path) => !held.has(path)),
+            (path) =>
+              config.resolve(path).pipe(
+                Effect.flatMap((settings) =>
+                  disk.recalled(source, path, settings).pipe(
+                    Effect.flatMap(
+                      Option.match({
+                        onSome: (kept) =>
+                          remembered(path, Effect.succeed(kept)).pipe(
+                            Effect.as(Option.none<Waiting>()),
+                          ),
+                        onNone: () =>
+                          builder
+                            .parse(source, path, settings.delims)
+                            .pipe(Effect.map((loom) => Option.some<Waiting>({ loom, settings }))),
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+          ),
+        ),
+        Effect.map(Array.getSomes),
+      )
+
+    const heldAmong = (paths: ReadonlyArray<Location>): Effect.Effect<Modules> =>
+      memo.entries.pipe(
+        Effect.map(
+          (held): Modules =>
+            new Map(
+              Array.getSomes(
+                paths.map((path) =>
+                  Option.map(
+                    Option.fromNullishOr(held.get(path)),
+                    (module) => [path, module] as const,
+                  ),
+                ),
+              ),
+            ),
+        ),
+      )
+
+    const keptCore = (core: LoomModule): Effect.Effect<void> =>
+      Ref.update(coreChapters, (was) => new Map(was).set(core.path, core))
+
+    const coreChapterOf = (source: Source, chapter: LoomModule): Effect.Effect<LoomModule> =>
+      Effect.all([Ref.get(coreChapters), Ref.get(builtAs), config.resolve(chapter.path)]).pipe(
+        Effect.flatMap(([cores, built, settings]) =>
+          Option.match(Option.fromNullishOr(cores.get(chapter.path)), {
+            onSome: (core) => Effect.succeed(core),
+            onNone: () =>
+              (built.get(chapter.path) === declaredKey(nothingDeclared)
+                ? Effect.succeed(chapter)
+                : builder.build(
+                    source,
+                    chapter.path,
+                    settings.delims,
+                    settings.primaryLanguage,
+                    settings.variables,
+                  )
+              ).pipe(Effect.tap(keptCore)),
+          }),
+        ),
+      )
+
+    const coreChapterFrom = ({ loom, settings }: Waiting): Effect.Effect<LoomModule> =>
+      builder
+        .finish(loom, settings.primaryLanguage, settings.variables)
+        .pipe(Effect.tap(keptCore))
+
+    const registryOf = (
+      source: Source,
+      modules: Modules,
+      waiting: ReadonlyArray<Waiting>,
+      entry: Location,
+    ): Effect.Effect<DeclaredKinds> =>
+      Effect.all([
+        Effect.forEach(Array.fromIterable(modules.values()).filter(inTrope), (chapter) =>
+          coreChapterOf(source, chapter),
+        ),
+        Effect.forEach(
+          waiting.filter(({ loom }) => Option.isSome(tropeIn(loom.tree))),
+          coreChapterFrom,
+        ),
+        installedKinds(entry),
+      ]).pipe(
+        Effect.map(([built, parsed, installed]) => {
+          const core: Modules = new Map(
+            [...built, ...parsed].map((chapter) => [chapter.path, chapter] as const),
+          )
+          return declaredKindsOf(core, installed)
+        }),
+      )
+
+    const staleIn = (
+      modules: Modules,
+      declared: Declared,
+    ): Effect.Effect<ReadonlyArray<Location>> =>
+      Ref.get(builtAs).pipe(
+        Effect.map((built) => {
+          const now = declaredKey(declared)
+          return Array.fromIterable(modules.keys()).filter((path) => built.get(path) !== now)
+        }),
+      )
+
+    const settle = (paths: ReadonlyArray<Location>, declared: Declared): Effect.Effect<void> =>
+      Ref.update(
+        declaredFor,
+        (was) => new Map([...was, ...paths.map((path) => [path, declared] as const)]),
+      )
+
+    const registered = (
+      source: Source,
+      entry: Location,
+      paths: ReadonlyArray<Location>,
+      modules: Modules,
+      waiting: ReadonlyArray<Waiting>,
+    ): Effect.Effect<Corpus> =>
+      registryOf(source, modules, waiting, entry).pipe(
+        Effect.flatMap((kinds) => {
+          const declared = declaredIn(kinds)
+          return settle(paths, declared).pipe(
+            Effect.andThen(staleIn(modules, declared)),
+            Effect.flatMap((stale) =>
+              Array.isReadonlyArrayEmpty(stale) && Array.isReadonlyArrayEmpty(waiting)
+                ? Effect.succeed<Corpus>({ modules, kinds })
+                : memo.evict(stale).pipe(
+                    Effect.andThen(Effect.forEach(stale, (path) => loadOne(source, path))),
+                    Effect.andThen(
+                      Effect.forEach(waiting, ({ loom, settings }) =>
+                        remembered(loom.path, finished(settings, declared)(loom)),
+                      ),
+                    ),
+                    Effect.andThen(heldAmong(paths)),
+                    Effect.map((built): Corpus => ({ modules: built, kinds })),
+                  ),
+            ),
+          )
+        }),
+      )
+
+    const builtCorpus = (
+      source: Source,
+      entry: Location,
+      installed: Declarations,
+    ): Effect.Effect<Corpus> =>
+      Effect.gen(function* () {
+        const paths = yield* corpusPaths(source, entry)
+        const waiting = yield* waitingAmong(source, paths)
+        const modules = yield* heldAmong(paths)
+        const notes = yield* Ref.get(keptCorpora)
+        return yield* Option.match(
+          Array.findFirst(
+            Array.fromIterable(notes.values()),
+            (note) =>
+              Array.isReadonlyArrayEmpty(waiting) &&
+              note.installed === installed &&
+              sameModules(note.corpus.modules, modules),
+          ),
+          {
+            onSome: (note) => Effect.succeed(note.corpus),
+            onNone: () => registered(source, entry, paths, modules, waiting),
+          },
+        )
+      })
+
+    const kept = (entry: Location, installed: Declarations, corpus: Corpus): Effect.Effect<void> =>
+      memo.entries.pipe(
+        Effect.flatMap((held) =>
+          Ref.update(
+            keptCorpora,
+            (notes) =>
+              new Map([
+                ...Array.fromIterable(notes).filter(([, note]) => note.held === held),
+                [entry, { held, installed, corpus }] as const,
+              ]),
+          ),
+        ),
+      )
+
+    const corpusOf = (source: Source, entry: Location): Effect.Effect<Corpus> =>
+      Effect.all([memo.entries, installedKinds(entry), Ref.get(keptCorpora)]).pipe(
+        Effect.flatMap(([held, installed, notes]) =>
+          Option.match(
+            Option.filter(
+              Option.fromNullishOr(notes.get(entry)),
+              (note) => note.held === held && note.installed === installed,
+            ),
+            {
+              onSome: (note) => Effect.succeed(note.corpus),
+              onNone: () =>
+                builtCorpus(source, entry, installed).pipe(
+                  Effect.tap((corpus) => kept(entry, installed, corpus)),
+                ),
+            },
           ),
         ),
       )
 
     const buildCorpus = (source: Source, entry: Location): Effect.Effect<Modules> =>
-      corpusPaths(source, entry).pipe(
-        Effect.flatMap((paths) =>
-          Effect.forEach(paths, (path) =>
-            loadOne(source, path).pipe(Effect.map((m) => [path, m] as const)),
+      corpusOf(source, entry).pipe(Effect.map((corpus) => corpus.modules))
+
+    const settingsAfter = (
+      workspace: Location,
+      manifest: Option.Option<WorkspaceManifest>,
+      setting: Option.Option<Setting>,
+    ): Effect.Effect<Option.Option<string>> =>
+      Option.match(Option.all({ manifest, setting }), {
+        onNone: () => Effect.succeed(Option.none()),
+        onSome: ({ manifest: held, setting: set }) =>
+          documents.read(manifestFileOf(workspace)).pipe(
+            Effect.orElseSucceed(() => manifestText(held)),
+            Effect.map((text) => Option.some(editedSettings(text, set.path, set.value))),
           ),
+      })
+
+    const checkedEdit = (corpus: Corpus, edit: LoomEdit): Effect.Effect<void, EditBreaksLoom> => {
+      const texts = editedTexts(corpus.modules, edit)
+      const edited: Source = {
+        read: (path) =>
+          Effect.succeed(Option.getOrElse(Option.fromNullishOr(texts.get(path)), () => '')),
+        list: Option.none(),
+      }
+      return Effect.forEach(Array.fromIterable(texts.keys()), (path) =>
+        config
+          .resolve(path)
+          .pipe(
+            Effect.flatMap((settings) =>
+              builder.build(
+                edited,
+                path,
+                settings.delims,
+                settings.primaryLanguage,
+                settings.variables,
+                declaredIn(corpus.kinds),
+              ),
+            ),
+          ),
+      ).pipe(
+        Effect.flatMap((rebuilt) =>
+          Option.match(brokenBy(corpus, edit, rebuilt), {
+            onNone: () => Effect.void,
+            onSome: Effect.fail,
+          }),
         ),
-        Effect.map((pairs) => new Map(pairs)),
       )
+    }
 
     return {
       compile: (source: Source, path: Location): Effect.Effect<VirtualCode> =>
@@ -868,7 +1564,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
             ),
           ),
           Effect.catchCause((cause) =>
-            Effect.logError('loom: projection failed; serving bare document', cause).pipe(
+            Effect.logError(lineOf(describe(broke('projecting', path, cause))), cause).pipe(
               Effect.andThen(
                 source.read(path).pipe(
                   Effect.orElseSucceed(() => ''),
@@ -880,16 +1576,17 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         ),
 
       tangle: (path: Location): Effect.Effect<ReadonlyArray<TangledFile>, TangleError> =>
-        Effect.all([buildCorpus(documents, path), installedKinds(path)]).pipe(
-          Effect.flatMap(([modules, installed]) => {
+        corpusOf(documents, path).pipe(
+          Effect.flatMap((corpus) => {
+            const { modules } = corpus
             const scoped = scopedTo(modules, reachable(modules, path))
             const failures = [
-              ...corpusErrors({ modules: scoped }, corpusDiagnostics(modules, installed)),
+              ...corpusErrors({ modules: scoped }, tangleFaults(corpus)),
               ...unsettledFailures(modules, path),
             ]
             return failures.length > 0
               ? Effect.fail(new TangleError({ entry: path, failures }))
-              : resolveSinks(modules, path, workspaces.placeOf, writtenFor).pipe(
+              : resolveSinks(modules, path, workspaces.placesOf, writtenFor).pipe(
                   Effect.flatMap(({ files, unwritten }) =>
                     Array.isReadonlyArrayNonEmpty(unwritten)
                       ? Effect.fail(new TangleError({ entry: path, failures: byLoom(unwritten) }))
@@ -902,12 +1599,19 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
       composition: (path: Location): Effect.Effect<ReadonlyArray<ComposedFile>> =>
         buildCorpus(documents, path).pipe(
           Effect.flatMap((modules) =>
-            Effect.forEach(Array.fromIterable(modules.values()), (module) =>
-              Effect.forEach(module.product.files, (file) =>
-                workspaces.placeOf(module.path, file.path),
-              ).pipe(Effect.map((paths) => [module.path, paths] as const)),
-            ).pipe(
-              Effect.map((pairs) => new Map(pairs)),
+            workspaces.placesOf(Array.fromIterable(modules.keys())).pipe(
+              Effect.map(
+                (placeOf): ReadonlyMap<Location, ReadonlyArray<Location>> =>
+                  new Map(
+                    Array.fromIterable(modules.values()).map(
+                      (module) =>
+                        [
+                          module.path,
+                          module.product.files.map((file) => placeOf(module.path, file.path)),
+                        ] as const,
+                    ),
+                  ),
+              ),
               Effect.flatMap((placed) =>
                 Ref.get(composed).pipe(
                   Effect.flatMap((previous) => recompose(previous, modules, placed, writtenFor)),
@@ -924,6 +1628,57 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
           Effect.flatMap((modules) => weaver.build({ modules }, path)),
         ),
 
+      contents: (path: Location): Effect.Effect<TableOfContents> =>
+        buildCorpus(documents, path).pipe(Effect.map((modules) => buildContents({ modules }))),
+
+      outline: (path: Location): Effect.Effect<Outline, NoSuchLoom> =>
+        documents.read(path).pipe(
+          Effect.catchTag('ReadError', () => Effect.fail(new NoSuchLoom({ path }))),
+          Effect.andThen(Effect.all([buildCorpus(documents, path), config.resolve(path)])),
+          Effect.flatMap(([modules, settings]) =>
+            Option.match(buildOutline({ modules }, path, settings.variables), {
+              onNone: () => Effect.fail(new NoSuchLoom({ path })),
+              onSome: (outline) => Effect.succeed(outline),
+            }),
+          ),
+        ),
+
+      concepts: (path: Location): Effect.Effect<Concepts> =>
+        buildCorpus(documents, path).pipe(Effect.map((modules) => buildConcepts({ modules }))),
+
+      types: (path: Location): Effect.Effect<Types> =>
+        corpusOf(documents, path).pipe(Effect.map((corpus) => buildTypes(corpus.kinds))),
+
+      edit: (
+        workspace: Location,
+        entry: Option.Option<Location>,
+        intent: LoomIntent,
+        locate: (uri: string) => Location,
+      ): Effect.Effect<EditAnswer, EditRefusal | EditBreaksLoom | ReadError> =>
+        Effect.all([
+          Option.match(entry, {
+            onNone: () => Effect.succeed(noCorpus),
+            onSome: (loom) => corpusOf(documents, loom),
+          }),
+          config.manifest(workspace),
+        ]).pipe(
+          Effect.flatMap(([corpus, manifest]) =>
+            Effect.fromResult(
+              buildEdit(
+                { corpus: { modules: corpus.modules }, workspace, manifest, locate },
+                intent,
+              ),
+            ).pipe(
+              Effect.tap((edit) => checkedEdit(corpus, edit)),
+              Effect.flatMap((edit) =>
+                settingsAfter(workspace, manifest, edit.configuration).pipe(
+                  Effect.map((configuration) => answerOf(corpus.modules, edit, configuration)),
+                ),
+              ),
+            ),
+          ),
+        ),
+
       summaries: (
         path: Location,
       ): Effect.Effect<ReadonlyArray<{ readonly path: Location; readonly text: string }>> =>
@@ -934,27 +1689,49 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         before: string,
         after: string,
       ): Effect.Effect<ReadonlyArray<SummaryEdit>> =>
-        Effect.all([config.resolve(path), buildCorpus(documents, path)]).pipe(
-          Effect.flatMap(([settings, modules]) => {
-            const parsedAs = (text: string): Effect.Effect<LoomModule> =>
-              builder.build(
-                { read: () => Effect.succeed(text), list: Option.none() },
-                path,
-                settings.delims,
-                settings.primaryLanguage,
-                settings.variables,
+        Effect.all([
+          config.resolve(path),
+          buildCorpus(documents, path),
+          declaredOf(path),
+          Ref.get(replaced),
+        ]).pipe(
+          Effect.flatMap(([settings, modules, declared, earlier]) => {
+            const builtFrom = (
+              held: Option.Option<LoomModule>,
+              text: string,
+            ): Effect.Effect<LoomModule> =>
+              Option.match(
+                Option.filter(held, (module) => module.text === text),
+                {
+                  onSome: (module) => Effect.succeed(module),
+                  onNone: () =>
+                    builder.build(
+                      { read: () => Effect.succeed(text), list: Option.none() },
+                      path,
+                      settings.delims,
+                      settings.primaryLanguage,
+                      settings.variables,
+                      declared,
+                    ),
+                },
               )
-            return Effect.all([parsedAs(before), parsedAs(after)]).pipe(
+            const edited = pipe(
+              Option.fromNullishOr(earlier.get(path)),
+              Option.filter(wasBuiltWith(Option.some(declared))),
+              Option.map((kept) => kept.module),
+            )
+            const standing = Option.fromNullishOr(modules.get(path))
+            return Effect.all([builtFrom(edited, before), builtFrom(standing, after)]).pipe(
               Effect.map(([was, now]) =>
                 Array.getSomes(
-                  Array.map(syncedSummaries({ modules }, was, now), (edit) =>
+                  syncedSummaries({ modules }, was, now).map((edit) =>
                     Option.map(
                       Option.fromNullishOr(modules.get(edit.path)),
                       (target): SummaryEdit => ({
                         path: edit.path,
                         range: {
-                          start: lineCharAt(target.text, edit.at.start.offset),
-                          end: lineCharAt(target.text, edit.at.end.offset),
+                          start: lineCharAt(target, edit.at.start.offset),
+                          end: lineCharAt(target, edit.at.end.offset),
                         },
                         text: edit.text,
                       }),
@@ -967,14 +1744,72 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         ),
 
       diagnose: (path: Location): Effect.Effect<ReadonlyArray<Diagnostic>> =>
-        Effect.all([buildCorpus(documents, path), installedKinds(path)]).pipe(
-          Effect.map(([modules, installed]) =>
+        Effect.all([
+          corpusOf(documents, path),
+          workspaces.keptRelationsOf(path),
+          servedFor(path),
+        ]).pipe(
+          Effect.map(([{ modules, kinds }, relations, served]) =>
             pipe(
               Option.fromNullishOr(modules.get(path)),
               Option.match({
                 onNone: () => [],
-                onSome: (module) => corpusDiagnostics(modules, installed)(module),
+                onSome: (module) => corpusDiagnostics(modules, kinds, relations, served)(module),
               }),
+            ),
+          ),
+        ),
+
+      approve: (
+        path: Location,
+        chosen: (relation: Relation) => boolean,
+      ): Effect.Effect<ReadonlyArray<KeptRelation>, RelationsNotKept | StorageTakesNoWrite> =>
+        Effect.all([buildCorpus(documents, path), workspaces.keptRelationsOf(path)]).pipe(
+          Effect.flatMap(([modules, kept]) =>
+            Option.match(Option.fromNullishOr(modules.get(path)), {
+              onNone: () => Effect.succeed<ReadonlyArray<KeptRelation>>([]),
+              onSome: (module) => {
+                const catalogue = catalogueOf(modules)
+                return workspaces
+                  .keepRelations(path, approvedRelations(catalogue, module, kept, chosen))
+                  .pipe(Effect.as(chosenRelations(catalogue, module, kept, chosen)))
+              },
+            }),
+          ),
+        ),
+
+      relations: (path: Location): Effect.Effect<ReadonlyArray<Relation>> =>
+        Effect.all([buildCorpus(documents, path), workspaces.keptRelationsOf(path)]).pipe(
+          Effect.map(([modules, kept]) =>
+            Option.match(Option.fromNullishOr(modules.get(path)), {
+              onNone: () => [],
+              onSome: (module) => relationsOf(catalogueOf(modules), module, kept),
+            }),
+          ),
+        ),
+
+      approvals: (
+        path: Location,
+        start: number,
+        end: number,
+      ): Effect.Effect<ReadonlyArray<FrameApproval>> =>
+        Effect.all([buildCorpus(documents, path), workspaces.keptRelationsOf(path)]).pipe(
+          Effect.map(([modules, kept]) =>
+            pipe(
+              Option.fromNullishOr(modules.get(path)),
+              Option.map((module) => approvalsAt(catalogueOf(modules), module, kept, start, end)),
+              Option.getOrElse((): ReadonlyArray<Approval> => []),
+              Array.map((approval) =>
+                Option.map(
+                  workspaces.relationsFileOf(path, approval.keeps),
+                  (written): FrameApproval => ({
+                    title: approvalTitle(approval.relation),
+                    file: written.file,
+                    text: written.text,
+                  }),
+                ),
+              ),
+              Array.getSomes,
             ),
           ),
         ),
@@ -983,8 +1818,11 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Option.getOrUndefined(
-              Option.flatMap(definitionAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
+              Option.flatMap(
+                Option.orElse(definitionAt({ modules }, path, offset), () =>
+                  recognisedDefinitionAt(vocabulariesIn(modules), path, offset),
+                ),
+                (loc) => frameLocationOf(modules, loc),
               ),
             ),
           ),
@@ -994,10 +1832,29 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Array.getSomes(
-              Array.map(referencesAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
-              ),
+              Option.getOrElse(conceptReferencesAt(vocabulariesIn(modules), path, offset), () =>
+                referencesAt({ modules }, path, offset),
+              ).map((loc) => frameLocationOf(modules, loc)),
             ),
+          ),
+        ),
+
+      links: (path: Location, start: number, end: number): Effect.Effect<ReadonlyArray<FrameFix>> =>
+        Effect.all([config.resolve(path), buildCorpus(documents, path)]).pipe(
+          Effect.map(([settings, modules]) =>
+            linksAt(vocabulariesIn(modules), path, start, end, settings.delims).map((fix) =>
+              frameFixOf(modules, fix),
+            ),
+          ),
+        ),
+
+      moves: (path: Location, offset: number): Effect.Effect<ReadonlyArray<FrameMove>> =>
+        buildCorpus(documents, path).pipe(
+          Effect.map((modules) =>
+            movesAt(vocabulariesIn(modules), path, offset).map((move): FrameMove => ({
+              concept: move.concept,
+              targets: move.targets.map((fix) => frameFixOf(modules, fix)),
+            })),
           ),
         ),
 
@@ -1014,7 +1871,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
           Effect.map((pairs): Modules => new Map(pairs)),
           Effect.map((modules) =>
             Array.getSomes(
-              Array.map(conceptSymbolsIn({ modules }, query), (symbol) =>
+              conceptSymbolsIn({ modules }, query).map((symbol) =>
                 Option.map(frameLocationOf(modules, symbol.location), (location): FrameSymbol => ({
                   name: symbol.name,
                   container: symbol.container,
@@ -1026,15 +1883,19 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         ),
 
       hover: (path: Location, offset: number): Effect.Effect<FrameHover | undefined> =>
-        buildCorpus(documents, path).pipe(
-          Effect.map((modules) =>
-            Option.getOrUndefined(
-              Option.flatMap(hoverAt({ modules }, path, offset), (card) =>
+        corpusOf(documents, path).pipe(
+          Effect.map((corpus) =>
+            pipe(
+              hoverAt({ modules: corpus.modules }, path, offset),
+              Option.orElse(() => recognisedHoverAt(vocabulariesIn(corpus.modules), path, offset)),
+              Option.orElse(() => keyHoverAt(corpus, path, offset)),
+              Option.flatMap((card) =>
                 Option.map(
-                  frameLocationOf(modules, { path, position: card.position }),
+                  frameLocationOf(corpus.modules, { path, position: card.position }),
                   (location): FrameHover => ({ range: location.range, markdown: card.markdown }),
                 ),
               ),
+              Option.getOrUndefined,
             ),
           ),
         ),
@@ -1043,9 +1904,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) => [
             ...Array.getSomes(
-              Array.map(renameAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
-              ),
+              renameAt({ modules }, path, offset).map((loc) => frameLocationOf(modules, loc)),
             ),
             ...Option.toArray(
               Option.flatMap(conceptRenameAt({ modules }, path, offset), (rename) =>
@@ -1073,8 +1932,11 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Option.getOrUndefined(
-              Option.flatMap(navigationRangeAt({ modules }, path, offset), (loc) =>
-                frameLocationOf(modules, loc),
+              Option.flatMap(
+                Option.orElse(navigationRangeAt({ modules }, path, offset), () =>
+                  recognisedRangeAt(vocabulariesIn(modules), path, offset),
+                ),
+                (loc) => frameLocationOf(modules, loc),
               ),
             ),
           ),
@@ -1089,7 +1951,7 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
                 onNone: () => [],
                 onSome: (module) =>
                   Array.getSomes(
-                    Array.map(symbolsOf(module.doc), (symbol) =>
+                    symbolsOf(module.doc).map((symbol) =>
                       Option.flatMap(profileOf(symbol.kind).semantic, (token) =>
                         Option.map(
                           frameLocationOf(modules, {
@@ -1115,9 +1977,9 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
             Option.match(Option.fromNullishOr(modules.get(path)), {
               onNone: (): ReadonlyArray<FrameBox> => [],
               onSome: (module) =>
-                Array.map(openedBoxesOf(module.doc), (opened): FrameBox => ({
-                  startLine: lineCharAt(module.text, opened.opener.position.start.offset).line,
-                  endLine: lineCharAt(module.text, lastLineOf(opened).position.start.offset).line,
+                openedBoxesOf(module.doc).map((opened): FrameBox => ({
+                  startLine: lineCharAt(module, opened.opener.position.start.offset).line,
+                  endLine: lineCharAt(module, lastLineOf(opened).position.start.offset).line,
                   caption: captionOf(opened),
                 })),
             }),
@@ -1130,8 +1992,8 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
             Option.match(Option.fromNullishOr(modules.get(path)), {
               onNone: (): ReadonlyArray<FrameHint> => [],
               onSome: (module) =>
-                Array.map(hintsAt({ modules }, path), (hint): FrameHint => ({
-                  position: lineCharAt(module.text, hint.offset),
+                hintsAt({ modules }, path).map((hint): FrameHint => ({
+                  position: lineCharAt(module, hint.offset),
                   label: hint.label,
                 })),
             }),
@@ -1142,25 +2004,33 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         path: Location,
         offset: number,
       ): Effect.Effect<ReadonlyArray<FrameCompletion>> =>
-        buildCorpus(documents, path).pipe(
-          Effect.map((modules) =>
-            Option.match(
-              Option.all([
-                Option.fromNullishOr(modules.get(path)),
-                labelSlotAt({ modules }, path, offset),
-              ]),
-              {
-                onNone: (): ReadonlyArray<FrameCompletion> => [],
-                onSome: ([module, slot]) =>
-                  Array.map(anchorKinds, (label): FrameCompletion => ({
-                    label,
-                    range: {
-                      start: lineCharAt(module.text, slot.start),
-                      end: lineCharAt(module.text, slot.end),
-                    },
-                    text: slot.closed ? label : `${label}}`,
-                  })),
-              },
+        corpusOf(documents, path).pipe(
+          Effect.map(({ modules, kinds }) =>
+            pipe(
+              Option.fromNullishOr(modules.get(path)),
+              Option.flatMap((module) =>
+                Option.flatMap(slotAt(module.text, offset), (slot) =>
+                  Option.map(bearerAt({ modules }, path, slot.brace), (bearer) =>
+                    offersIn(
+                      slot.wants,
+                      takenBy(
+                        { declared: declaredIn(kinds), document: module.doc },
+                        bearer,
+                        slot.kind,
+                      ),
+                      slot,
+                    ).map((offer): FrameCompletion => ({
+                      label: offer.label,
+                      range: {
+                        start: lineCharAt(module, slot.start),
+                        end: lineCharAt(module, slot.end),
+                      },
+                      text: offer.text,
+                    })),
+                  ),
+                ),
+              ),
+              Option.getOrElse((): ReadonlyArray<FrameCompletion> => []),
             ),
           ),
         ),
@@ -1169,19 +2039,19 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
         buildCorpus(documents, path).pipe(
           Effect.map((modules) =>
             Array.getSomes(
-              Array.map(contractsIn(modules, path), (contract) =>
+              contractsIn(modules, path).map((contract) =>
                 Option.map(
                   Option.fromNullishOr(modules.get(contract.target)),
                   (target): FrameContract => ({
                     target: {
                       path: contract.target,
                       range: {
-                        start: lineCharAt(target.text, contract.span.start.offset),
-                        end: lineCharAt(target.text, contract.span.end.offset),
+                        start: lineCharAt(target, contract.span.start.offset),
+                        end: lineCharAt(target, contract.span.end.offset),
                       },
                     },
                     language: contract.language,
-                    expected: Array.map(contract.provides, (provided) => ({
+                    expected: contract.provides.map((provided) => ({
                       name: provided.name,
                       diagnostic: faultAt(
                         MissingSymbol({
@@ -1209,26 +2079,24 @@ export class LoomCompiler extends Context.Service<LoomCompiler>()('LoomCompiler'
 
       reach: (path: Location): Effect.Effect<ReadonlyArray<Location>> =>
         buildCorpus(documents, path).pipe(
-          Effect.map((modules) => Array.filter(reachable(modules, path), (p) => p !== path)),
+          Effect.map((modules) => reachable(modules, path).filter((p) => p !== path)),
         ),
 
       invalidate: (path: Location): Effect.Effect<ReadonlyArray<Location>> =>
         memo.entries.pipe(
           Effect.flatMap((modules) =>
             modules.has(path)
-              ? memo
-                  .evict([path])
-                  .pipe(Effect.as([path, ...transitiveDependents(modules, path)]))
-              : Effect.succeed<ReadonlyArray<Location>>([]),
+              ? evict([path]).pipe(Effect.as([path, ...transitiveDependents(modules, path)]))
+              : Ref.set(keptCorpora, new Map()).pipe(Effect.as<ReadonlyArray<Location>>([])),
           ),
         ),
 
       invalidateWithin: (dir: Location): Effect.Effect<ReadonlyArray<Location>> =>
         memo.entries.pipe(
           Effect.map((modules) =>
-            Array.filter(Array.fromIterable(modules.keys()), (path) => within(dir, path)),
+            Array.fromIterable(modules.keys()).filter((path) => within(dir, path)),
           ),
-          Effect.tap((paths) => memo.evict(paths)),
+          Effect.tap((paths) => evict(paths)),
         ),
 
       rebuild: (source: Source, path: Location): Effect.Effect<boolean> =>

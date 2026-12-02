@@ -4,10 +4,10 @@ const it = effectify(it_)
 import { Effect, Layer, Option } from 'effect'
 import type { Source } from '#ast/LoomCorpusAstBuilder'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { LoomDiskCache } from '../src/LoomDiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
+import { DiskCache } from '../src/DiskCache'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
+import { FileSystemSettings } from '../src/FileSystemSettings'
 
 // compiler.compile assembles the Volar tree from the LoomVirtualCodeBuilder
 // passes — root (loom, the source mirror) → prose (Markdown) + one product per
@@ -33,7 +33,7 @@ const source: Source = { read: () => Effect.succeed(input), list: Option.none() 
 
 const layer = Layer.provide(
   LoomCompiler.layer,
-  Layer.mergeAll(DocumentSource.layer.pipe(Layer.provideMerge(FileSystemSource)), FileSystemSettings, LoomConfig.layer, LoomDiskCache.layer.pipe(Layer.provide(LoomConfig.layer))),
+  Layer.mergeAll(DocumentSource.layer.pipe(Layer.provideMerge(FileSystemSource)), FileSystemSettings, LoomConfig.layer, DiskCache.pipe(Layer.provide(LoomConfig.layer))),
 )
 
 describe('VirtualCode — root projection', () => {

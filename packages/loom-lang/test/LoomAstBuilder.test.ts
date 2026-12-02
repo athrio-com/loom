@@ -1,8 +1,8 @@
 import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 const it = effectify(it_)
-import { Effect, Stream } from 'effect'
-import type { LoomDocument } from '@athrio/loom-ast/LoomAst'
+import { Effect } from 'effect'
+import type { ParsedDocument } from '@athrio/loom-ast/LoomAst'
 import { LoomAstBuilder } from '#ast/LoomAstBuilder'
 import {
   okHealth,
@@ -36,15 +36,14 @@ import {
 } from '@athrio/loom-ast/Weft'
 
 // =============================================================================
-// LoomAstBuilder — unit tests against synthetic weft streams.
+// LoomAstBuilder — unit tests against synthetic lists of wefts.
 //
-// The builder is the AST-pipeline stage that turns a `Stream<LoomWeft>` into
-// a `LoomDocument`. These tests bypass the Classifier/Tokeniser and feed
-// builder-shaped wefts directly via `Stream.fromIterable`, asserting the
-// resulting tree shape.
+// The builder is the AST-pipeline stage that turns a loom's wefts into
+// a `ParsedDocument`. These tests bypass the Classifier/Tokeniser and feed
+// builder-shaped wefts directly, asserting the resulting tree shape.
 //
 // The FLAT model: every HeadingWeft opens a LoomSection appended to
-// `document.sections`. There is no chapter tier. LoomDocument has exactly
+// `document.sections`. There is no chapter tier. ParsedDocument has exactly
 // two slots: `preamble: PreambleWeft[]` and `sections: LoomSection[]`.
 // Pre-heading PreambleWefts go to `document.preamble`; PreambleWefts after
 // a heading go to the open section's `preamble`; body wefts (Arrow/Code/
@@ -55,15 +54,15 @@ import {
 // =============================================================================
 
 // =============================================================================
-// Harness — run the Service against a synthetic stream and return the
+// Harness — run the Service against a synthetic list and return the
 // document. Builder never fails, so `runSync` is fine.
 // =============================================================================
 
-const buildAst = (wefts: ReadonlyArray<LoomWeft>): LoomDocument =>
+const buildAst = (wefts: ReadonlyArray<LoomWeft>): ParsedDocument =>
   Effect.runSync(
     Effect.gen(function* () {
       const builder = yield* LoomAstBuilder
-      return yield* builder.build(Stream.fromIterable(wefts))
+      return builder.build(wefts)
     }).pipe(Effect.provide(LoomAstBuilder.layer)),
   )
 
@@ -316,7 +315,7 @@ describe('LoomAstBuilder — flat sections', () => {
     const doc = buildAst([mkHeading(1, 'MySection', 'Scala')])
     const [section] = doc.sections
     expect(section.heading.title?.source).toBe('MySection')
-    expect(section.heading.specifier?.label.value).toBe('Scala')
+    expect(section.heading.specifier).toMatchObject({ type: 'Specifier', label: { value: 'Scala' } })
   })
 
   it('a second heading closes the first section and opens a new flat section', () => {

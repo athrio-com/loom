@@ -9,7 +9,7 @@ Language: TypeScript
 
 Loom keeps a small core. The core reads a loom, resolves its names, composes its code, tangles the files, and weaves the pages. What the core leaves out, a trope adds: a kind of box that draws a diagram, say, or a mark for citing a paper. The word comes from writing, where a trope is a familiar turn that any author may take up. A Loom trope is the same for books: a way of doing something, written once, that any book can take up.
 
-A trope tells Loom what it adds through its manifest, a description of the trope written as data. Loom reads the manifest and never runs any of the trope's code to learn what the trope offers. The manifest follows the trope contract, the agreement between Loom and every trope, which one version number covers. This part holds the contract as Loom reads it: the chapters of a trope, the root that holds its manifest, the kinds of box a manifest declares, the boundary a trope draws around its chapters, and the tropes a workspace installs from its store. The chapter "Tropes" in Work in progress sets out the rest of the design, from views and decorators to the sandbox a trope's own code runs in.
+A trope tells Loom what it adds through its manifest, a description of the trope written as data. Loom reads the manifest and never runs any of the trope's code to learn what the trope offers. The manifest follows the trope contract, the agreement between Loom and every trope, which one version number covers. This part holds the contract as Loom reads it: the chapters of a trope, the root that holds its manifest, the kinds of box, of section, of anchor and of loom a manifest declares, the parameters it lets any heading carry, the boundary a trope draws around its chapters, the tropes a workspace installs from its store, and the scope a trope gives the concepts its chapters define. The chapter "Tropes" in Work in progress sets out the rest of the design, from views and decorators to the sandbox a trope's own code runs in.
 
 ## A trope is chapters
 
@@ -17,7 +17,7 @@ A trope is a bounded cluster of chapters, or a single chapter. It may declare ki
 
 One chapter of the trope is its root, the home of the trope's contract. The root is a trope chapter, as `Part XIV, Trope Chapter 1: Mermaid` declares, and the trope takes the chapter's title for its name, so renaming the root renames the trope. A trope has one root. Every other chapter of the trope is a member, which names the trope with a `Rooted in:` line, as `Rooted in: Mermaid` would, and declares nothing to Loom. The chapters "The leaf tokens" and "The tokeniser stage" read both lines. The root may list the trope's entries on an `Entries:` line: the chapters that a chapter outside the trope may reach.
 
-The manifest is a section of the `Manifest` kind, which is one of the core's own kinds, as `{Tangle}` is. The section's code is the manifest, written in JSON, and the product pass composes it like any section's code. So a long manifest may draw in other sections with anchors, cut where the prose about it turns. A manifest belongs on the trope's root, so a manifest in any loom that is no trope chapter belongs to nothing, and the product pass faults it, as the chapter "The product pass" describes.
+The manifest is a section of the `Manifest` kind, which is one of the core's own kinds, as `{Tangle}` is. The section's code is the manifest, written in JSON, and the product pass composes it like any section's code. So a long manifest may hold anchors, each of which composes another section's code into it, and the manifest is cut where the prose about it turns. Those sections stand in the trope's own chapters, the root or a member, since a trope declares what it ships, as the chapter "The kinds tropes declare" describes. A manifest belongs on the trope's root, so a manifest in any loom that is no trope chapter belongs to nothing, and the product pass faults it, as the chapter "The product pass" describes.
 
 ```
 ---
@@ -37,29 +37,209 @@ A box of the Mermaid kind holds a diagram's source.
 
 The rest of a root explains the trope, as any chapter explains its code.
 
+## The tropes nobody declares
+
+Every chapter stands in a trope, as every object of a program belongs to a class. The corpus is the root trope. It stands for the app the corpus builds, so some trope always stands above a chapter. The books of the corpus are tropes inside it, and the parts of each book are tropes inside the book. A chapter that names no trope belongs to the trope of its part, or to the trope of its book when it belongs to no part.
+
+These tropes are implicit. No frontmatter declares them, they hold no manifest, and they draw no boundary, so a chapter of one part reaches a chapter of another freely. A declared trope stands inside the implicit trope that holds its root. What the implicit tropes give is scope: they decide which concepts a chapter recognises in its prose, as the chapter "The scope of a concept" describes.
+
 ## What contract 1 lets a trope declare
 
-The manifest's `contract` field names the version of the contract the trope was written against, and this Loom reads `contractVersion`, version 1. Contract 1 lets a trope declare kinds of box, under the manifest's `contributes.kinds.box` key. A `BoxKindDeclaration` names one kind. Its `kind` is the word a box's braces name it by, as `{Mermaid}` does, and its `body` is the format the box's body is written in, such as `mermaid` for a diagram's source or `prose` for words a reader reads.
+The manifest's `contract` field names the version of the contract the trope was written against, and this Loom reads `contractVersion`, version 1. Contract 1 lets a trope declare two things under the manifest's `contributes` key: kinds, under `kinds`, and parameters that any heading may carry, under `headings`. A manifest writes what it needs and leaves out the rest.
 
-A `TropeManifest` holds nothing else. The schema decides what no trope can do, since no manifest can declare what the schema cannot express. So a manifest that writes a key contract 1 does not know, such as the `views` a later contract adds, does not fit, and Loom refuses the whole trope rather than load the parts it understands.
+`kinds` holds four tables: kinds of box under `box`, kinds of section under `section`, kinds of anchor under `anchor`, and kinds of loom under `loom`. Every kind has a `kind`, the word that names it. Braces name a kind of box, of section, or of anchor, and each of those may also list `parameters`, the keys its braces may hold beside the core's own, each with the type of its values, as the chapter "The leaf tokens" describes. `parametersOf` reads them, and gives an empty table for a kind that lists none. A loom has no braces. Its identity line names its kind, so a kind of loom lists no parameters.
+
+A `BoxKindDeclaration` names one kind of box, as `{Mermaid}` names it on a box. Its `body` is the format the box's body is written in, such as `mermaid` for a diagram's source or `prose` for words a reader reads. A trope for research notebooks declares a box for each dataset a notebook reads, with a parameter that names the file the data comes from:
+
+```
+{ "kind": "Dataset", "body": "yaml", "parameters": { "source": "text" } }
+```
+
+A body may be data, which is nested fields and lists written as YAML or as JSON. The chapter "The leaf tokens" names the two formats, `yaml` and `json`, and `isDataFormat` tells whether a body is written in one. A kind whose body is data may give a `schema` field, which says what fields a body holds and what each may be. The schema is a JSON Schema, a description of data that is itself written in JSON, and the manifest holds the schema itself. The trope for research notebooks asks every dataset for its columns:
+
+```
+{ "kind": "Dataset", "body": "yaml",
+  "schema": { "type": "object", "required": ["columns"],
+              "properties": { "columns": { "type": "array", "items": { "type": "string" } } } } }
+```
+
+A manifest is a section's code. So a long schema may stand in a section of its own, under the prose that explains it, and the manifest draws the section in with an anchor.
+
+Loom reads a schema with Effect. `dataCodecOf` turns a `DataSchema`, the schema as its manifest writes it, into a `DataCodec`, the Effect schema that decodes a body. Effect reads the 2020-12 draft of JSON Schema, though not every keyword of it. It refuses the `pattern` keyword, which holds a regular expression, because the editor checks a body on every keystroke and a careless regular expression can hang it. It refuses the keywords it has no equal for, such as the `if` keyword. `dataCodecOf` gives Effect's reason for a schema it refuses.
+
+`DataSchemaSchema` holds a manifest to the schemas `dataCodecOf` reads, so no trope declares a schema that Loom cannot check. A `schema` field beside a body that is not data fits no manifest either, since Loom could read nothing against it.
+
+`dataOf` gives the `DataBody` of a kind of box, its format with its codec. It gives nothing for a kind whose body is not data, and nothing for a kind that gives no schema, since Loom reads a body only against one.
+
+A `SectionKindDeclaration` names one kind of section, as `{Option}` names it on a heading. A trope for decision records, the short documents in which a team records a choice and the options it weighed, declares a section for each option, with a parameter that says how the option fared. An option is words about a choice, so the kind holds no code, which its `code` says:
+
+```
+{ "kind": "Option", "code": "none", "parameters": { "status": { "choice": ["chosen", "rejected"] } } }
+```
+
+A kind that leaves `code` out holds code as any section does. In a section of a kind that holds none, an arrow is a fault, and so is an anchor that composes the section, as both are for a concept.
+
+An `AnchorKindDeclaration` names one kind of anchor, as `{Decision}` names it in the braces that touch an anchor. The same trope declares it for an anchor that cites a decision, with a parameter for the weight the citing chapter gives it. A citation belongs in prose, so the kind's `standsIn` keeps it there:
+
+```
+{ "kind": "Decision", "standsIn": "prose", "parameters": { "weight": "number" } }
+```
+
+An anchor stands in code, where it composes its section, or in prose, where it is a link. `standsIn` names the one place a kind is for, and an anchor of the kind written in the other place is a fault. A kind that leaves `standsIn` out stands in either.
+
+A `LoomKindDeclaration` names one kind of loom, as `Tasks` names it in the identity line `Part XI, Tasks 1: The next release`, where a chapter writes `Chapter`. A trope for tasks keeps a team's work in the book, the way a board of cards keeps it on a wall. It declares a kind of loom for a list of tasks, and a kind of section for each task:
+
+```
+"loom":    [{ "kind": "Tasks", "numbered": true, "zone": "back", "code": "none", "holds": ["Task"] }],
+"section": [{ "kind": "Task", "parameters": { "status": { "choice": ["todo", "doing", "done"] } } }]
+```
+
+A kind of loom is words of letters, such as `Tasks` or `Task list`, so that a number after it in an identity line is never part of its name. `LoomKindNameSchema` holds a kind's word to that. Beside its word, a kind of loom says four things about its looms:
+
+- **`numbered`** says a loom of the kind takes a number within its part, in a sequence the kind keeps to itself, as a discussion does. A kind that leaves it out takes no number.
+- **`zone`** says where a loom of the kind sits in its book, as the chapter "Books" describes: in the `body`, among the chapters, or at the `back`, with the discussions. A kind that leaves it out sits in the body.
+- **`code`** says, as it does for a kind of section, that the kind holds no code. No section of such a loom holds any.
+- **`holds`** lists the kinds of section that belong to the kind of loom. A kind of loom is a scope: a section of the `Task` kind stands in a `Tasks` loom and in no other.
+
+A `HeadingsDeclaration` holds the parameters that any heading may carry, whatever kind its section claims. A trope for translations declares two: the section a translation varies, and the locale it is written in.
+
+```
+"headings": { "parameters": { "translates": "reference", "locale": "locale" } }
+```
+
+`boxKindsOf`, `sectionKindsOf`, `anchorKindsOf`, and `loomKindsOf` read the four tables of a manifest, and each gives an empty table for one the manifest leaves out. `heldBy` reads the kinds of section a kind of loom holds, none when it lists none. `headingKeysOf` reads the parameters any heading may carry, and gives an empty table when the manifest declares none.
+
+A `TropeManifest` holds nothing else. The schema decides what no trope can do, since no manifest can declare what the schema cannot express. So a manifest that writes a key contract 1 does not know, such as the `views` a later contract adds, does not fit, and Loom refuses the whole trope rather than load the parts it understands. A parameter of a type the contract lacks, such as a date, does not fit either.
 
 =>
 
 export const contractVersion = '1'
 
+const isDataFormat = Schema.is(DataFormatSchema)
+
+export type DataCodec = Schema.Codec<unknown>
+
+export const dataCodecOf = (schema: JsonSchema.JsonSchema): Result.Result<DataCodec, string> =>
+  Result.try({
+    try: () =>
+      Schema.make<DataCodec>(
+        SchemaRepresentation.fromJsonSchemaDocument(JsonSchema.fromSchemaDraft2020_12(schema)).ast,
+      ),
+    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)).replace(/\s+/g, ' '),
+  })
+
+export const DataSchemaSchema = Schema.Record(Schema.String, Schema.Unknown).check(
+  Schema.makeFilter((schema) =>
+    Result.match(dataCodecOf(schema), {
+      onSuccess: () => undefined,
+      onFailure: (reason) => `Loom cannot read this schema: ${reason}`,
+    }),
+  ),
+)
+export type DataSchema = typeof DataSchemaSchema.Type
+
 export const BoxKindDeclarationSchema = Schema.Struct({
   kind: Schema.NonEmptyString,
   body: Schema.NonEmptyString,
-})
+  schema: Schema.optional(DataSchemaSchema),
+  parameters: Schema.optional(KeysSchema),
+}).check(
+  Schema.makeFilter(({ kind, body, schema }) =>
+    schema === undefined || isDataFormat(body)
+      ? undefined
+      : `a schema reads a body of \`yaml\` or \`json\`, and the body of the \`${kind}\` kind is \`${body}\``,
+  ),
+)
 export type BoxKindDeclaration = typeof BoxKindDeclarationSchema.Type
+
+export type DataBody = { readonly format: DataFormat; readonly codec: DataCodec }
+
+export const dataOf = (declaration: BoxKindDeclaration): Option.Option<DataBody> =>
+  Option.all({
+    format: Option.liftPredicate(declaration.body, isDataFormat),
+    codec: pipe(
+      Option.fromNullishOr(declaration.schema),
+      Option.flatMap((schema) => Result.getSuccess(dataCodecOf(schema))),
+    ),
+  })
+
+export const SectionKindDeclarationSchema = Schema.Struct({
+  kind: Schema.NonEmptyString,
+  code: Schema.optional(Schema.Literal('none')),
+  parameters: Schema.optional(KeysSchema),
+})
+export type SectionKindDeclaration = typeof SectionKindDeclarationSchema.Type
+
+export const AnchorKindDeclarationSchema = Schema.Struct({
+  kind: Schema.NonEmptyString,
+  standsIn: Schema.optional(StandingSchema),
+  parameters: Schema.optional(KeysSchema),
+})
+export type AnchorKindDeclaration = typeof AnchorKindDeclarationSchema.Type
+
+export const LoomKindNameSchema = Schema.String.check(
+  Schema.makeFilter((word) =>
+    /^[A-Za-z]+(?: [A-Za-z]+)*$/.test(word)
+      ? undefined
+      : `a kind of loom must be words of letters, got \`${word}\``,
+  ),
+)
+
+export const LoomKindDeclarationSchema = Schema.Struct({
+  kind: LoomKindNameSchema,
+  numbered: Schema.optional(Schema.Boolean),
+  zone: Schema.optional(ZoneSchema),
+  code: Schema.optional(Schema.Literal('none')),
+  holds: Schema.optional(Schema.Array(Schema.NonEmptyString)),
+})
+export type LoomKindDeclaration = typeof LoomKindDeclarationSchema.Type
+
+export const HeadingsDeclarationSchema = Schema.Struct({ parameters: KeysSchema })
+export type HeadingsDeclaration = typeof HeadingsDeclarationSchema.Type
 
 export const TropeManifestSchema = Schema.Struct({
   contract: Schema.Literal(contractVersion),
   contributes: Schema.Struct({
-    kinds: Schema.Struct({ box: Schema.Array(BoxKindDeclarationSchema) }),
+    kinds: Schema.optional(
+      Schema.Struct({
+        box: Schema.optional(Schema.Array(BoxKindDeclarationSchema)),
+        section: Schema.optional(Schema.Array(SectionKindDeclarationSchema)),
+        anchor: Schema.optional(Schema.Array(AnchorKindDeclarationSchema)),
+        loom: Schema.optional(Schema.Array(LoomKindDeclarationSchema)),
+      }),
+    ),
+    headings: Schema.optional(HeadingsDeclarationSchema),
   }),
 })
 export type TropeManifest = typeof TropeManifestSchema.Type
+
+const tableOf = <Declaration>(
+  table: ReadonlyArray<Declaration> | undefined,
+): ReadonlyArray<Declaration> => Option.getOrElse(Option.fromNullishOr(table), () => [])
+
+export const boxKindsOf = (manifest: TropeManifest): ReadonlyArray<BoxKindDeclaration> =>
+  tableOf(manifest.contributes.kinds?.box)
+
+export const sectionKindsOf = (manifest: TropeManifest): ReadonlyArray<SectionKindDeclaration> =>
+  tableOf(manifest.contributes.kinds?.section)
+
+export const anchorKindsOf = (manifest: TropeManifest): ReadonlyArray<AnchorKindDeclaration> =>
+  tableOf(manifest.contributes.kinds?.anchor)
+
+export const loomKindsOf = (manifest: TropeManifest): ReadonlyArray<LoomKindDeclaration> =>
+  tableOf(manifest.contributes.kinds?.loom)
+
+export const heldBy = (declaration: LoomKindDeclaration): ReadonlyArray<string> =>
+  tableOf(declaration.holds)
+
+export const parametersOf = (declaration: { readonly parameters?: Keys | undefined }): Keys =>
+  Option.getOrElse(Option.fromNullishOr(declaration.parameters), (): Keys => ({}))
+
+export const headingKeysOf = (manifest: TropeManifest): Keys =>
+  Option.getOrElse(
+    Option.map(Option.fromNullishOr(manifest.contributes.headings), (headings) => headings.parameters),
+    (): Keys => ({}),
+  )
 
 ## Reading a manifest
 
@@ -69,7 +249,7 @@ First the text must be JSON, which `parsedJson` reads. Then its `contract` must 
 
 =>
 
-const parsedJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))
+export const parsedJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown))
 
 const fitted = Schema.decodeUnknownResult(TropeManifestSchema)
 
@@ -108,11 +288,19 @@ export const readManifest = (text: string): Result.Result<TropeManifest, string>
 
 ## What the contract draws on
 
-The contract needs Effect's `Schema` to describe and decode a manifest, `Result` for a reading that may fail, `Option` for a field that may be absent, and `pipe` for the steps.
+The contract needs Effect's `Schema` to describe and decode a manifest, `Result` for a reading that may fail, `Option` for a field that may be absent, and `pipe` for the steps. Effect's `JsonSchema` reads a JSON Schema of the 2020-12 draft, and its `SchemaRepresentation` turns one into an Effect schema. The chapter "The leaf tokens" lends `KeysSchema`, the schema of a table of keys with their types, `Keys`, the table it reads, `StandingSchema`, the two places an anchor stands, `ZoneSchema`, the two zones of a book a kind of loom may sit in, and `DataFormatSchema`, the two formats a box's data is written in, with the `DataFormat` it reads.
 
 =>
 
-import { Option, pipe, Result, Schema } from 'effect'
+import { JsonSchema, Option, pipe, Result, Schema, SchemaRepresentation } from 'effect'
+import {
+  type DataFormat,
+  DataFormatSchema,
+  type Keys,
+  KeysSchema,
+  StandingSchema,
+  ZoneSchema,
+} from '@athrio/loom-ast/LoomTokens'
 
 ## The module [src/ast/TropeManifest.ts]
 
@@ -133,14 +321,24 @@ The cases read the line that names a chapter's trope, read manifests on their ow
 =>
 
 import { describe, expect, it } from 'bun:test'
-import { Effect, Layer, Option, Result } from 'effect'
+import { Effect, Layer, Option, Result, Schema } from 'effect'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import type { LoomDocument } from '@athrio/loom-ast/LoomAst'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
-import { readManifest } from '../src/ast/TropeManifest'
+import { FileSystemSource } from '../src/FileSystemSource'
+import {
+  anchorKindsOf,
+  boxKindsOf,
+  dataOf,
+  headingKeysOf,
+  heldBy,
+  loomKindsOf,
+  parametersOf,
+  readManifest,
+  sectionKindsOf,
+} from '../src/ast/TropeManifest'
 import { parseDocument, ParseLayer } from './parse'
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
@@ -271,9 +469,77 @@ describe('a manifest section', () => {
   })
 })
 
+## A loom names its kind
+
+A loom of a kind a trope declares names the kind in its identity line, where a chapter writes `Chapter`. The parse reads the kind's words and the number after them, with the part before the comma when the line names one. It reads the line without asking whether any trope declares the kind, since that is judged later, against the registry.
+
+A line Loom already reads keeps its meaning. A field such as `Package` is never a kind, and a loom whose block names a chapter stays a chapter whatever other lines stand beside it. A discussion or a chapter that names its part and writes no number reads as what it is.
+
+=>
+
+describe("a loom's kind in its identity line", () => {
+  const identity = (...rows: ReadonlyArray<string>) =>
+    parse(lines('---', ...rows, '---', '', '# The next release')).frontmatter
+
+  it('reads the kind, its number, and the part it belongs to', () => {
+    const fm = identity('Part XI, Tasks 1: The next release')
+    expect([fm?.part?.value, fm?.kind?.value, fm?.kind?.number, fm?.title?.value]).toEqual([
+      'XI',
+      'Tasks',
+      '1',
+      'The next release',
+    ])
+    expect([fm?.chapter, fm?.discussion, fm?.partName]).toEqual([undefined, undefined, undefined])
+  })
+
+  it('reads a kind of several words, and a kind with no number', () => {
+    const listed = identity('Task list 12: The next release')
+    expect([listed?.kind?.value, listed?.kind?.number]).toEqual(['Task list', '12'])
+    const bare = identity('Part: Work in progress', 'Tasks: The next release')
+    expect([bare?.partName?.value, bare?.kind?.value, bare?.kind?.number]).toEqual([
+      'Work in progress',
+      'Tasks',
+      '',
+    ])
+  })
+
+  it('reads no kind in a field of the frontmatter', () => {
+    const fm = identity('Chapter 1: The next release', 'Package: src/release.ts', 'Book: The game')
+    expect([fm?.kind, fm?.chapter?.value, fm?.package?.value]).toEqual([
+      undefined,
+      '1',
+      'src/release.ts',
+    ])
+  })
+
+  it('keeps a chapter a chapter, whatever line stands before it', () => {
+    const fm = identity('Reviewed by: Ada', 'Chapter 2: The next release')
+    expect([fm?.kind, fm?.chapter?.value, fm?.title?.value]).toEqual([
+      undefined,
+      '2',
+      'The next release',
+    ])
+  })
+
+  it('reads a discussion or a chapter that names its part and no number', () => {
+    const talk = identity('Part II, Discussion: The next release')
+    expect([talk?.part?.value, talk?.discussion?.value, talk?.partName]).toEqual([
+      'II',
+      '',
+      undefined,
+    ])
+    const chapter = identity('Part II, Chapter: The next release')
+    expect([chapter?.part?.value, chapter?.title?.value, chapter?.partName]).toEqual([
+      'II',
+      'The next release',
+      undefined,
+    ])
+  })
+})
+
 ## Reading a manifest whole or not at all
 
-A manifest that fits contract 1 reads as the kinds it declares. Text that is no JSON, a manifest written for another contract, and a manifest with a key contract 1 does not know each read as the reason Loom refuses the trope, and so does a kind with no name.
+A manifest that fits contract 1 reads as the kinds it declares, of box, of section, of anchor, and of loom, and as the keys it lets any heading carry. A table it leaves out reads as empty, and so does a manifest that declares no kinds at all. A kind reads with the rule it follows, and a rule the contract does not know keeps the trope off. Text that is no JSON, a manifest written for another contract, and a manifest with a key contract 1 does not know each read as the reason Loom refuses the trope. So does a kind with no name, a parameter of a type the contract lacks, and a kind of loom whose word could not stand in an identity line.
 
 =>
 
@@ -283,7 +549,128 @@ describe('reading a manifest', () => {
 
   it('reads the kinds a fitting manifest declares', () => {
     const read = Result.getOrUndefined(readManifest(manifestOf('Mermaid', 'Run')))
-    expect(read?.contributes.kinds.box.map((declared) => declared.kind)).toEqual(['Mermaid', 'Run'])
+    expect(read && boxKindsOf(read).map((declared) => declared.kind)).toEqual(['Mermaid', 'Run'])
+  })
+
+  it('reads the kinds of section a manifest declares, with their parameters', () => {
+    const options = JSON.stringify({
+      contract: '1',
+      contributes: {
+        kinds: {
+          section: [
+            { kind: 'Option', parameters: { status: { choice: ['chosen', 'rejected'] } } },
+            { kind: 'Context' },
+          ],
+        },
+      },
+    })
+    const read = Result.getOrUndefined(readManifest(options))
+    expect(read && sectionKindsOf(read)).toEqual([
+      { kind: 'Option', parameters: { status: { choice: ['chosen', 'rejected'] } } },
+      { kind: 'Context' },
+    ])
+    expect(read && boxKindsOf(read)).toEqual([])
+  })
+
+  it('reads the kinds of anchor, the parameters of a box, and the keys for headings', () => {
+    const notebooks = JSON.stringify({
+      contract: '1',
+      contributes: {
+        kinds: {
+          box: [{ kind: 'Dataset', body: 'yaml', parameters: { source: 'text' } }],
+          anchor: [{ kind: 'Decision', parameters: { weight: 'number' } }, { kind: 'Cited' }],
+        },
+        headings: { parameters: { translates: 'reference', locale: 'locale' } },
+      },
+    })
+    const read = Result.getOrUndefined(readManifest(notebooks))
+    expect(read && boxKindsOf(read).map(parametersOf)).toEqual([{ source: 'text' }])
+    expect(read && anchorKindsOf(read).map((declared) => declared.kind)).toEqual([
+      'Decision',
+      'Cited',
+    ])
+    expect(read && anchorKindsOf(read).map(parametersOf)).toEqual([{ weight: 'number' }, {}])
+    expect(read && headingKeysOf(read)).toEqual({ translates: 'reference', locale: 'locale' })
+  })
+
+  it('reads the rule a kind of section or of anchor follows', () => {
+    const decisions = JSON.stringify({
+      contract: '1',
+      contributes: {
+        kinds: {
+          section: [{ kind: 'Option', code: 'none' }, { kind: 'Context' }],
+          anchor: [{ kind: 'Decision', standsIn: 'prose' }, { kind: 'Seen' }],
+        },
+      },
+    })
+    const read = Result.getOrUndefined(readManifest(decisions))
+    expect(read && sectionKindsOf(read).map((declared) => declared.code)).toEqual([
+      'none',
+      undefined,
+    ])
+    expect(read && anchorKindsOf(read).map((declared) => declared.standsIn)).toEqual([
+      'prose',
+      undefined,
+    ])
+  })
+
+  it('reads the kinds of loom a manifest declares, with what each says', () => {
+    const tasks = JSON.stringify({
+      contract: '1',
+      contributes: {
+        kinds: {
+          loom: [
+            { kind: 'Tasks', numbered: true, zone: 'back', code: 'none', holds: ['Task'] },
+            { kind: 'Task list' },
+          ],
+          section: [{ kind: 'Task' }],
+        },
+      },
+    })
+    const read = Result.getOrUndefined(readManifest(tasks))
+    expect(read && loomKindsOf(read)).toEqual([
+      { kind: 'Tasks', numbered: true, zone: 'back', code: 'none', holds: ['Task'] },
+      { kind: 'Task list' },
+    ])
+    expect(read && loomKindsOf(read).map(heldBy)).toEqual([['Task'], []])
+  })
+
+  it('refuses a kind of loom whose word holds a number, and a zone the book lacks', () => {
+    const kindsOf = (loom: unknown) =>
+      JSON.stringify({ contract: '1', contributes: { kinds: { loom: [loom] } } })
+    expect(reason(kindsOf({ kind: 'Sprint 3' }))).toContain(
+      'a kind of loom must be words of letters, got `Sprint 3`',
+    )
+    expect(reason(kindsOf({ kind: 'Tasks', zone: 'front' }))).toContain(
+      'its manifest does not fit contract 1:',
+    )
+  })
+
+  it('refuses a rule the contract does not know', () => {
+    const elsewhere = JSON.stringify({
+      contract: '1',
+      contributes: { kinds: { anchor: [{ kind: 'Decision', standsIn: 'frontmatter' }] } },
+    })
+    expect(reason(elsewhere)).toContain('its manifest does not fit contract 1:')
+  })
+
+  it('reads a manifest that declares keys for headings and no kinds', () => {
+    const translations = JSON.stringify({
+      contract: '1',
+      contributes: { headings: { parameters: { locale: 'locale' } } },
+    })
+    const read = Result.getOrUndefined(readManifest(translations))
+    expect(read && headingKeysOf(read)).toEqual({ locale: 'locale' })
+    expect(read && boxKindsOf(read)).toEqual([])
+    expect(read && anchorKindsOf(read)).toEqual([])
+  })
+
+  it('refuses a parameter of a type the contract lacks', () => {
+    const dated = JSON.stringify({
+      contract: '1',
+      contributes: { kinds: { section: [{ kind: 'Option', parameters: { decided: 'date' } }] } },
+    })
+    expect(reason(dated)).toContain('its manifest does not fit contract 1:')
   })
 
   it('refuses text that is no JSON', () => {
@@ -311,6 +698,73 @@ describe('reading a manifest', () => {
   })
 })
 
+## A schema a manifest holds
+
+A manifest reads with the schema a kind of box gives, and `dataOf` then gives the kind's format with a codec that decodes a body. A kind that gives no schema reads too, and `dataOf` gives nothing for it. Loom refuses a manifest whose schema Effect cannot read, with Effect's reason, whether the schema holds a `pattern` or a keyword Effect has no equal for. It refuses a schema that is not a JSON Schema at all, such as the path of a file, and a schema beside a body that is not data.
+
+=>
+
+describe('a schema a manifest holds', () => {
+  const reason = (text: string) =>
+    Result.match(readManifest(text), { onSuccess: () => '', onFailure: (why) => why })
+
+  const boxes = (...box: ReadonlyArray<unknown>) =>
+    JSON.stringify({ contract: '1', contributes: { kinds: { box } } })
+
+  const columns = {
+    type: 'object',
+    required: ['columns'],
+    properties: { columns: { type: 'array', items: { type: 'string' } } },
+  }
+
+  it('reads the schema of a kind of box, and gives a codec for its body', () => {
+    const read = Result.getOrUndefined(
+      readManifest(boxes({ kind: 'Dataset', body: 'yaml', schema: columns })),
+    )
+    const data = read && Option.getOrUndefined(dataOf(boxKindsOf(read)[0]!))
+    expect(data?.format).toBe('yaml')
+    const decoded = data && Schema.decodeUnknownResult(data.codec)
+    expect(decoded && Result.isSuccess(decoded({ columns: ['age'] }))).toBe(true)
+    expect(decoded && Result.isSuccess(decoded({ columns: 'age' }))).toBe(false)
+  })
+
+  it('gives no data for a kind without a schema, or with a body that is not data', () => {
+    const read = Result.getOrUndefined(
+      readManifest(boxes({ kind: 'Dataset', body: 'yaml' }, { kind: 'Mermaid', body: 'mermaid' })),
+    )
+    expect(read && boxKindsOf(read).map((declared) => Option.isSome(dataOf(declared)))).toEqual([
+      false,
+      false,
+    ])
+  })
+
+  it('refuses a schema that holds a regular expression', () => {
+    const named = { type: 'object', properties: { name: { type: 'string', pattern: '^[a-z]+$' } } }
+    expect(reason(boxes({ kind: 'Dataset', body: 'yaml', schema: named }))).toContain(
+      'Loom cannot read this schema: Patterns may block validation and are disabled.',
+    )
+  })
+
+  it('refuses a schema with a keyword Effect has no equal for', () => {
+    const conditional = { type: 'object', if: { required: ['rows'] }, then: { required: ['columns'] } }
+    expect(reason(boxes({ kind: 'Dataset', body: 'json', schema: conditional }))).toContain(
+      'Loom cannot read this schema: Cannot import JSON Schema keyword "if"',
+    )
+  })
+
+  it('refuses the path of a file where a schema belongs', () => {
+    expect(
+      reason(boxes({ kind: 'Dataset', body: 'yaml', schema: 'schemas/dataset.json' })),
+    ).toContain('its manifest does not fit contract 1:')
+  })
+
+  it('refuses a schema beside a body that is not data', () => {
+    expect(reason(boxes({ kind: 'Chart', body: 'mermaid', schema: columns }))).toContain(
+      'a schema reads a body of `yaml` or `json`, and the body of the `Chart` kind is `mermaid`',
+    )
+  })
+})
+
 ## The test file [test/TropeContract.test.ts]
 
 =>
@@ -321,4 +775,8 @@ describe('reading a manifest', () => {
 
 ::[A manifest only in a trope]
 
+::[A loom names its kind]
+
 ::[Reading a manifest whole or not at all]
+
+::[A schema a manifest holds]

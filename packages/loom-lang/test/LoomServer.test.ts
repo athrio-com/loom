@@ -7,6 +7,7 @@ import {
   type Diagnostic,
   FileChangeType,
   type FoldingRange,
+  type InitializeResult,
   type InlayHint,
   type Location,
   type LocationLink,
@@ -15,20 +16,29 @@ import {
   type TextEdit,
   type WorkspaceEdit,
 } from '@volar/language-server/node'
-import { Array, Cache, Effect, Layer, Option, Ref, Result, Semaphore } from 'effect'
+import { Cache, Effect, Layer, Option, Ref, Result, Semaphore } from 'effect'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { FileSystemSettings } from '../src/WorkspaceSettings'
-import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import type { ReadError } from '#ast/LoomCorpusAstBuilder'
+import { FileSystemSettings } from '../src/FileSystemSettings'
+import { DiskCache } from '../src/DiskCache'
+import { FileSystemSource } from '../src/FileSystemSource'
 import type { LanguageServer, LanguageServerProject, LanguageServicePlugin } from '@volar/language-server/node'
 import { URI } from 'vscode-uri'
+import type { TableOfContents } from '../src/weave/TableOfContentsBuilder'
+import { coreTypes, type Outline } from '../src/OutlineBuilder'
+import { classicTypeScript } from '../src/TypeScriptCompilers'
 import {
-  classicTypeScript,
   closeOf,
+  conceptsRequest,
+  contentsRequest,
+  editRequest,
+  outlineRequest,
   projectOver,
   rebuildUnder,
+  refreshDecorations,
   refreshProject,
+  typesRequest,
   workspaceProject,
 } from '../src/LoomServer'
 import { spawn } from 'node:child_process'
@@ -100,9 +110,10 @@ const serverEntry = fileURLToPath(new URL('../src/index.ts', import.meta.url))
 
 const tsdk = dirname(createRequire(import.meta.url).resolve('typescript/lib/typescript.js'))
 
-const editorAt = async (folder: string) => {
+const serverIn = (cwd: string) => {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'LOOM_HOME'))
   const child = spawn(process.execPath, [serverEntry, '--stdio'], {
+    cwd,
     env,
     stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -110,6 +121,11 @@ const editorAt = async (folder: string) => {
     new StreamMessageReader(child.stdout),
     new StreamMessageWriter(child.stdin),
   )
+  return { child, connection }
+}
+
+const editorAt = async (folder: string, experimental?: unknown) => {
+  const { child, connection } = serverIn(process.cwd())
   const asked: Array<ApplyWorkspaceEditParams> = []
   connection.onRequest((method, params) => {
     if (method === 'workspace/applyEdit') asked.push(params as ApplyWorkspaceEditParams)
@@ -124,7 +140,10 @@ const editorAt = async (folder: string) => {
     processId: process.pid,
     rootUri: pathToFileURL(folder).href,
     workspaceFolders: [{ uri: pathToFileURL(folder).href, name: 'outer' }],
-    capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
+    capabilities: {
+      workspace: { didChangeWatchedFiles: { dynamicRegistration: true } },
+      ...(experimental === undefined ? {} : { experimental }),
+    },
     initializationOptions: { typescript: { tsdk } },
   })
   await connection.sendNotification('initialized', {})
@@ -148,15 +167,12 @@ const editorAt = async (folder: string) => {
       options: { tabSize: 2, insertSpaces: true },
     })) ?? []
   const diagnostics = async (path: string): Promise<ReadonlyArray<string>> =>
-    Array.map(
-      (
-        await connection.sendRequest<{ readonly items: ReadonlyArray<Diagnostic> }>(
-          'textDocument/diagnostic',
-          { textDocument: { uri: pathToFileURL(path).href } },
-        )
-      ).items,
-      (diagnostic) => diagnostic.message,
-    )
+    (
+      await connection.sendRequest<{ readonly items: ReadonlyArray<Diagnostic> }>(
+        'textDocument/diagnostic',
+        { textDocument: { uri: pathToFileURL(path).href } },
+      )
+    ).items.map((diagnostic) => diagnostic.message)
   const fixes = async (path: string, line: number): Promise<ReadonlyArray<CodeAction>> =>
     (await connection.sendRequest<CodeAction[] | null>('textDocument/codeAction', {
       textDocument: { uri: pathToFileURL(path).href },
@@ -166,13 +182,12 @@ const editorAt = async (folder: string) => {
   const hints = async (
     path: string,
   ): Promise<ReadonlyArray<{ readonly position: unknown; readonly label: unknown }>> =>
-    Array.map(
+    (
       (await connection.sendRequest<InlayHint[] | null>('textDocument/inlayHint', {
         textDocument: { uri: pathToFileURL(path).href },
         range: { start: { line: 0, character: 0 }, end: { line: 10_000, character: 0 } },
-      })) ?? [],
-      (hint) => ({ position: hint.position, label: hint.label }),
-    )
+      })) ?? []
+    ).map((hint) => ({ position: hint.position, label: hint.label }))
   const folds = async (path: string): Promise<ReadonlyArray<FoldingRange>> =>
     (await connection.sendRequest<FoldingRange[] | null>('textDocument/foldingRange', {
       textDocument: { uri: pathToFileURL(path).href },
@@ -182,15 +197,12 @@ const editorAt = async (folder: string) => {
     line: number,
     character: number,
   ): Promise<ReadonlyArray<{ readonly label: unknown; readonly textEdit: unknown }>> =>
-    Array.map(
-      (
-        (await connection.sendRequest<CompletionList | null>('textDocument/completion', {
-          textDocument: { uri: pathToFileURL(path).href },
-          position: { line, character },
-        })) ?? { items: [] }
-      ).items,
-      (item) => ({ label: item.label, textEdit: item.textEdit }),
-    )
+    (
+      (await connection.sendRequest<CompletionList | null>('textDocument/completion', {
+        textDocument: { uri: pathToFileURL(path).href },
+        position: { line, character },
+      })) ?? { items: [] }
+    ).items.map((item) => ({ label: item.label, textEdit: item.textEdit }))
   const definition = async (
     path: string,
     line: number,
@@ -200,15 +212,13 @@ const editorAt = async (folder: string) => {
       'textDocument/definition',
       { textDocument: { uri: pathToFileURL(path).href }, position: { line, character } },
     )
-    return Array.map(
-      Option.match(Option.fromNullishOr(found), {
-        onNone: (): ReadonlyArray<Location | LocationLink> => [],
-        onSome: (one) => (globalThis.Array.isArray(one) ? one : [one]),
-      }),
-      (one) =>
-        'targetUri' in one
-          ? { uri: one.targetUri, line: one.targetSelectionRange.start.line }
-          : { uri: one.uri, line: one.range.start.line },
+    return Option.match(Option.fromNullishOr(found), {
+      onNone: (): ReadonlyArray<Location | LocationLink> => [],
+      onSome: (one) => (globalThis.Array.isArray(one) ? one : [one]),
+    }).map((one) =>
+      'targetUri' in one
+        ? { uri: one.targetUri, line: one.targetSelectionRange.start.line }
+        : { uri: one.uri, line: one.range.start.line },
     )
   }
   const rename = async (
@@ -224,15 +234,13 @@ const editorAt = async (folder: string) => {
       position: { line, character },
       newName,
     })
-    const byDocument = Array.flatMap(edit?.documentChanges ?? [], (change) =>
-      'edits' in change
-        ? Array.map(change.edits, (one) => [change.textDocument.uri, one] as const)
-        : [],
+    const byDocument = (edit?.documentChanges ?? []).flatMap((change) =>
+      'edits' in change ? change.edits.map((one) => [change.textDocument.uri, one] as const) : [],
     )
-    const byChange = Array.flatMap(Object.entries(edit?.changes ?? {}), ([uri, edits]) =>
-      Array.map(edits, (one) => [uri, one] as const),
+    const byChange = Object.entries(edit?.changes ?? {}).flatMap(([uri, edits]) =>
+      edits.map((one) => [uri, one] as const),
     )
-    return Array.map([...byDocument, ...byChange], ([uri, one]) => ({
+    return [...byDocument, ...byChange].map(([uri, one]) => ({
       uri,
       line: one.range.start.line,
       newText: one.newText,
@@ -242,6 +250,10 @@ const editorAt = async (folder: string) => {
     connection.sendNotification('textDocument/didClose', {
       textDocument: { uri: pathToFileURL(path).href },
     })
+  const contents = (): Promise<TableOfContents> =>
+    connection.sendRequest<TableOfContents>(contentsRequest)
+  const ask = <A>(method: string, params: unknown): Promise<A> =>
+    connection.sendRequest<A>(method, params)
   const changed = (path: string, type: FileChangeType = FileChangeType.Changed): Promise<void> =>
     connection.sendNotification('workspace/didChangeWatchedFiles', {
       changes: [{ uri: pathToFileURL(path).href, type }],
@@ -262,6 +274,8 @@ const editorAt = async (folder: string) => {
     completions,
     definition,
     rename,
+    contents,
+    ask,
     changed,
     applied,
     close,
@@ -269,7 +283,7 @@ const editorAt = async (folder: string) => {
 }
 
 const texts = (edits: ReadonlyArray<TextEdit>): ReadonlyArray<string> =>
-  Array.map(edits, (edit) => edit.newText)
+  edits.map((edit) => edit.newText)
 
 describe('LoomServer — a loom in a nested workspace', () => {
   it('is formatted by the services of its own workspace', async () => {
@@ -307,6 +321,66 @@ describe('LoomServer — a loom in a nested workspace', () => {
   }, 30_000)
 })
 
+const hierarchyStandIn = lines(
+  `const { Effect } = globalThis.${runtimeKey}.modules.effect`,
+  'export default {',
+  "  id: 'typescript',",
+  "  displayName: 'TypeScript',",
+  "  extensions: ['.ts'],",
+  '  plugins: () =>',
+  '    Effect.succeed([',
+  "      { name: 'calls', capabilities: { callHierarchyProvider: true }, create: () => ({}) },",
+  '    ]),',
+  '}',
+)
+
+const hierarchyWorkspace = (): string => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+  workspaceAt(root, hierarchyStandIn)
+  return root
+}
+
+const announced = async (
+  naming: Readonly<Record<string, unknown>>,
+): Promise<InitializeResult['capabilities']> => {
+  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+  const { child, connection } = serverIn(elsewhere)
+  connection.listen()
+  try {
+    const answer = await connection.sendRequest<InitializeResult>('initialize', {
+      processId: process.pid,
+      capabilities: {},
+      initializationOptions: { typescript: { tsdk } },
+      ...naming,
+    })
+    return answer.capabilities
+  } finally {
+    connection.dispose()
+    child.kill()
+  }
+}
+
+describe('LoomServer — how an editor names its folder', () => {
+  it('takes the workspace a root address names', async () => {
+    const claimed = await announced({ rootUri: pathToFileURL(hierarchyWorkspace()).href })
+    expect(claimed.callHierarchyProvider).toBe(true)
+  }, 30_000)
+
+  it('takes the workspace a root path names', async () => {
+    const claimed = await announced({ rootPath: hierarchyWorkspace() })
+    expect(claimed.callHierarchyProvider).toBe(true)
+  }, 30_000)
+
+  it('takes the first workspace folder before the root', async () => {
+    const empty = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const claimed = await announced({
+      workspaceFolders: [{ uri: pathToFileURL(hierarchyWorkspace()).href, name: 'first' }],
+      rootUri: pathToFileURL(empty).href,
+    })
+    expect(claimed.callHierarchyProvider).toBe(true)
+  }, 30_000)
+})
+
 const chapterAt = (root: string, name: string, text: string): string => {
   mkdirSync(join(root, 'corpus'), { recursive: true })
   const path = join(root, 'corpus', name)
@@ -316,6 +390,8 @@ const chapterAt = (root: string, name: string, text: string): string => {
 
 const chapter = (title: string, code: string): string =>
   lines('---', 'Language: TypeScript', '---', '', `# ${title}`, '', '=>', '', code)
+
+const plain = (title: string, code: string): string => lines(`# ${title}`, '', '=>', '', code)
 
 const anchor = (name: string): string => `::${'['}${name}]`
 
@@ -350,13 +426,13 @@ describe('LoomServer — a chapter that changes on disk', () => {
   it('answers an open chapter from the text a closed one holds now', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
-    const closed = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
+    const closed = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
       expect(await editor.diagnostics(opened)).toEqual([])
-      chapterAt(root, 'answer.loom', chapter('Question', 'const answer = 42'))
+      chapterAt(root, 'answer.loom', plain('Question', 'const answer = 42'))
       await editor.changed(closed)
       expect(await editor.diagnostics(opened)).toEqual([
         `No section or chapter is called \`Answer\`. Write one, or label this anchor \`{To be settled}\`.`,
@@ -369,14 +445,14 @@ describe('LoomServer — a chapter that changes on disk', () => {
   it('resolves an anchor into a chapter created on disk', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
       expect(await editor.diagnostics(opened)).toEqual([
         `No section or chapter is called \`Answer\`. Write one, or label this anchor \`{To be settled}\`.`,
       ])
-      const created = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+      const created = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
       await editor.changed(created, FileChangeType.Created)
       expect(await editor.diagnostics(opened)).toEqual([])
     } finally {
@@ -387,8 +463,8 @@ describe('LoomServer — a chapter that changes on disk', () => {
   it('fails an anchor into a chapter deleted from disk', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
-    const deleted = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
+    const deleted = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
@@ -489,15 +565,15 @@ describe('LoomServer — an edit that reaches other open chapters', () => {
   it('resolves an anchor renamed across two open chapters before either is saved', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const opened = chapterAt(root, 'main.loom', chapter('Main', anchor('Answer')))
-    const answer = chapterAt(root, 'answer.loom', chapter('Answer', 'const answer = 42'))
+    const opened = chapterAt(root, 'main.loom', plain('Main', anchor('Answer')))
+    const answer = chapterAt(root, 'answer.loom', plain('Answer', 'const answer = 42'))
     const editor = await editorAt(root)
     try {
       await editor.open(opened)
       await editor.open(answer)
       expect(await editor.diagnostics(opened)).toEqual([])
-      await editor.edit(answer, chapter('Question', 'const answer = 42'))
-      await editor.edit(opened, chapter('Main', anchor('Question')))
+      await editor.edit(answer, plain('Question', 'const answer = 42'))
+      await editor.edit(opened, plain('Main', anchor('Question')))
       expect(await editor.diagnostics(opened)).toEqual([])
     } finally {
       editor.close()
@@ -545,6 +621,43 @@ describe('LoomServer — an edit that reaches other open chapters', () => {
       expect(await editor.diagnostics(main)).toEqual(["const main = 1 | const note = 'saved' #1"])
       await editor.edit(note, chapter('Note [note.ts]', "const note = 'edited'"))
       expect(await editor.diagnostics(main)).toEqual(["const main = 1 | const note = 'edited' #2"])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+
+  it('reads an open chapter with the kinds an unsaved manifest declares', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    const declaring = (kind: string) =>
+      lines(
+        '---',
+        'Trope Chapter: Tasks',
+        '---',
+        '',
+        '# Tasks',
+        '',
+        '## What it declares {Manifest}',
+        '',
+        '=>',
+        '',
+        JSON.stringify({ contract: '1', contributes: { kinds: { section: [{ kind }] } } }),
+      )
+    const tasks = chapterAt(root, 'tasks.loom', declaring('Chore'))
+    const plans = chapterAt(
+      root,
+      'plans.loom',
+      lines('# Plans', '', '## Publish {kind=Task}', '', 'Push.'),
+    )
+    const editor = await editorAt(root)
+    try {
+      await editor.open(plans)
+      await editor.open(tasks)
+      expect(await editor.diagnostics(plans)).toEqual([
+        'A heading takes no `Task` kind. It takes `Tangle`, `Concept`, `Manifest`, and `Chore`.',
+      ])
+      await editor.edit(tasks, declaring('Task'))
+      expect(await editor.diagnostics(plans)).toEqual([])
     } finally {
       editor.close()
     }
@@ -721,6 +834,111 @@ describe('LoomServer — a fix for an ambiguous anchor', () => {
   }, 30_000)
 })
 
+describe('LoomServer — an approval in the editor', () => {
+  it('offers to track a reference, and writes the file that keeps relations', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    chapterAt(root, 'fees.loom', lines('# Fees', '', 'A fee is charged once a month.'))
+    const main = chapterAt(
+      root,
+      'main.loom',
+      lines('---', 'Language: TypeScript', '---', '', '# Main', '', `Main charges ${anchor('Fees')}.`),
+    )
+    const editor = await editorAt(root)
+    try {
+      await editor.open(main)
+      const offered = (await editor.fixes(main, 6)).filter((action) =>
+        action.title.startsWith('Track'),
+      )
+      expect(offered.map((action) => [action.title, action.kind])).toEqual([
+        ['Track changes to `Fees`', 'quickfix'],
+      ])
+      const [created, written] = offered[0]?.edit?.documentChanges ?? []
+      expect(created).toEqual({
+        kind: 'create',
+        uri: pathToFileURL(join(root, '.loom', 'relations.lock')).href,
+        options: { overwrite: true, ignoreIfExists: false },
+      })
+      const text = written !== undefined && 'edits' in written ? written.edits[0]?.newText ?? '' : ''
+      expect(text).toContain('"loom":"corpus/main.loom"')
+      expect(text).toContain('"kind":"link","to":"Fees"')
+      writeFileSync(join(root, '.loom', 'relations.lock'), text)
+      await editor.changed(join(root, '.loom', 'relations.lock'))
+      expect(
+        (await editor.fixes(main, 6)).filter((action) => action.title.startsWith('Track')),
+      ).toEqual([])
+      const fees = join(root, 'corpus', 'fees.loom')
+      writeFileSync(fees, lines('# Fees', '', 'A fee is charged twice a month.'))
+      await editor.changed(fees)
+      expect(await editor.diagnostics(main)).toContain(
+        '`Fees` has changed since this reference to it was approved.',
+      )
+      expect((await editor.fixes(main, 6)).map((action) => action.title)).toContain(
+        'Approve `Fees` as it stands now',
+      )
+    } finally {
+      editor.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 30_000)
+})
+
+describe('LoomServer — a concept moved up', () => {
+  const moveCase = async (experimental?: unknown): Promise<ReadonlyArray<CodeAction>> => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    chapterAt(root, 'book.loom', lines('# Money', '', 'A corpus about money.'))
+    const accounts = chapterAt(
+      root,
+      'accounts.loom',
+      lines(
+        '---',
+        'Part I: Billing',
+        'Chapter 1: Accounts',
+        '---',
+        '',
+        '# Accounts',
+        '',
+        '## Account {Concept}',
+        '',
+        'A ledger.',
+      ),
+    )
+    const editor = await editorAt(root, experimental)
+    try {
+      await editor.open(accounts)
+      return (await editor.fixes(accounts, 7)).filter((action) => action.kind === 'refactor.move')
+    } finally {
+      editor.close()
+    }
+  }
+
+  it('offers the nearest scope to an editor with no picker', async () => {
+    const actions = await moveCase()
+    expect(
+      actions.map((action) => [
+        action.title,
+        Object.keys(action.edit?.changes ?? {})
+          .map((uri) => uri.slice(uri.lastIndexOf('/') + 1))
+          .sort(),
+      ]),
+    ).toEqual([['Move `Account` up to the corpus', ['accounts.loom', 'book.loom']]])
+  }, 30_000)
+
+  it('hands every target to an editor that picks', async () => {
+    const actions = await moveCase({ commands: { commands: ['loom.moveConcept'] } })
+    expect(
+      actions.map((action) => [
+        action.title,
+        action.command?.command,
+        (action.command?.arguments?.[0] as ReadonlyArray<{ readonly title: string }>).map(
+          (target) => target.title,
+        ),
+      ]),
+    ).toEqual([['Move `Account` up…', 'loom.moveConcept', ['Move `Account` up to the corpus']]])
+  }, 30_000)
+})
+
 describe('LoomServer — the title beside a number', () => {
   it('shows the chapter title after a chapter named by number', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
@@ -788,8 +1006,8 @@ describe('LoomServer — a box folded under its caption', () => {
   }, 30_000)
 })
 
-describe('LoomServer — a label as it is typed', () => {
-  it('offers the label an anchor takes between its braces', async () => {
+describe('LoomServer — braces as they are typed', () => {
+  it('offers the kinds and the keys an anchor takes between its braces', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
     const main = chapterAt(root, 'main.loom', chapter('Main', `${anchor('Greeting')}{To b}`))
@@ -805,10 +1023,24 @@ describe('LoomServer — a label as it is typed', () => {
           },
         },
         {
-          label: 'Reference',
+          label: 'Module',
           textEdit: {
             range: { start: { line: 8, character: 13 }, end: { line: 8, character: 17 } },
-            newText: 'Reference',
+            newText: 'Module',
+          },
+        },
+        {
+          label: 'kind',
+          textEdit: {
+            range: { start: { line: 8, character: 13 }, end: { line: 8, character: 17 } },
+            newText: 'kind=',
+          },
+        },
+        {
+          label: 'provides',
+          textEdit: {
+            range: { start: { line: 8, character: 13 }, end: { line: 8, character: 17 } },
+            newText: 'provides=',
           },
         },
       ])
@@ -904,21 +1136,44 @@ describe('LoomServer — names a section must provide', () => {
   }, 30_000)
 })
 
+describe('LoomServer — a language nothing serves', () => {
+  it('warns of the language a chapter names', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    configure(root, inactive)
+    const main = chapterAt(root, 'main.loom', chapter('Main [main.ts]', 'const main = 1'))
+    const editor = await editorAt(root)
+    try {
+      await editor.open(main)
+      expect(await editor.diagnostics(main)).toEqual([
+        'No language service of this workspace serves `typescript`, so the editor checks none of its code. The code tangles all the same. Turn the language on with `loom add typescript`.',
+      ])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+
+  it('warns of nothing in a folder that is no workspace', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const main = join(root, 'main.loom')
+    writeFileSync(main, chapter('Main [main.ts]', 'const main = 1'))
+    const editor = await editorAt(root)
+    try {
+      await editor.open(main)
+      expect(await editor.diagnostics(main)).toEqual([])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+})
+
 describe('LoomServer — a name that waits', () => {
   it('clears when an edit declares the section or the chapter it names', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
     configure(root, inactive)
-    const wordsHead = [
-      '---',
-      'Part I, Chapter 2: Words',
-      'Language: TypeScript',
-      '---',
-      '',
-      '# Words',
-    ]
+    const wordsHead = ['---', 'Part I, Chapter 2: Words', '---', '', '# Words']
     const words = chapterAt(root, 'words.loom', lines(...wordsHead))
-    const main = chapterAt(root, 'main.loom', chapter('Main', anchor('Words, Saying hello')))
-    const other = chapterAt(root, 'other.loom', chapter('Other', anchor('A chapter to come')))
+    const main = chapterAt(root, 'main.loom', plain('Main', anchor('Words, Saying hello')))
+    const other = chapterAt(root, 'other.loom', plain('Other', anchor('A chapter to come')))
     const editor = await editorAt(root)
     try {
       await editor.open(main)
@@ -941,7 +1196,6 @@ describe('LoomServer — a name that waits', () => {
         lines(
           '---',
           'Part I, Chapter 3: A chapter to come',
-          'Language: TypeScript',
           '---',
           '',
           '# A chapter to come',
@@ -977,6 +1231,96 @@ describe('LoomServer — a name that waits', () => {
         ['Declare the section `Saying goodbye`', [['\n# Saying goodbye\n', 9, 0]]],
         ['Mark `Saying goodbye` to be settled', [['{To be settled}', 8, 18]]],
       ])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+})
+
+const roomsOf = (): string =>
+  lines('---', 'Chapter: Rooms', 'Book: The game', 'Language: TypeScript', '---', '', '# Rooms', '', '=>', '', 'export const rooms = 3')
+
+describe('LoomServer — the books of a workspace', () => {
+  it('lists each book with the chapters that name it', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const answer = workspaceAt(root, standIn(false))
+    const rooms = join(root, 'corpus', 'rooms.loom')
+    writeFileSync(rooms, roomsOf())
+    const editor = await editorAt(root)
+    try {
+      const { books } = await editor.contents()
+      expect(books.map((book) => [book.name, book.orphans.map((chapter) => chapter.path)])).toEqual([
+        ['', [answer]],
+        ['The game', [rooms]],
+      ])
+    } finally {
+      editor.close()
+    }
+  }, 30_000)
+})
+
+type Answered = WorkspaceEdit & { readonly removed: ReadonlyArray<string> }
+
+describe('LoomServer — what an application asks', () => {
+  it('outlines a loom, answers an edit, and refuses one with its failure', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'loom-server-')))
+    const answer = workspaceAt(root, standIn(false))
+    const rooms = join(root, 'corpus', 'rooms.loom')
+    const editor = await editorAt(root)
+    const refusal = (params: unknown) =>
+      editor.ask(editRequest, params).then(
+        () => undefined,
+        (error: { readonly code: number; readonly data: Readonly<Record<string, unknown>> }) =>
+          error,
+      )
+    try {
+      const outline = await editor.ask<Outline>(outlineRequest, { uri: pathToFileURL(answer).href })
+      expect([
+        outline.kind,
+        outline.title,
+        outline.sections.map((section) => section.name),
+      ]).toEqual(['Chapter', 'Answer', ['Answer']])
+      const made = await editor.ask<Answered>(editRequest, {
+        edit: {
+          _tag: 'MakeLoom',
+          uri: pathToFileURL(rooms).href,
+          kind: 'Chapter',
+          book: '',
+          title: 'Rooms',
+        },
+      })
+      expect(made.documentChanges).toEqual([
+        { kind: 'create', uri: pathToFileURL(rooms).href },
+        {
+          textDocument: { uri: pathToFileURL(rooms).href, version: null },
+          edits: [
+            {
+              range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+              newText: lines('---', 'Chapter: Rooms', '---', '', '# Rooms'),
+            },
+          ],
+        },
+      ])
+      expect(made.removed).toEqual([])
+      const removed = await editor.ask<Answered>(editRequest, {
+        edit: { _tag: 'RemoveLoom', uri: pathToFileURL(answer).href },
+      })
+      expect(removed.removed).toEqual([pathToFileURL(answer).href])
+      const missing = await refusal({
+        edit: {
+          _tag: 'RenameSection',
+          uri: pathToFileURL(answer).href,
+          section: 'Nothing',
+          name: 'Else',
+        },
+      })
+      expect([missing?.code, missing?.data]).toEqual([
+        -32803,
+        { _tag: 'NoSuchSection', path: answer, section: 'Nothing' },
+      ])
+      expect((await refusal({ edit: { _tag: 'Unknown' } }))?.data._tag).toBe('RequestUnread')
+      expect(await editor.ask<unknown>(conceptsRequest, {})).toEqual({ concepts: [] })
+      expect(await editor.ask<unknown>(typesRequest, {})).toEqual(coreTypes)
     } finally {
       editor.close()
     }
@@ -1214,7 +1558,7 @@ const projectOf = (
 
 const serverWith = (...open: ReadonlyArray<URI>): LanguageServer =>
   ({
-    documents: { all: () => Array.map(open, (uri) => ({ uri: uri.toString() })) },
+    documents: { all: () => open.map((uri) => ({ uri: uri.toString() })) },
   }) as unknown as LanguageServer
 
 const closedEditor = {
@@ -1223,6 +1567,55 @@ const closedEditor = {
   configurations: { get: async () => undefined, onDidChange: () => ({ dispose: () => {} }) },
   fileWatcher: { onDidChangeWatchedFiles: () => ({ dispose: () => {} }) },
 } as unknown as LanguageServer
+
+const editorThat = (declares: boolean) => {
+  const asked: Array<string> = []
+  const asking = (name: string) => ({
+    refresh: () => {
+      asked.push(name)
+      return Promise.resolve()
+    },
+  })
+  const server = {
+    initializeParams: {
+      capabilities: {
+        workspace: declares
+          ? { semanticTokens: { refreshSupport: true }, inlayHint: { refreshSupport: true } }
+          : {},
+      },
+    },
+    connection: { languages: { semanticTokens: asking('colours'), inlayHint: asking('hints') } },
+    languageFeatures: { requestRefresh: () => asking('everything').refresh() },
+  } as unknown as LanguageServer
+  return { server, asked }
+}
+
+const projectAnswering = async (answeringFor: (workspace: string) => ReturnType<typeof recording>) => {
+  const { services, projects, places, reprojecting, edited } = await Effect.runPromise(
+    Effect.all({
+      services: Cache.make({
+        capacity: Infinity,
+        lookup: (_: string) => Effect.succeed<ReadonlyArray<LanguageServicePlugin>>([]),
+      }),
+      projects: Cache.make({
+        capacity: Infinity,
+        lookup: (workspace: string) =>
+          Effect.sync(() => projectOf(answeringFor(workspace), recording())),
+      }),
+      places: Cache.make({
+        capacity: Infinity,
+        lookup: (_: string): Effect.Effect<Option.Option<string>, ReadError> =>
+          Effect.succeed(Option.none()),
+      }),
+      reprojecting: Semaphore.make(1),
+      edited: Ref.make<ReadonlySet<string>>(new Set()),
+    }),
+  )
+  return {
+    project: workspaceProject(serverWith(), home, services, projects, places, reprojecting, edited),
+    reprojecting,
+  }
+}
 
 const home = '/nowhere'
 
@@ -1235,7 +1628,9 @@ describe('LoomServer — the pass piece by piece', () => {
     const answering = recording()
     const other = recording()
     await Effect.runPromise(
-      refreshProject(serverWith(mainUri), home, home, projectOf(answering, other), [goneUri]),
+      refreshProject(serverWith(mainUri), home, home, projectOf(answering, other), [goneUri]).pipe(
+        Effect.provide(FileSystemSource),
+      ),
     )
     expect(answering.scripts.get(mainUri.toString())).toEqual({ isAssociationDirty: true })
     expect(other.scripts.has(mainUri.toString())).toBe(false)
@@ -1276,7 +1671,7 @@ describe('LoomServer — the pass piece by piece', () => {
         Effect.provide(
           LoomCompiler.layer.pipe(
             Layer.provide(DocumentSource.layer),
-            Layer.provide(LoomDiskCache.layer),
+            Layer.provide(DiskCache),
             Layer.provideMerge(FileSystemSource),
             Layer.provide(FileSystemSettings),
             Layer.provide(LoomConfig.layer),
@@ -1291,26 +1686,9 @@ describe('LoomServer — the pass piece by piece', () => {
 
   it('holds a request back while a reprojection runs', async () => {
     const answering = recording()
-    const { services, projects, reprojecting, edited } = await Effect.runPromise(
-      Effect.all({
-        services: Cache.make({
-          capacity: Infinity,
-          lookup: (_: string) => Effect.succeed<ReadonlyArray<LanguageServicePlugin>>([]),
-        }),
-        projects: Cache.make({
-          capacity: Infinity,
-          lookup: (_: string) => Effect.succeed(projectOf(answering, recording())),
-        }),
-        reprojecting: Semaphore.make(1),
-        edited: Ref.make<ReadonlySet<string>>(new Set()),
-      }),
-    )
+    const { project, reprojecting } = await projectAnswering(() => answering)
     await Effect.runPromise(reprojecting.take(1))
-    const answer = Promise.resolve(
-      workspaceProject(serverWith(), home, services, projects, reprojecting, edited).getLanguageService(
-        mainUri,
-      ),
-    )
+    const answer = Promise.resolve(project.getLanguageService(mainUri))
     const waited = await Promise.race([
       answer.then(() => 'answered'),
       new Promise<string>((resolve) => setTimeout(() => resolve('waiting'), 100)),
@@ -1318,6 +1696,17 @@ describe('LoomServer — the pass piece by piece', () => {
     expect(waited).toBe('waiting')
     await Effect.runPromise(reprojecting.release(1))
     expect<unknown>(await answer).toBe(answering.languageService)
+  })
+
+  it('answers a document that is no file from the project of home', async () => {
+    const asked: Array<string> = []
+    const { project } = await projectAnswering((workspace) => {
+      asked.push(workspace)
+      return recording()
+    })
+    await project.getLanguageService(URI.parse('untitled:Untitled-1'))
+    await project.getLanguageService(URI.parse('git:/nowhere/corpus/main.loom'))
+    expect(asked).toEqual([home])
   })
 
   it('projects a loom the editor has closed from disk, and reads it once', async () => {
@@ -1331,5 +1720,14 @@ describe('LoomServer — the pass piece by piece', () => {
     expect(first?.snapshot.getText(0, first.snapshot.getLength())).toBe(text)
     expect(first?.generated?.root.snapshot.getText(0, text.length)).toBe(text)
     expect(again?.snapshot).toBe(first?.snapshot)
+  })
+
+  it('asks an editor for colours and hints again after an edit, and never for everything', () => {
+    const able = editorThat(true)
+    refreshDecorations(able.server)
+    expect(able.asked).toEqual(['colours', 'hints'])
+    const unable = editorThat(false)
+    refreshDecorations(unable.server)
+    expect(unable.asked).toEqual([])
   })
 })

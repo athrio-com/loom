@@ -58,6 +58,8 @@ A Loom book has the same three zones:
 - **Body:** the numbered parts in their order, then the numberless parts by name, such as Work in progress, and last the orphan chapters, the chapters that name no part.
 - **Back matter:** the book's discussions.
 
+A trope may declare a kind of loom of its own, as Part XIII, Tropes, describes, and the kind says which of the two zones its looms sit in. A loom of a kind for the body stands among its part's chapters, after them. A loom of a kind for the back stands in the back matter, after the discussions of its part. The front matter stays the book loom's.
+
 The orphan chapters sit in the body because they are chapters like any other, written to be read with the rest. The back matter holds what a reader consults rather than reads through, such as the discussions behind the decisions.
 
 ## Numbers belong to the body
@@ -66,13 +68,13 @@ Only the body numbers its chapters, so nothing added to the front or the back of
 
 A printed book keeps this rule strictly. Its front matter numbers its pages in roman numerals, so the body's first page stays page 1 however long the preface grows. Its appendices take letters, a sequence of their own. Its index takes no number, since it is the only one of its kind.
 
-Loom follows the same rule. A chapter takes its number within its part, and a part takes its number within its book, so the game's Part I and the website's Part I are two parts. A discussion takes its number within its part too, in a sequence apart from the chapters, the way an appendix takes a letter.
+Loom follows the same rule. A chapter takes its number within its part, and a part takes its number within its book, so the game's Part I and the website's Part I are two parts. A discussion takes its number within its part too, in a sequence apart from the chapters, the way an appendix takes a letter. So does a loom of each kind a trope declares with a number: a part's first task list is `Tasks 1` whatever its chapters count to.
 
 ## The back of the book
 
 A discussion belongs to a part, and it still sits in the back matter of its book, listed under its part. A printed book treats its endnotes the same way, gathering them at the back under each chapter's name.
 
-The back matter lists the discussions part by part, and a discussion that names no part comes after them.
+The back matter lists the discussions part by part, and a discussion that names no part comes after them. Within a part, the looms of each declared kind for the back follow its discussions, one kind after another.
 
 ## The contents of a book, and of a corpus
 
@@ -92,7 +94,7 @@ A reference never leaves its corpus. Another corpus is another workspace, with n
 
 The cases parse looms alone, and compile small corpora of several books to see where a name leads. A loom written inside this loom's code would be read as part of it, so a fixture is a list of its lines, each one quoted. `lines` joins them into the text a file holds, `anchor` writes an anchor without opening one here, and `chapter` writes a loom from its frontmatter lines and its body.
 
-`parse` reads a loom alone, through the layer the compiler parses with. `layerOf` gives the compiler a corpus held in memory. Its `DocumentSource` reads each loom from a record of paths and texts, and its `WorkspaceSettings` settles every loom on Loom's own anchor delimiters, TypeScript, and a width of a hundred. `tangled` tangles one loom over that layer, `refusal` expects the tangle to fail and gives back its message, and `diagnosed` gives the messages of the diagnostics one loom raises. The cases run on Bun's runner with `effectify`, so a case is an Effect.
+`parse` reads a loom alone, through the layer the compiler parses with. `layerOf` gives the compiler a corpus held in memory. Its `DocumentSource` reads each loom from a record of paths and texts, and its `WorkspaceSettings` settles every loom on Loom's own anchor delimiters, TypeScript, and a width of a hundred. `tangled` tangles one loom over that layer, `refusal` expects the tangle to fail and gives back what refused it, one line for each diagnostic, as the failure catalog's function `refusedBy` lists them, and `diagnosed` gives the messages of the diagnostics one loom raises. The cases run on Bun's runner with `effectify`, so a case is an Effect.
 
 =>
 
@@ -102,9 +104,10 @@ import { Effect, Layer, Option } from 'effect'
 import { defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import type { LoomDocument } from '@athrio/loom-ast/LoomAst'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
+import { refusedBy } from '#ast/LoomFailure'
 import { WorkspaceSettings } from '../src/WorkspaceSettings'
 import { LoomDiskCache } from '../src/LoomDiskCache'
-import { FileSystemSource } from '../src/WorkspaceSource'
+import { FileSystemSource } from '../src/FileSystemSource'
 import { parseDocument, ParseLayer } from './parse'
 
 const it = effectify(it_)
@@ -153,7 +156,7 @@ const tangled = (files: Record<string, string>, entry: string) =>
 const refusal = (files: Record<string, string>, entry: string) =>
   tangled(files, entry).pipe(
     Effect.flip,
-    Effect.map((error) => error.message),
+    Effect.map((error) => refusedBy(error).join('\n')),
   )
 
 const diagnosed = (files: Record<string, string>, entry: string) =>
@@ -416,7 +419,7 @@ describe("a book's name in the editor", () => {
 
 ## Weaving a corpus of books
 
-The weave starts from the corpus loom, which opens the corpus and yields no page of its own. The default book's contents become the menu, and its orphan chapters close the body under a part of their own. Each named book gets a menu of its own under its name, with the slug of the page its book loom opens. Every page names its book, and a named book's slugs start with the book's own, so the game's chapters stand apart from the default book's, and follow them in reading order.
+The weave starts from the corpus loom, which opens the corpus. Its page is the one a reader opens the corpus on, so it comes first, and no menu lists it. The default book's contents become the menu, and its orphan chapters close the body under a part of their own. Each named book gets a menu of its own under its name, with the slug of the page its book loom opens. Every page names its book, and a named book's slugs start with the book's own, so the game's chapters stand apart from the default book's, and follow them in reading order.
 
 `woven` weaves a corpus held in memory from its root. The corpus here adds the corpus loom and an orphan chapter, `Notes`, to the two books.
 
@@ -463,6 +466,7 @@ describe('weaving a corpus of books', () => {
     Effect.gen(function* () {
       const site = yield* woven(files, root)
       expect(site.pages.map((page) => [page.slug, page.book ?? ''])).toEqual([
+        ['corpus/book', ''],
         ['corpus/greetings', ''],
         ['corpus/notes', ''],
         ['the-game', 'The game'],

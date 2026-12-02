@@ -32,7 +32,9 @@ export type HeadingStartToken = typeof HeadingStartTokenSchema.Type
 
 ## Specifiers
 
-A `Specifier` is `{Lang}`, a heading's language label — `{Bash}`, `{json}`, `{Prose}`. Its `open`, `label`, and `close` are separate subnodes, each with its own health, so a missing `}` lands on the `close`. The label's rule is health-aware: a real label is one or more words of `[a-zA-Z0-9_-]+`, with a single space between each, so `{To be settled}` holds one label of three words, and an empty value is allowed only on a non-ok node — the placeholder an earlier pass leaves before the tokeniser fills it.
+A `Specifier` is a pair of braces that holds one label, such as `{Bash}`, `{Tangle}`, or `{To be settled}`. On a heading the label names the section's language or its kind, and on a box or an anchor it names a kind.
+
+Its `open`, `label`, and `close` are separate subnodes, each with its own health, so a missing `}` lands on the `close`. A real label is one or more words of letters, digits, hyphens, and underscores, with a single space between each, so `{To be settled}` holds one label of three words. An empty label is allowed only on a node whose health is not ok: the placeholder an earlier pass leaves before the tokeniser fills it.
 
 =>
 
@@ -76,9 +78,9 @@ export type SpecifierToken = typeof SpecifierTokenSchema.Type
 
 ## A specifier's parameters
 
-A specifier may hold parameters in place of one label, as the chapter "Parameters in braces" describes. A parameter is a key, an equals sign, and a value, as in `provides=greet`. A value is bare, quoted, or a list in square brackets, so `provides=[greet, farewell]` gives its key two values. A `ParameterKey` holds the key, and a `ParameterValue` holds one value, with a quoted value's quotes and escapes already undone. A `Parameter` pairs a key with its values, and a `Parameters` token holds every parameter of one specifier between its braces. The specifiers of an anchor and of a box hold parameters, as the section "Boxes" describes for a box. A heading's specifier holds one label.
+A specifier may hold parameters in place of one label, as the chapter "Parameters in braces" describes. A parameter is a key, an equals sign, and a value, as in `provides=greet`. A value is bare, quoted, or a list in square brackets, so `provides=[greet, farewell]` gives its key two values. A `ParameterKey` holds the key, and a `ParameterValue` holds one value, with a quoted value's quotes and escapes already undone. A `Parameter` pairs a key with its values, and a `Parameters` token holds every parameter of one specifier between its braces. A parameter whose key holds references carries `refers`, so a reader of the tree knows that each of its values names a section. The parser sets no such mark. The row of small passes sets it once it knows the key's type, as the chapter "Small passes over the tree" describes. The specifiers of a heading, an anchor, and a box all hold parameters. `firstValue` gives the token of the value one key holds, the first value when the key holds a list, and `parameterValue` reads that token's text. `valueWords` gives the span of a value's own words, which lies inside the quotes of a quoted value.
 
-An anchor takes two keys. The `kind` key names the kind of thing the anchor refers to, and a label alone stands for it, so `{To be settled}` is the short form of `{kind="To be settled"}`. The `provides` key lists the names the anchor expects its target to provide. `anchorKeys` holds the two keys, and `anchorKinds` holds the two kinds an anchor takes. `settleKind`, the kind `To be settled`, marks a section nobody has written yet. `referenceKind`, the kind `Reference`, marks an anchor that names a module rather than composing a section, as the chapter "Referring to modules" describes. The tokeniser faults a kind or a key outside these lists, as the chapter "The tokeniser stage" describes.
+A label may not stand beside parameters, but an author may write one there. The `labels` field of a `Parameters` token keeps such words, each run of them as one label, so the pass that expands short forms can fault each where it stands. Sound braces hold none.
 
 =>
 
@@ -95,23 +97,223 @@ export type ParameterValueToken = typeof ParameterValueTokenSchema.Type
 export const ParameterTokenSchema = loomNode('Parameter', {
   key: ParameterKeyTokenSchema,
   values: Schema.Array(ParameterValueTokenSchema),
+  refers: Schema.optional(Schema.Literal(true)),
 })
 export type ParameterToken = typeof ParameterTokenSchema.Type
 
 export const ParametersTokenSchema = loomNode('Parameters', {
   open: SpecifierOpenTokenSchema,
   parameters: Schema.Array(ParameterTokenSchema),
+  labels: Schema.Array(SpecifierLabelTokenSchema),
   close: SpecifierCloseTokenSchema,
 })
 export type ParametersToken = typeof ParametersTokenSchema.Type
 
+export const valueWords = (value: ParameterValueToken): Position => {
+  const quoted = value.source.startsWith('"') ? 1 : 0
+  return {
+    start: shifted(value.position.start, quoted),
+    end: shifted(value.position.end, -quoted),
+  }
+}
+
+export const firstValue = (
+  specifier: ParametersToken,
+  key: string,
+): Option.Option<ParameterValueToken> =>
+  pipe(
+    Array.findFirst(specifier.parameters, (parameter) => parameter.key.value === key),
+    Option.flatMap((parameter) => Array.head(parameter.values)),
+  )
+
+export const parameterValue = (specifier: ParametersToken, key: string): Option.Option<string> =>
+  Option.map(firstValue(specifier, key), (value) => value.value)
+
+## A value's type
+
+A value's shape never decides its type. The key decides it. Each key has a type, and Loom reads the key's values through that type, as the chapter "Parameters in braces" describes. So `NO` stays text under a key that holds text, and `480` is a number only under a key that holds numbers.
+
+A `ScalarType` is the type of one value. Five scalar types are written as a word:
+
+- `text` holds a value as it is written.
+- `number` holds a number, written as digits with an optional minus sign and an optional fraction.
+- `boolean` holds `true` or `false`.
+- `locale` holds a language tag, such as `et` or `pt-BR`. BCP 47 is the standard that says how such a tag is formed.
+- `reference` holds the name of a section.
+
+The sixth scalar type is a choice, which lists the words it takes, as `{ choice: ['draft', 'done'] }` does. A `ValueType` is a scalar type, or a list of values that share one scalar type, as `{ list: 'reference' }` is.
+
+`Keys` is a table of keys, each with its type. A heading, an anchor, and a box each take the keys of such a table. `keyType` gives the type a table holds for a key, and nothing for a key the table lacks. `isList` tells the type of a list from the type of one value. `eachType` gives the scalar type that each value of a key is read through: a list's own scalar type, or the type itself. `holdsReferences` tells a type whose values are references, whether it holds one or a list.
+
+=>
+
+export const ScalarTypeSchema = Schema.Union([
+  Schema.Literals(['text', 'number', 'boolean', 'locale', 'reference']),
+  Schema.Struct({ choice: Schema.NonEmptyArray(Schema.NonEmptyString) }),
+])
+export type ScalarType = typeof ScalarTypeSchema.Type
+
+export const ValueTypeSchema = Schema.Union([
+  ScalarTypeSchema,
+  Schema.Struct({ list: ScalarTypeSchema }),
+])
+export type ValueType = typeof ValueTypeSchema.Type
+
+export const KeysSchema = Schema.Record(Schema.String, ValueTypeSchema)
+export type Keys = typeof KeysSchema.Type
+
+export const keyType = (keys: Keys, key: string): Option.Option<ValueType> =>
+  pipe(
+    Object.entries(keys),
+    Array.findFirst(([name]) => name === key),
+    Option.map(([, type]) => type),
+  )
+
+export const isList = (type: ValueType): type is { readonly list: ScalarType } =>
+  typeof type === 'object' && 'list' in type
+
+export const eachType = (type: ValueType): ScalarType => (isList(type) ? type.list : type)
+
+export const holdsReferences = (type: ValueType): boolean => eachType(type) === 'reference'
+
+~
+
+`readAs` reads one written value through a scalar type. A value that reads gives a `Read`: the text itself, a number, or `true` or `false`. A locale reads as its tag in the standard's own spelling, so `pt-br` reads as `pt-BR`. A choice reads a word exactly as its list spells it.
+
+Three helpers do the reading. `numeral` matches a number as it is written. `wordAmong` reads a word from a list of words, for a choice and for a boolean alike. `localeNamed` asks `Intl.getCanonicalLocales`, the platform's own reader of language tags, for a tag's standard spelling, and that reader refuses a tag the standard does not allow.
+
+A value that does not read gives an `Unread`, which says what the type wanted in its place: a number, a locale, or one of the `words` a choice lists. A boolean wants one of two words, `true` and `false`. Text takes any value, so it never gives an `Unread`. A reference takes any value here as well. Whether it names a section is for the corpus to judge, since the section may stand in another loom.
+
+=>
+
+export type Read = string | number | boolean
+
+export type Unread =
+  | { readonly wanted: 'number' }
+  | { readonly wanted: 'locale' }
+  | { readonly wanted: 'word'; readonly words: ReadonlyArray<string> }
+
+type Choice = Extract<ScalarType, object>
+
+const isChoice = (type: ScalarType): type is Choice => typeof type === 'object'
+
+const unread = (wanted: Unread): Result.Result<never, Unread> => Result.fail(wanted)
+
+const numeral = /^-?\d+(\.\d+)?$/
+
+const wordAmong = (words: ReadonlyArray<string>, written: string): Result.Result<string, Unread> =>
+  Array.contains(words, written) ? Result.succeed(written) : unread({ wanted: 'word', words })
+
+const canonicalLocales = Option.liftThrowable((tag: string) => Intl.getCanonicalLocales(tag))
+
+const localeNamed = (written: string): Result.Result<string, Unread> =>
+  Option.match(Option.flatMap(canonicalLocales(written), Array.head), {
+    onSome: (tag) => Result.succeed(tag),
+    onNone: () => unread({ wanted: 'locale' }),
+  })
+
+export const readAs = Match.fn((_written: string, type: ScalarType) => type).pipe(
+  Match.withReturnType<Result.Result<Read, Unread>>(),
+  Match.when(isChoice, (chosen, written) => wordAmong(chosen.choice, written)),
+  Match.when('boolean', (_type, written) =>
+    Result.map(wordAmong(['true', 'false'], written), (word) => word === 'true'),
+  ),
+  Match.when('number', (_type, written) =>
+    numeral.test(written) ? Result.succeed(Number(written)) : unread({ wanted: 'number' }),
+  ),
+  Match.when('locale', (_type, written) => localeNamed(written)),
+  Match.whenOr('text', 'reference', (_type, written) => Result.succeed(written)),
+  Match.exhaustive,
+)
+
+## What an anchor's braces say
+
+An anchor takes two keys. The `kind` key names the kind of thing the anchor refers to, and a label alone stands for it, so `{To be settled}` is the short form of `{kind="To be settled"}`. The `provides` key lists the names the anchor expects its target to provide. `anchorKeys` holds the two keys with their types: `kind` holds one value of text, and `provides` holds a list.
+
+`anchorKinds` holds the two kinds an anchor takes. `settleKind`, the kind `To be settled`, marks a section nobody has written yet. `moduleKind`, the kind `Module`, marks an anchor that names a module rather than composing a section, as the chapter "Referring to modules" describes. The pass that checks parameters faults a kind or a key outside these lists, as the chapter "Small passes over the tree" describes.
+
+An anchor stands in one of two places. In code it composes its section into a file, and in prose it is a link a reader follows. A `Standing` names the place, and a kind of anchor that a trope declares may keep to one of the two, as Part XIII, Tropes, describes.
+
+A kind may change its name, and an author may still write the name it went by before. `formerAnchorKinds` pairs each former name of an anchor's kind with the name the kind goes by now. It holds one pair, which says that `Reference` is a former name of `Module`. `renamedTo` gives the present name for a word that is a former name, in any case of letters, so the pass that checks parameters can tell the author what to write.
+
+=>
+
 export const settleKind = 'To be settled'
 
-export const referenceKind = 'Reference'
+export const moduleKind = 'Module'
 
-export const anchorKinds: ReadonlyArray<string> = [settleKind, referenceKind]
+export const anchorKinds: ReadonlyArray<string> = [settleKind, moduleKind]
 
-export const anchorKeys: ReadonlyArray<string> = ['kind', 'provides']
+export const StandingSchema = Schema.Literals(['prose', 'code'])
+export type Standing = typeof StandingSchema.Type
+
+export const formerAnchorKinds: ReadonlyArray<{ readonly was: string; readonly now: string }> = [
+  { was: 'Reference', now: moduleKind },
+]
+
+export const renamedTo = (word: string): Option.Option<string> =>
+  pipe(
+    Array.findFirst(formerAnchorKinds, (kind) => Option.isSome(kindNamed([kind.was])(word))),
+    Option.map((kind) => kind.now),
+  )
+
+export const anchorKeys: Keys = { kind: 'text', provides: { list: 'text' } }
+
+## What a heading's braces say
+
+A heading takes two keys. The `lang` key names the language its section's code is written in, as `{lang=Bash}` does. The `kind` key names the role the section plays beyond holding code, as `{kind=Tangle}` does. `headingKeys` holds the two keys, and each holds one value of text. Neither type says more than that. A heading may name any language, since Loom composes code in a language it has never heard of. The compiler warns of a language a loom uses that no service of the workspace serves, as the chapter "The compile layer" describes. The pass that claims kinds judges the name of a kind.
+
+The core knows three kinds of section. A `Tangle` section writes its code to a file, a `Concept` section defines a concept of the book, and a `Manifest` section holds the manifest of a trope. `sectionKinds` holds the three kinds, `tangleKind`, `conceptKind`, and `manifestKind`. A concept holds words and no code, and `codelessKinds` lists the core's kinds of which that is true. A `Codeless` records the kind that keeps code out of a section, and whether that kind is the section's own or its loom's, since a trope may declare a kind of loom that holds no code. A kind is matched in any case of letters. `kindNamed` gives the kind a word names among a list of kinds, so `tangle` names the `Tangle` kind.
+
+=>
+
+export const tangleKind = 'Tangle'
+
+export const conceptKind = 'Concept'
+
+export const manifestKind = 'Manifest'
+
+export const sectionKinds: ReadonlyArray<string> = [tangleKind, conceptKind, manifestKind]
+
+export const codelessKinds: ReadonlyArray<string> = [conceptKind]
+
+export const CodelessSchema = Schema.Struct({
+  kind: Schema.String,
+  of: Schema.Literals(['section', 'loom']),
+})
+export type Codeless = typeof CodelessSchema.Type
+
+export const headingKeys: Keys = { lang: 'text', kind: 'text' }
+
+export const kindNamed =
+  (kinds: ReadonlyArray<string>) =>
+  (name: string): Option.Option<string> =>
+    Array.findFirst(kinds, (kind) => kind.toLowerCase() === name.toLowerCase())
+
+~
+
+A label alone stands for one of the two keys, and the label itself decides which. A label that names a kind of section stands for `kind`, so `{Tangle}` is the short form of `{kind=Tangle}`. Any other label names a language and stands for `lang`, so `{Bash}` is the short form of `{lang=Bash}`.
+
+`labelKey` gives the key a label stands for, among the kinds it is handed. The rule is written here once. The tokeniser asks it when it faults a label beside parameters, and the pass that expands short forms asks it when it writes a label in full.
+
+=>
+
+export const labelKey =
+  (kinds: ReadonlyArray<string>) =>
+  (label: string): 'kind' | 'lang' =>
+    Option.isSome(kindNamed(kinds)(label)) ? 'kind' : 'lang'
+
+~
+
+That pass writes every label of a heading in full, as the chapter "Small passes over the tree" describes, so a heading's braces hold parameters by the time anything reads what they say. `headingLangToken` gives the token that names the language, with its place in the heading, and gives nothing when the parameters name none. `headingLang` reads the name alone. The kind is not read here. The pass that claims kinds gives each section the kind its heading names, and every reader takes the kind from the section.
+
+=>
+
+export const headingLangToken = (held: ParametersToken): Option.Option<ParameterValueToken> =>
+  firstValue(held, 'lang')
+
+export const headingLang = (held: ParametersToken): Option.Option<string> =>
+  Option.map(headingLangToken(held), (named) => named.value)
 
 ## Sinks
 
@@ -171,6 +373,10 @@ A loom names the book it belongs to with a `Book:` line, as `Book: The game` doe
 
 Every other line is a `key: value` pair, such as `Package` or `Language`: a `FrontmatterKey` and the `FrontmatterValue` it binds. Only the fence carries a `Probe`. The tokeniser reads each remaining token from its line by position, the way it reads a heading's title.
 
+A trope may declare a kind of loom of its own, as Part XIII, Tropes, describes, and a loom of that kind names it where a chapter writes `Chapter`, as in `Part XI, Tasks 1: The next release`. `FrontmatterKind` holds the kind's words in `value` and the number after them in `number`, empty when the line writes none. The tokeniser knows no trope, so it reads any such line into the token, and the row of small passes judges the kind against what tropes declare, as the chapter "Small passes over the tree" describes. That row also marks the token with the `zone` of the book a loom of the kind sits in, a `ZoneSchema` word. A token with no `zone` names a kind that no trope declares.
+
+A kind's words must not be mistaken for a line the frontmatter already reads. `identityWords` holds the words of Loom's own identity lines, `frontmatterFields` the keys of the plain `key: value` lines, and `frontmatterKeys` every key that is not an identity line.
+
 =>
 
 export const FrontmatterFenceTokenSchema = loomNode('FrontmatterFence', {}).annotate({
@@ -227,6 +433,33 @@ export const FrontmatterValueTokenSchema = loomNode('FrontmatterValue', {
   value: Schema.String,
 })
 export type FrontmatterValueToken = typeof FrontmatterValueTokenSchema.Type
+
+export const ZoneSchema = Schema.Literals(['body', 'back'])
+export type Zone = typeof ZoneSchema.Type
+
+export const FrontmatterKindTokenSchema = loomNode('FrontmatterKind', {
+  value: Schema.String,
+  number: Schema.String,
+  zone: Schema.optional(ZoneSchema),
+})
+export type FrontmatterKindToken = typeof FrontmatterKindTokenSchema.Type
+
+export const identityWords: ReadonlyArray<string> = ['Part', 'Chapter', 'Discussion', 'Trope']
+
+export const frontmatterFields: ReadonlyArray<string> = [
+  'Target',
+  'Package',
+  'Language',
+  'Status',
+  'Priority',
+]
+
+export const frontmatterKeys: ReadonlyArray<string> = [
+  'Book',
+  'Rooted in',
+  'Entries',
+  ...frontmatterFields,
+]
 
 ## Transition markers
 
@@ -352,11 +585,11 @@ export type BoxToken = typeof BoxTokenSchema.Type
 
 ~
 
-A box's braces name its kind. A box takes the key `kind`, and a label alone stands for it, so `{Note}` is the short form of `{kind=Note}`. A box that names no kind is a note, a remark for whoever opens the loom next. A box of the `Conclusion` kind closes a topic of a discussion with the answer the topic settled on, as the chapter "The document builder" describes. `boxKeys` holds the keys a box takes, and `boxKinds` the five kinds, `noteKind`, `chapterKind`, `discussionKind`, `tropeKind`, and `conclusionKind`.
+A box's braces name its kind. A box takes the key `kind`, and a label alone stands for it, so `{Note}` is the short form of `{kind=Note}`. A box that names no kind is a note, a remark for whoever opens the loom next. A box of the `Conclusion` kind closes a topic of a discussion with the answer the topic settled on, as the chapter "The document builder" describes. `boxKeys` holds the keys a box takes with their types, and `boxKinds` the five kinds, `noteKind`, `chapterKind`, `discussionKind`, `tropeKind`, and `conclusionKind`.
 
-Two of the kinds point to a loom of their own. A box of the `Chapter` kind points to the chapter its name titles, and a box of the `Discussion` kind points to the discussion its name titles. The body of either holds a copy of the loom's summary, as the chapter "The multi-file AST" describes. A `LoomKind` is one of these two kinds, and `isLoomKind` tells whether a box's kind is one of them.
+Two of the kinds point to a loom of their own. A box of the `Chapter` kind points to the chapter its name titles, and a box of the `Discussion` kind points to the discussion its name titles. The body of either holds a copy of the loom's summary, as the chapter "The multi-file AST" describes. A `LoomKind` is one of these two kinds, the core's own kinds of loom, and `loomKinds` holds both. `isLoomKind` tells whether a box's kind is one of them.
 
-A box of the `Trope` kind names a trope, a concept whose size the author does not know yet, as Part XIII, Tropes, describes. It takes two keys besides `kind`. Its `provides` key lists the names the trope promises, and its `anchors` key names the section or chapter that holds the trope, once the author decides where that is. A `PointingKind` is a kind of box that points somewhere, a chapter, a discussion, or a trope, and `isPointingKind` tells whether a box's kind is one.
+A box of the `Trope` kind names a trope, a concept whose size the author does not know yet, as Part XIII, Tropes, describes. It takes two keys besides `kind`. Its `provides` key lists the names the trope promises, and its `anchors` key names the section or chapter that holds the trope, once the author decides where that is. So `provides` holds a list of text, and `anchors` holds a reference. A `PointingKind` is a kind of box that points somewhere, a chapter, a discussion, or a trope, and `isPointingKind` tells whether a box's kind is one.
 
 `specifierKind` reads the kind that any specifier names, an anchor's or a box's: its label, or the value of its `kind` parameter. `boxKind` reads a box's kind through it. A box with no braces, or braces that name no kind, reads as `noteKind`. A kind written in another case of letters, such as `{note}`, reads as the kind it names.
 
@@ -385,25 +618,25 @@ export type LoomKind = typeof chapterKind | typeof discussionKind
 export const isLoomKind = (kind: string): kind is LoomKind =>
   kind === chapterKind || kind === discussionKind
 
+export const loomKinds: ReadonlyArray<LoomKind> = [chapterKind, discussionKind]
+
 export type PointingKind = LoomKind | typeof tropeKind
 
 export const isPointingKind = (kind: string): kind is PointingKind =>
   isLoomKind(kind) || kind === tropeKind
 
-export const boxKeys: ReadonlyArray<string> = ['kind', 'provides', 'anchors']
+export const boxKeys: Keys = {
+  kind: 'text',
+  provides: { list: 'text' },
+  anchors: 'reference',
+}
 
-export const specifierKind = (specifier: SpecifierToken | ParametersToken): Option.Option<string> =>
-  Match.value(specifier).pipe(
-    Match.when({ type: 'Specifier' }, (labelled) => Option.some(labelled.label.value)),
-    Match.when({ type: 'Parameters' }, (held) =>
-      pipe(
-        Array.findFirst(held.parameters, (parameter) => parameter.key.value === 'kind'),
-        Option.flatMap((parameter) => Array.head(parameter.values)),
-        Option.map((value) => value.value),
-      ),
-    ),
-    Match.exhaustive,
-  )
+export const specifierKind: (
+  specifier: SpecifierToken | ParametersToken,
+) => Option.Option<string> = byType<SpecifierToken | ParametersToken>()({
+  Specifier: (labelled) => Option.some(labelled.label.value),
+  Parameters: (held) => parameterValue(held, 'kind'),
+})
 
 const knownBoxKind = (kind: string): string =>
   Option.getOrElse(
@@ -419,6 +652,17 @@ export const boxKind = (box: BoxToken): string =>
     Option.getOrElse(() => noteKind),
   )
 
+~
+
+A trope may declare a kind of box whose body is data, as Part XIII, Tropes, describes. Data is nested fields and lists, written as YAML or as JSON. `dataFormats` holds the two formats, and a `DataFormat` names one of them.
+
+=>
+
+export const dataFormats = ['yaml', 'json'] as const
+
+export const DataFormatSchema = Schema.Literals(dataFormats)
+export type DataFormat = typeof DataFormatSchema.Type
+
 ## Dividers
 
 A divider marks a larger turn in a chapter than a heading does. It is a line of three or more dashes, alone on its line, and `Divider` is that run of dashes. Its `Probe` matches the whole line. The line of prose directly above a divider labels it, and a divider after a blank line stands bare, as the chapter "The document builder" describes. Three dashes on a loom's first line open its frontmatter instead, and a line of dashes inside a box, a quote, or fenced code is no divider.
@@ -432,7 +676,7 @@ export type DividerToken = typeof DividerTokenSchema.Type
 
 ## Warps and anchors
 
-A `Warp` is a declaration, `{{ name [: type] = value }}`, written in a preamble line. A `WarpAnchor` is a reference, `::[name]`, written in a code line. The two use different delimiters on purpose: a warp sits in prose, where `{{` is safe, but an anchor sits inside product code, where `{{` would collide with templating languages that own that syntax — `::[` does not. So a warp opens with `{{` and closes with `}}`, an anchor opens with `::[` and closes with `]`; both expose `open`, `close`, and `name` as subnodes. An anchor may also carry an optional `target`, a `(file)` after its close. A reference, an anchor of the `Reference` kind, names in it one of the files its module emits. The file is opaque here, and the product pass reads it, as the chapter "Referring to modules" describes. An anchor may also carry an optional `specifier`, right after its close or after its target: a label such as `{To be settled}`, or parameters such as `{provides=greet}`. An anchor takes no sink, so square brackets after it are never part of it. A declaration's `name` must be a TypeScript identifier; an anchor's `name` is looser — any text up to the closing delimiter, since it may name either a binding or a section by heading. A declaration also carries an optional `annotation` — the `: type` before the value — and a `default` — the `= value` it binds. Both are opaque text here; a later pass reads their structure and decides how the name binds.
+A `Warp` is a declaration, `{{ name [: type] = value }}`, written in a preamble line. A `WarpAnchor` is a reference, `::[name]`, written in a code line. The two use different delimiters on purpose: a warp sits in prose, where `{{` is safe, but an anchor sits inside product code, where `{{` would collide with templating languages that own that syntax — `::[` does not. So a warp opens with `{{` and closes with `}}`, an anchor opens with `::[` and closes with `]`; both expose `open`, `close`, and `name` as subnodes. An anchor may also carry an optional `target`, a `(file)` after its close. A module anchor, an anchor of the `Module` kind, names in it one of the files its module emits. The file is opaque here, and the product pass reads it, as the chapter "Referring to modules" describes. An anchor may also carry an optional `specifier`, right after its close or after its target: a label such as `{To be settled}`, or parameters such as `{provides=greet}`. An anchor takes no sink, so square brackets after it are never part of it. A declaration's `name` must be a TypeScript identifier; an anchor's `name` is looser — any text up to the closing delimiter, since it may name either a binding or a section by heading. A declaration also carries an optional `annotation` — the `: type` before the value — and a `default` — the `= value` it binds. Both are opaque text here; a later pass reads their structure and decides how the name binds.
 
 An anchor's `open` and `close` are plain strings rather than fixed literals, because a package may set its own delimiter pair in `loom.json` when `::[` would collide with its product language. `AnchorDelims` is that pair, and `defaultAnchorDelims` holds the built-in `::[` and `]` — written as a concatenation so this corpus, which the tokeniser scans like any other, holds no bare `::[` of its own. For the same reason, this section writes the warp braces as the numeric character references `{` and `}`: a literal `{{` on a preamble line would tokenise as a Warp.
 
@@ -540,47 +784,29 @@ export type WarpToken = typeof WarpTokenSchema.Type
 
 ## Validating the anchor delimiters
 
-A package may choose its own anchor delimiter pair, so a bad pair must fail the way a mixed line terminator does: a parse-level error the editor and the tangler both report, never a silent misparse. `checkAnchorDelims` is that gate, and it raises a distinct, self-describing error for each fault. It rejects an empty delimiter, an open equal to its close, and whitespace inside either. It holds the open to more, since the open is what triggers anchor scanning: the open may not be one of Loom's own markers — the warp braces, the `=>` arrow, the `~` prose line, the `#` heading — nor a bracket or angle that pervades product code: `<`, `>`, `[`, or `]`. The close escapes that list, so the built-in `]` stays a valid close. Each error carries its own `message` naming the fault and suggesting a sound pair, so the recovery reads `emptyDocument(text, err.message)` and needs no separate message builder.
+A package may choose its own anchor delimiter pair, so a bad pair must fail the way a mixed line terminator does: a parse-level error the editor and the tangler both report, never a silent misparse. `checkAnchorDelims` is that gate, and it raises a distinct error for each kind of bad pair. It rejects an empty delimiter, an open equal to its close, and whitespace inside either. It holds the open to more, since the open is what triggers anchor scanning: the open may not be one of Loom's own markers — the warp braces, the `=>` arrow, the `~` prose line, the `#` heading — nor a bracket or angle that pervades product code: `<`, `>`, `[`, or `]`. The close escapes that list, so the built-in `]` stays a valid close. Each error holds what was wrong with the pair and writes no words of its own. The chapter "The failure catalog" words each one and suggests a sound pair.
 
 =>
-
-const suggestAnchorDelims = `Choose a distinct open that Loom does not use and that does not occur in your product code — for example \`${defaultAnchorDelims.open}\` and \`${defaultAnchorDelims.close}\` — in this package's loom.json.`
 
 const reservedOpen: ReadonlyArray<string> = ['{{', '}}', '=>', '~', '#', '<', '>', '[', ']']
 
 export class EmptyAnchorDelims extends Data.TaggedError('EmptyAnchorDelims')<{
   readonly open: string
   readonly close: string
-}> {
-  get message(): string {
-    return `Anchor delimiters cannot be empty (got \`${this.open}\` and \`${this.close}\`). ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export class IdenticalAnchorDelims extends Data.TaggedError('IdenticalAnchorDelims')<{
   readonly delim: string
-}> {
-  get message(): string {
-    return `Anchor open and close must differ; both are \`${this.delim}\`. A symmetric pair cannot be paired unambiguously. ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export class WhitespaceAnchorDelims extends Data.TaggedError('WhitespaceAnchorDelims')<{
   readonly open: string
   readonly close: string
-}> {
-  get message(): string {
-    return `Anchor delimiters cannot contain whitespace (got \`${this.open}\` and \`${this.close}\`). ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export class ReservedAnchorDelims extends Data.TaggedError('ReservedAnchorDelims')<{
   readonly marker: string
-}> {
-  get message(): string {
-    return `Anchor open \`${this.marker}\` is one of Loom's reserved markers. ${suggestAnchorDelims}`
-  }
-}
+}> {}
 
 export type InvalidAnchorDelims =
   EmptyAnchorDelims | IdenticalAnchorDelims | WhitespaceAnchorDelims | ReservedAnchorDelims
@@ -634,12 +860,12 @@ export type LoomToken = typeof LoomTokenSchema.Type
 
 ## What this module draws on
 
-`LoomTokens` draws `Schema` for the token definitions, with `Option` wrapping the `Probe` annotation `getProbe` reads back off a schema. `Effect` and `Data` build the delimiter check and the tagged error it fails with. `Match`, `Array`, and `pipe` read the kind a specifier names. `loomNode` from the foundation gives each token its shared shape.
+`LoomTokens` draws `Schema` for the token definitions, with `Option` wrapping the `Probe` annotation `getProbe` reads back off a schema. `Effect` and `Data` build the delimiter check and the tagged error it fails with. `Match`, `Array`, and `pipe` read a value through its type. `Result` holds a value read that way, or what the type wanted in the value's place. `loomNode` from the foundation gives each token its shared shape, and `byType` tells the two forms of braces apart to read the kind they name.
 
 =>
 
-import { Array, Data, Effect, Match, Option, Schema, pipe } from 'effect'
-import { loomNode } from '#ast/LoomNode'
+import { Array, Data, Effect, Match, Option, Result, Schema, pipe } from 'effect'
+import { loomNode, type Position, shifted, byType } from '#ast/LoomNode'
 
 ## The module {Tangle}
 
@@ -654,6 +880,12 @@ import { loomNode } from '#ast/LoomNode'
 ::[Specifiers]
 
 ::[A specifier's parameters]
+
+::[A value's type]
+
+::[What an anchor's braces say]
+
+::[What a heading's braces say]
 
 ::[Sinks]
 

@@ -2,6 +2,7 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import { spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -36,7 +37,7 @@ const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
 
 const anchor = (name: string): string => `::${'['}${name}]`
 
-const loomVersion = '0.0.20'
+const loomVersion = '0.0.21'
 
 const workspace = (configYaml: string): string => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'loom-proj-')))
@@ -524,7 +525,7 @@ describe('loom cli — keeping a service current', () => {
       const dir = workspace('corpus: corpus\nlanguages:\n  typescript: {}\nprimary: typescript\n')
       const { status, stderr } = loom(['update'], { cwd: dir })
       expect(status).toBe(1)
-      expect(stderr).toContain('usage: loom update')
+      expect(stderr).toContain('loom update --all')
       expect(stderr).toContain('loom upgrade')
       rmSync(dir, { recursive: true, force: true })
     },
@@ -651,15 +652,29 @@ describe('loom cli — installing a trope', () => {
   )
 })
 
+const unreachable = 'http://127.0.0.1:9/unreachable'
+
 describe('loom cli — upgrade', () => {
   it(
     'names the package manager\'s command when Loom came from npm',
     () => {
-      const { status, stdout } = loom(['upgrade'], {
-        env: { LOOM_RELEASES: 'http://127.0.0.1:9/unreachable' },
-      })
+      const { status, stdout } = loom(['upgrade'], { env: { LOOM_RELEASES: unreachable } })
       expect(status).toBe(0)
       expect(stdout).toContain('npm install -g @athrio/loom@latest')
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'names the dev release from the dev registry with --dev',
+    () => {
+      const { status, stdout } = loom(['upgrade', '--dev'], {
+        env: { LOOM_RELEASES: unreachable, LOOM_DEV_REGISTRY: unreachable },
+      })
+      expect(status).toBe(0)
+      expect(stdout).toContain(`npm install -g @athrio/loom@dev --registry ${unreachable}`)
+      expect(stdout).toContain('then run `loom update --all`')
+      expect(stdout).not.toContain('npm_config_registry')
     },
     SPAWN_TIMEOUT,
   )
@@ -729,6 +744,7 @@ describe('loom cli — doctor', () => {
       const { status, stdout } = loom(['doctor'], { cwd: dir, env: { PATH: npm, LOOM_HOME: home } })
       expect(status).toBe(0)
       expect(stdout).toContain('a terminal runs this loom')
+      expect(stdout).not.toContain('dev release')
       expect(stdout).toContain('no problems found')
       rmSync(root, { recursive: true, force: true })
       rmSync(home, { recursive: true, force: true })
@@ -854,7 +870,7 @@ describe('loom cli — fenced code', () => {
         ),
       )
       const { status, stderr } = loom(['tangle', 'corpus'], { cwd: dir })
-      expect(stderr).not.toContain('refusing')
+      expect(stderr).not.toContain('did not tangle')
       expect(status).toBe(0)
       const written = readFileSync(join(dir, 'SKILL.md'), 'utf8')
       expect(written).toContain('name: probe')
@@ -959,7 +975,7 @@ const orphanedProject = (): string => {
     'test/broken.fixture.loom': brokenLoom,
   })
   const { status, stderr } = loom(['tangle', '.'], { cwd: dir })
-  expect(stderr).not.toContain('refusing')
+  expect(stderr).not.toContain('did not tangle')
   expect(status).toBe(0)
   expect(lockOf(dir)).toEqual(['one.ts', 'two.ts'])
   rmSync(join(dir, 'corpus', 'two.loom'))
@@ -972,7 +988,7 @@ describe('loom cli — orphans', () => {
     () => {
       const dir = orphanedProject()
       const { status, stdout, stderr } = loom(['orphans'], { cwd: dir })
-      expect(stderr).not.toContain('refusing')
+      expect(stderr).not.toContain('did not tangle')
       expect(status).toBe(0)
       expect(stdout).toBe(`${join(dir, 'two.ts')}\n`)
       rmSync(dir, { recursive: true, force: true })
@@ -1002,7 +1018,7 @@ describe('loom cli — orphans', () => {
       const { status, stdout, stderr } = loom(['orphans'], { cwd: dir })
       expect(status).not.toBe(0)
       expect(stdout).toBe('')
-      expect(stderr).toContain('refusing')
+      expect(stderr).toContain('did not tangle')
       rmSync(dir, { recursive: true, force: true })
     },
     SPAWN_TIMEOUT,
@@ -1011,7 +1027,7 @@ describe('loom cli — orphans', () => {
 
 const cleanOrphans = (dir: string): void => {
   const { status, stderr } = loom(['orphans'], { cwd: dir })
-  expect(stderr).not.toContain('refusing')
+  expect(stderr).not.toContain('did not tangle')
   expect(status).toBe(0)
 }
 
@@ -1179,6 +1195,120 @@ describe('loom cli — an ignored loom named directly', () => {
   )
 })
 
+describe('loom cli — approving references', () => {
+  const book = () =>
+    projectWith({
+      'corpus/rules.loom': lines('# Overdrafts', '', 'An overdraft is a balance below zero.'),
+      'corpus/fees.loom': lines('# Fees', '', 'A fee is charged once a month.'),
+      'corpus/billing.loom': lines(
+        '# Billing',
+        '',
+        `Billing follows ${anchor('Overdrafts')}.`,
+        '',
+        `It charges ${anchor('Fees')}.`,
+      ),
+    })
+
+  const keptIn = (dir: string): string =>
+    readFileSync(join(dir, '.loom', 'relations.lock'), 'utf8')
+
+  it(
+    'approves the one reference a line names',
+    () => {
+      const dir = book()
+      const { status, stdout } = loom(['approve', 'corpus/billing.loom:3'], { cwd: dir })
+      expect(status).toBe(0)
+      expect(stdout).toContain('loom: approved 1 reference')
+      expect(keptIn(dir)).toContain('"loom":"corpus/billing.loom"')
+      expect(keptIn(dir)).toContain('"kind":"link","to":"Overdrafts"')
+      expect(keptIn(dir)).not.toContain('"to":"Fees"')
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'approves every reference of the looms a folder holds',
+    () => {
+      const dir = book()
+      const { status, stdout } = loom(['approve', 'corpus'], { cwd: dir })
+      expect(status).toBe(0)
+      expect(stdout).toContain('loom: approved 2 references')
+      expect(keptIn(dir)).toContain('"to":"Fees"')
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'says so when a line holds no reference to approve',
+    () => {
+      const dir = book()
+      const { stdout } = loom(['approve', 'corpus/billing.loom:1'], { cwd: dir })
+      expect(stdout).toContain('loom: found no reference to approve at corpus/billing.loom:1')
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+})
+
+describe('loom cli — reviewing what drifted', () => {
+  const approvedBook = (): string => {
+    const dir = projectWith({
+      'corpus/fees.loom': lines('# Fees', '', 'A fee is charged once a month.'),
+      'corpus/billing.loom': lines('# Billing', '', `It charges ${anchor('Fees')}.`),
+    })
+    loom(['approve', 'corpus'], { cwd: dir })
+    return dir
+  }
+
+  const changeFees = (dir: string): void =>
+    writeFileSync(
+      join(dir, 'corpus', 'fees.loom'),
+      lines('# Fees', '', 'A fee is charged twice a month.'),
+    )
+
+  it(
+    'lists each drifted reference under the section that changed',
+    () => {
+      const dir = approvedBook()
+      const before = loom(['review', '--check'], { cwd: dir })
+      expect(before.stdout).toContain('loom: no approved reference has drifted')
+      expect(before.status).toBe(0)
+      changeFees(dir)
+      const { status, stdout } = loom(['review', 'corpus'], { cwd: dir })
+      expect(status).toBe(0)
+      expect(loom(['review', '--check'], { cwd: dir }).status).toBe(1)
+      expect(stdout).toContain(
+        '`Fees` in corpus/fees.loom has changed since these references to it were approved:',
+      )
+      expect(stdout).toContain('  corpus/billing.loom:3  link')
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'prints the same groups as JSON, and reviews one line when the path names it',
+    () => {
+      const dir = approvedBook()
+      changeFees(dir)
+      expect(JSON.parse(loom(['review', '--json'], { cwd: dir }).stdout)).toEqual([
+        {
+          loom: 'corpus/fees.loom',
+          section: 'Fees',
+          references: [{ at: 'corpus/billing.loom:3', kind: 'link', to: 'Fees' }],
+        },
+      ])
+      expect(
+        JSON.parse(loom(['review', 'corpus/billing.loom:1', '--json'], { cwd: dir }).stdout),
+      ).toEqual([])
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+})
+
 describe('loom cli — format', () => {
   const wrapped = lines('# Notes', '', 'A paragraph that', 'runs over two lines.')
 
@@ -1302,6 +1432,151 @@ describe('loom cli — nvim', () => {
       expect(readFileSync(join(site, 'plugin', 'loom.lua'), 'utf8')).toBe(lines("print('mine')"))
       expect(existsSync(join(site, 'parser', 'loom.so'))).toBe(false)
       rmSync(data, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+})
+
+describe('loom cli — a failure told', () => {
+  it(
+    'tells a refused tangle, and lists each diagnostic beneath it',
+    () => {
+      const dir = workspace('corpus: corpus\nprimary: typescript\n')
+      mkdirSync(join(dir, 'corpus'))
+      writeFileSync(join(dir, 'corpus', 'broken.loom'), brokenLoom)
+      const { status, stderr } = loom(['tangle', 'corpus'], { cwd: dir })
+      expect(status).toBe(1)
+      expect(stderr).toContain(
+        [
+          `loom: Loom did not tangle ${join(dir, 'corpus', 'broken.loom')}.`,
+          '      Its looms hold one problem.',
+          `  ${join(dir, 'corpus', 'broken.loom')}:5: No section or chapter is called \`Nowhere\`.`,
+        ].join('\n'),
+      )
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'set refuses a name that is no variable name, and changes nothing',
+    () => {
+      const dir = workspace(handWritten)
+      const { status, stderr } = loom(['set', '2fast', '1'], { cwd: dir })
+      expect(status).toBe(1)
+      expect(stderr).toContain('loom: The name `2fast` is not a variable name.\n      A name holds')
+      expect(configText(dir)).toBe(handWritten)
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'set refuses a value that opens on an equals sign',
+    () => {
+      const dir = workspace(handWritten)
+      const { status, stderr } = loom(['set', 'version', '=2'], { cwd: dir })
+      expect(status).toBe(1)
+      expect(stderr).toContain('loom: A value cannot begin with `=`.')
+      expect(configText(dir)).toBe(handWritten)
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'update refuses names together with --all',
+    () => {
+      const dir = workspace('corpus: corpus\nlanguages:\n  typescript: {}\nprimary: typescript\n')
+      const { status, stderr } = loom(['update', 'typescript', '--all'], { cwd: dir })
+      expect(status).toBe(1)
+      expect(stderr).toContain('loom: `loom update` takes names or `--all`, not both.')
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'update names the add for every name that is not on',
+    () => {
+      const dir = workspace('corpus: corpus\nlanguages: {}\nprimary: typescript\n')
+      const { status, stderr } = loom(['update', 'typescript', 'python'], { cwd: dir })
+      expect(status).toBe(1)
+      expect(stderr).toContain(
+        [
+          'loom: typescript and python are not activated.',
+          '      `loom add typescript` and `loom add python` turn them on.',
+        ].join('\n'),
+      )
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'names a path where nothing is, and writes nothing',
+    () => {
+      const dir = workspace('corpus: corpus\nprimary: typescript\n')
+      const missing = `loom: Loom could not read ${join(dir, 'nowhere.loom')}.`
+      const tangled = loom(['tangle', 'nowhere.loom'], { cwd: dir })
+      expect(tangled.status).toBe(1)
+      expect(tangled.stderr).toContain(missing)
+      const woven = loom(['weave', 'nowhere.loom', 'out.json'], { cwd: dir })
+      expect(woven.status).toBe(1)
+      expect(woven.stderr).toContain(missing)
+      expect(existsSync(join(dir, 'out.json'))).toBe(false)
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'names a file it could not write',
+    () => {
+      const dir = workspace('corpus: corpus\nprimary: typescript\n')
+      mkdirSync(join(dir, 'corpus'))
+      writeFileSync(join(dir, 'blocked'), 'a file where the sink wants a folder\n')
+      writeFileSync(
+        join(dir, 'corpus', 'ledger.loom'),
+        lines('# Ledger [blocked/ledger.ts]', '', '=>', '', 'export const total = 1'),
+      )
+      const { status, stderr } = loom(['tangle', 'corpus'], { cwd: dir })
+      expect(status).toBe(1)
+      expect(stderr).toContain(`loom: Loom could not write ${join(dir, 'blocked', 'ledger.ts')}.`)
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'names the settings file it could not write',
+    () => {
+      const dir = workspace(handWritten)
+      mkdirSync(join(dir, 'corpus'))
+      chmodSync(join(dir, '.loom', 'config.yaml'), 0o444)
+      const { status, stderr } = loom(['set', 'version', '0.0.2'], { cwd: dir })
+      expect(status).toBe(1)
+      expect(stderr).toContain(`loom: Loom could not write ${join(dir, '.loom', 'config.yaml')}.`)
+      expect(configText(dir)).toBe(handWritten)
+      rmSync(dir, { recursive: true, force: true })
+    },
+    SPAWN_TIMEOUT,
+  )
+
+  it(
+    'warns of a settings file that does not read, and goes on',
+    () => {
+      const dir = workspace('corpus: corpus\nprimary: 7\n')
+      const { status, stdout, stderr } = loom(['status'], { cwd: dir })
+      expect(status).toBe(0)
+      expect(stderr).toContain(
+        [
+          `loom: Loom could not read ${join(dir, '.loom', 'config.yaml')}.`,
+          '      Expected string | undefined at ["primary"]. Loom goes on with its own defaults.',
+        ].join('\n'),
+      )
+      expect(stdout).toContain('primary')
+      rmSync(dir, { recursive: true, force: true })
     },
     SPAWN_TIMEOUT,
   )
