@@ -461,7 +461,7 @@ The data may come from anywhere, such as a message from another process or a row
 
 Every other method of a source must answer at once, so none of them can ask the host. The host decides them by a rule instead, a `LocationRule`. Its `workspaceOf` method names the workspace a location belongs to, or none. Its `locationOf` and `addressOf` methods cross between a loom's location and its address, the text of the URI an editor names the loom by. Volar's synchronous hooks ask all three, so a rule answers from the location alone. A rule deals only in text, and the source turns an address into a URI and back, so a host needs no URI class of its own.
 
-An editor writes each address in one form. It writes a space as `%20`. It writes a letter beyond ASCII, the 128 characters that take one byte each, as the bytes that encode it. Each byte becomes a `%` and two hexadecimal digits, so `é` becomes `%C3%A9`. It writes the authority of an address, the part after `//`, in lower case. The server takes a loom's location from the address the editor names the loom by. So a host keys each loom by the location its rule gives for the loom's address, and keys each relation's loom the same way. The server never finds a loom keyed any other way. So the source refuses to open a workspace that keys one, as the next sections describe.
+An editor writes each address in one form. It writes a space as `%20`. It writes a letter beyond ASCII, the 128 characters that take one byte each, as the bytes that encode it. Each byte becomes a `%` and two hexadecimal digits, so `é` becomes `%C3%A9`. It writes the authority of an address, the part after `//`, in lower case. The server takes the location of a workspace or a loom from the address the editor names it by. It asks storage for a workspace under that location. So a host keys each workspace and each loom by the location its rule gives for the address, and keys each relation's loom the same way. The server never finds a workspace or a loom keyed any other way. So the source refuses to open a workspace that keys a loom otherwise, as the next sections describe. When the storage held in memory holds a workspace under another form of its location, its refusal names the key to use.
 
 =>
 
@@ -568,7 +568,7 @@ The `open` method asks the host for one workspace through `fetched`, which decod
 
 The `relist` method adds a loom to the list of its workspace, or drops it from that list, through `relisted`. A loom already listed keeps its place, so the corpus keeps its order. A workspace the source has not opened keeps no list, so the method leaves it alone, and its list arrives whole when it opens.
 
-The `rereadRelations` method asks the host again for a workspace the source keeps, through `fetched`. It keeps the relations that arrive in the workspace's record, and leaves the list of looms and the manifest as they were. A workspace the source has not opened keeps no record, so the method asks the host nothing for it. Its relations arrive whole when it opens.
+The `rereadRelations` method finds the record of the workspace a location belongs to, as `recordOf` names it. When the source keeps that record, the method asks the host for the record's workspace again, through `fetched`. It keeps the relations that arrive in the record, and leaves the list of looms and the manifest as they were. A workspace the source has not opened keeps no record, so the method asks the host nothing for it. Its relations arrive whole when it opens.
 
 The `placesOf` method places every sink at the sink itself, so a sink stays relative to its workspace. The source holds no `savedAt` function, since the host keeps no moment of saving. The rule answers `workspaceOf`, and the `locationOf` and `uriOf` methods cross through `locationThrough` and `uriThrough`.
 
@@ -685,7 +685,7 @@ const openedSource = (
               Option.match({
                 onNone: () => Effect.void,
                 onSome: () =>
-                  fetched(workspace).pipe(
+                  fetched(recordOf(rule, workspace)).pipe(
                     Effect.flatMap((opened) =>
                       workspaces.update(recordOf(rule, workspace), (kept) => ({
                         ...kept,
@@ -758,11 +758,24 @@ export const HostSource = (
 
 ## A source held in memory
 
-The simplest host keeps its workspaces in memory, as a test does, or a page that holds the looms it shows. The function `storageInMemory` gives the storage of such a host, over `held`, a reference to a map from each workspace's location to its `WorkspaceData`. A host changes the reference as its looms change, and the source reads it as it stands. The `open` effect gives the data the map holds for a workspace, and `read` gives the text of the loom from the workspace that holds it. Either fails with a `ReadError` when the map holds no such workspace or loom.
+The simplest host keeps its workspaces in memory, as a test does, or a page that holds the looms it shows. The function `storageInMemory` gives the storage of such a host, over `held`, a reference to a map from each workspace's location to its `WorkspaceData`. A host changes the reference as its looms change, and the source reads it as it stands. The `open` effect gives the data the map holds for a workspace, and `read` gives the text of the loom from the workspace that holds it. Either fails with a `ReadError` when the map holds no such workspace or loom. A host may hold a workspace under another form of the location `open` asks for, such as `memory:/books/My shelf` where an editor writes `memory:/books/My%20shelf`. The function `missingCause` then words the refusal so that it names the key to use. It finds the key through `canonical`, the function that writes every address in the form the rule `beneath` keeps.
 
 The layer `InMemorySource` is the source over that storage, under the rule `beneath` the storage's address.
 
 =>
+
+const missingCause = (
+  all: ReadonlyMap<Location, WorkspaceData>,
+  workspace: Location,
+): string =>
+  Option.match(
+    Array.findFirst(Array.fromIterable(all.keys()), (key) => canonical(key) === workspace),
+    {
+      onNone: () => 'no such workspace',
+      onSome: (key) =>
+        `Key each workspace by the location an editor's address for it gives: key \`${key}\` as \`${workspace}\`.`,
+    },
+  )
 
 export const storageInMemory = (
   held: Ref.Ref<ReadonlyMap<Location, WorkspaceData>>,
@@ -771,7 +784,8 @@ export const storageInMemory = (
     Ref.get(held).pipe(
       Effect.flatMap((all) =>
         Option.match(Option.fromNullishOr(all.get(workspace)), {
-          onNone: () => Effect.fail(new ReadError({ path: workspace, cause: 'no such workspace' })),
+          onNone: () =>
+            Effect.fail(new ReadError({ path: workspace, cause: missingCause(all, workspace) })),
           onSome: Effect.succeed,
         }),
       ),
@@ -1518,7 +1532,7 @@ everySource('in memory', inMemory)
 
 A few answers belong to the host's source alone, because it keeps a record of each workspace it opened instead of asking a disk. The function `counting` wraps a host's storage so a case can count how often the source asks for each workspace. The function `heldIn` holds one workspace's data in a reference, for the storage in memory to read.
 
-Before a workspace opens, its looms list no corpus, and news that its relations changed asks the host nothing. Asking for a workspace's manifest a second time asks the host nothing too, so the host hands over each workspace once. A closed workspace keeps nothing: its looms list no corpus and take Loom's default settings until it opens again, and opening it again asks the host once more. A write is refused with `StorageTakesNoWrite`, which names the workspace of the loom it was for. The source holds no reader of saved moments, and every sink stays where it is. Data whose configuration does not fit the schema, such as a width of no columns at all, fails the opening with a `ReadError` for the workspace. So does a loom keyed by its address as a person writes it, `My notes.loom`, and the failure names the key the host should use instead, `My%20notes.loom`.
+Before a workspace opens, its looms list no corpus, and news that its relations changed asks the host nothing. Asking for a workspace's manifest a second time asks the host nothing too, so the host hands over each workspace once. A closed workspace keeps nothing: its looms list no corpus and take Loom's default settings until it opens again, and opening it again asks the host once more. A write is refused with `StorageTakesNoWrite`, which names the workspace of the loom it was for. The source holds no reader of saved moments, and every sink stays where it is. Data whose configuration does not fit the schema, such as a width of no columns at all, fails the opening with a `ReadError` for the workspace. So does a loom keyed by its address as a person writes it, `My notes.loom`, and the failure names the key the host should use instead, `My%20notes.loom`. A workspace held under its address as a person writes it, `My shelf`, fails to open, and the failure names the key to use instead, `My%20shelf`. News that relations changed, told of any location inside a workspace, rereads the relations of that workspace.
 
 The rule `beneath` names a workspace one step beneath its address, with a trailing slash on the address or without. The address itself, a step left empty, and an address that only begins like the storage's name no workspace. The rule writes an address as an editor does, so a host that names its storage `mem://Shelf/books` and a loom `My chapter.loom` gets the location an editor's address comes back as, and the workspace of that location.
 
@@ -1612,6 +1626,38 @@ describe("the host's source", () => {
     expect(refused).toBeInstanceOf(ReadError)
     expect(refused.path).toBe(workspace)
     expect(String(refused.cause)).toContain(`as \`${workspace}/corpus/My%20notes.loom\``)
+  })
+
+  it('names the key of a workspace held otherwise than an editor names it', async () => {
+    const held = heldIn(`${address}/My shelf`, { manifest: manifestOf('python'), looms: {} })
+    const refused = await Effect.runPromise(
+      WorkspaceSource.pipe(
+        Effect.flatMap((source) => Effect.flip(source.open(`${address}/My%20shelf`))),
+        Effect.provide(InMemorySource(address, held)),
+      ),
+    )
+    expect(refused).toBeInstanceOf(ReadError)
+    expect(String(refused.cause)).toContain(
+      `key \`${address}/My shelf\` as \`${address}/My%20shelf\``,
+    )
+  })
+
+  it('rereads the relations of the workspace a location lies in', async () => {
+    const memory = inMemory(two)
+    const notesLoom = memory.loom('second', 'corpus/notes.loom')
+    const kept = [
+      { loom: notesLoom, section: 'Notes', kind: 'link', to: 'Saying hello', fingerprint: 'approved' },
+    ]
+    await within(
+      memory,
+      Effect.gen(function* () {
+        const source = yield* WorkspaceSource
+        yield* source.open(memory.workspace('second'))
+        memory.relate('second', kept)
+        yield* source.rereadRelations(notesLoom)
+        expect(yield* source.keptRelationsOf(notesLoom)).toEqual(kept)
+      }),
+    )
   })
 
   it('names a workspace one step beneath an address, and nothing else', () => {

@@ -410,6 +410,38 @@ describe("the host's source", () => {
     expect(String(refused.cause)).toContain(`as \`${workspace}/corpus/My%20notes.loom\``)
   })
 
+  it('names the key of a workspace held otherwise than an editor names it', async () => {
+    const held = heldIn(`${address}/My shelf`, { manifest: manifestOf('python'), looms: {} })
+    const refused = await Effect.runPromise(
+      WorkspaceSource.pipe(
+        Effect.flatMap((source) => Effect.flip(source.open(`${address}/My%20shelf`))),
+        Effect.provide(InMemorySource(address, held)),
+      ),
+    )
+    expect(refused).toBeInstanceOf(ReadError)
+    expect(String(refused.cause)).toContain(
+      `key \`${address}/My shelf\` as \`${address}/My%20shelf\``,
+    )
+  })
+
+  it('rereads the relations of the workspace a location lies in', async () => {
+    const memory = inMemory(two)
+    const notesLoom = memory.loom('second', 'corpus/notes.loom')
+    const kept = [
+      { loom: notesLoom, section: 'Notes', kind: 'link', to: 'Saying hello', fingerprint: 'approved' },
+    ]
+    await within(
+      memory,
+      Effect.gen(function* () {
+        const source = yield* WorkspaceSource
+        yield* source.open(memory.workspace('second'))
+        memory.relate('second', kept)
+        yield* source.rereadRelations(notesLoom)
+        expect(yield* source.keptRelationsOf(notesLoom)).toEqual(kept)
+      }),
+    )
+  })
+
   it('names a workspace one step beneath an address, and nothing else', () => {
     const rule = beneath(`${address}/`)
     expect(rule.workspaceOf(`${address}/42/corpus/book.loom`)).toEqual(

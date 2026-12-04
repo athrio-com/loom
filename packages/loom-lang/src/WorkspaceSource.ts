@@ -251,7 +251,7 @@ const openedSource = (
               Option.match({
                 onNone: () => Effect.void,
                 onSome: () =>
-                  fetched(workspace).pipe(
+                  fetched(recordOf(rule, workspace)).pipe(
                     Effect.flatMap((opened) =>
                       workspaces.update(recordOf(rule, workspace), (kept) => ({
                         ...kept,
@@ -312,6 +312,19 @@ export const HostSource = (
     Layer.provide(OpenedWorkspaces.layer),
   )
 
+const missingCause = (
+  all: ReadonlyMap<Location, WorkspaceData>,
+  workspace: Location,
+): string =>
+  Option.match(
+    Array.findFirst(Array.fromIterable(all.keys()), (key) => canonical(key) === workspace),
+    {
+      onNone: () => 'no such workspace',
+      onSome: (key) =>
+        `Key each workspace by the location an editor's address for it gives: key \`${key}\` as \`${workspace}\`.`,
+    },
+  )
+
 export const storageInMemory = (
   held: Ref.Ref<ReadonlyMap<Location, WorkspaceData>>,
 ): HostStorage => ({
@@ -319,7 +332,8 @@ export const storageInMemory = (
     Ref.get(held).pipe(
       Effect.flatMap((all) =>
         Option.match(Option.fromNullishOr(all.get(workspace)), {
-          onNone: () => Effect.fail(new ReadError({ path: workspace, cause: 'no such workspace' })),
+          onNone: () =>
+            Effect.fail(new ReadError({ path: workspace, cause: missingCause(all, workspace) })),
           onSome: Effect.succeed,
         }),
       ),

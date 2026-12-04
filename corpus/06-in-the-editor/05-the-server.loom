@@ -18,7 +18,7 @@ The server is built from Volar's language-server toolkit. From the toolkit it ta
 
 It imports `LoomCompiler`, the projector and cache each server builds, with the `SummaryEdit` that keeps a chapter box in step, and `LoomFormatter`, which formats a file, with the `DocumentSource` they read through, and the two halves this module registers, `loomLanguagePlugin` and `loomServicePlugins`, with the `ServerRun` both run their effects through. The `LanguagePackages` and `TropePackages` services join the compiler in each server. From the workspace source come the `WorkspaceSource` service, which fetches a workspace's looms, and the `Workspace` its `open` method hands over. The chapter "What a host provides" gives the other services a host lends: the `ServerFiles`, the `TypeScriptCompilers`, and the `LanguageServices`, with `Hosted`, the type that names all seven. The type `TableOfContents` is what the server answers a request for a workspace's books with. The outline gives the `Outline`, the `Concepts`, and the `Types` the server answers with, the core's types, `coreTypes`, for a workspace with no place, and the failure `NoSuchLoom`. The edits give `LoomIntentSchema`, which reads an intent, with the failures an edit may meet, and the compiler gives the `EditAnswer` its verb `edit` answers with. The failure catalog gives `inWords`, a failure as an `Error` carrying its line.
 
-Effect's `Schema` reads the parameters of a request, `Option` carries a workspace that may not be there, and `Data` types the failure of a request. A `Cache` holds what the server builds for each workspace, a `Duration` says how long it keeps an entry, an `Exit` tells an entry that failed, and the `Array` module gathers across them. A `Semaphore` holds back a request while the server reprojects the open looms, and a `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. The `Scheduler` module keeps a fiber that builds from yielding. A `Scope` is how long a server lives, and a `FiberSet` holds every fiber the server forks into it. A `Source` is what the compiler reads a loom's text through. The function `stringSnapshot` turns a loom's text into the snapshot a script holds. A `URI` is the address Volar names a document by, and the class parses the addresses the editor reports.
+Effect's `Schema` reads the parameters of a request, `Option` carries a workspace that may not be there, and `Data` types the failure of a request. A `Result` holds what asking for a request gave, or what the asking threw. A `Cache` holds what the server builds for each workspace, a `Duration` says how long it keeps an entry, an `Exit` tells an entry that failed, and the `Array` module gathers across them. A `Semaphore` holds back a request while the server reprojects the open looms, and a `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. The `Scheduler` module keeps a fiber that builds from yielding. A `Scope` is how long a server lives, and a `FiberSet` holds every fiber the server forks into it. A `Source` is what the compiler reads a loom's text through. The function `stringSnapshot` turns a loom's text into the snapshot a script holds. A `URI` is the address Volar names a document by, and the class parses the addresses the editor reports.
 
 =>
 
@@ -37,6 +37,7 @@ import {
   Option,
   Schema,
   Ref,
+  Result,
   Scheduler,
   type Scope,
   Semaphore,
@@ -115,14 +116,17 @@ The second way is the answer to a request, and the third is a language's package
 
 A step that meets a failure the server goes on after logs the error itself as a warning, as the loader does for a language's package that does not load. The logger `serverLogger` words such a message. It finds the failure with the catalog's function `failureIn` and hands Effect's own logger the failure's line in its place. Every other message goes through unchanged.
 
-Some failures the server tells no one. It asks Volar and the editor for things it never waits on: a refresh of what the editor shows, a watch on files, and a clearing of the diagnostics on screen. Each gives a promise, and the promise may fail. An editor may refuse a request. A server may close while the promise waits, and the promise then fails on a connection already disposed. A failure that nothing handles is not harmless. Bun ends a worker over one, and a browser logs it. So the server hands every such promise to `failureIgnored`, which drops whatever failure the promise ends in. The function takes whatever it is handed, because the protocol library types some requests as giving nothing, though each gives a promise.
+Some failures the server tells no one. It asks Volar and the editor for things it never waits on: a refresh of what the editor shows, a watch on files, and a clearing of the diagnostics on screen. Each request gives a promise, and the promise may fail. An editor may refuse a request. A server may close while the promise waits, and the promise then fails on a connection already disposed. A failure that nothing handles is not harmless. Bun ends a worker over one, and a browser logs it. A request may also fail before it gives any promise. A send over a connection the editor has already closed throws at once, and would end the step that sent it. So the server hands every such request to `failureIgnored` as a function that asks for it. The function drops whatever failure the asking ends in, whether it throws or gives a promise that fails. The asking may give anything, because the protocol library types some requests as giving nothing, though each gives a promise.
 
 =>
 
 const lineFor = (failure: LoomFailure): string => lineOf(describe(failure))
 
-const failureIgnored = (asked: unknown): void =>
-  void Promise.resolve(asked).catch(() => undefined)
+const failureIgnored = (asking: () => unknown): void =>
+  Result.match(Result.try(asking), {
+    onFailure: () => undefined,
+    onSuccess: (asked) => void Promise.resolve(asked).catch(() => undefined),
+  })
 
 const serverLogger = Logger.make((logged: Logger.Options<unknown>) =>
   Logger.defaultLogger.log(
@@ -641,7 +645,9 @@ export const clearAndRefresh = (server: LanguageServer): void => {
   server.documents
     .all()
     .forEach((document) =>
-      failureIgnored(server.connection.sendDiagnostics({ uri: document.uri, diagnostics: [] })),
+      failureIgnored(() =>
+        server.connection.sendDiagnostics({ uri: document.uri, diagnostics: [] }),
+      ),
     )
   refreshEverything(server)
 }
@@ -713,7 +719,7 @@ const watchConfigs = (
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
-  failureIgnored(
+  failureIgnored(() =>
     server.fileWatcher.watchFiles([
       '**/.loom/config.yaml',
       '**/tsconfig.json',
@@ -762,7 +768,7 @@ The server keeps the text `DocumentSource` holds in step with storage. The funct
 
 A loom reported created or deleted changes more than its text. It joins its workspace's list of looms, or leaves it. So `fetchReportedLoom` hands such a loom to the `WorkspaceSource` service's `relist` method once the fetch is done. The loom is listed when storage answered with its text, and leaves the list when storage did not. A loom reported changed was listed already, and its list stays as it is. A source over a host's storage keeps each workspace's list this way, one loom at a time, and never asks for a workspace again for a change. The file system walks its folders afresh, so `relist` changes nothing there.
 
-`rereadLoom` evicts one changed loom from the build cache with the compiler's `invalidate`, so the next composition reads the text `fetchReported` has just handed to `DocumentSource`. It then decides whether the change can reach an open loom. A changed loom the cache holds can, since some composition read it. A changed loom the cache does not hold cannot, since no composition holds its old text. A new loom can, because the next composition finds it when it lists the corpus, and an anchor that named nothing may now resolve. A deleted loom always counts, because Volar may still hold its script. `rereadLoom` returns the change when it counts, and nothing otherwise. It names a loom by the location the `WorkspaceSource` service's `locationOf` method gives the loom's address, as the language plugin does, so both evict the same entry of the build cache. Every crossing from an address to a location goes through that method, and every crossing back through `uriOf`. Two checks are rules about folders and keep reading a file address's `fsPath` behind a test of its `file` scheme: `workspaceFor`, which finds the folder of a nested workspace, and `savedLooms`, which reads a file's modified time.
+`rereadLoom` evicts one changed loom from the build cache with the compiler's `invalidate`, so the next composition reads the text `fetchReported` has just handed to `DocumentSource`. It then decides whether the change can reach an open loom. A changed loom the cache holds can, since some composition read it. A changed loom the cache does not hold cannot, since no composition holds its old text. A new loom can, because the next composition finds it when it lists the corpus, and an anchor that named nothing may now resolve. A deleted loom always counts, because Volar may still hold its script. `rereadLoom` returns the change when it counts, and nothing otherwise. It names a loom by the location the `WorkspaceSource` service's `locationOf` method gives the loom's address, as the language plugin does, so both evict the same entry of the build cache. Every crossing from an address to a location goes through that method, and every crossing back through `uriOf`. Two rules about folders belong to the source as well. The function `workspaceFor` finds a loom's workspace through the source's `workspaceOf` method, which on a disk climbs to the nearest workspace above the loom. The function `savedLooms` learns when a loom was last saved through the source's `savedAt` reader.
 
 =>
 
@@ -931,14 +937,14 @@ An edit in the editor is different, because Volar has already begun. Loom's own 
 =>
 
 const refreshEverything = (server: LanguageServer): void =>
-  failureIgnored(server.languageFeatures.requestRefresh(false))
+  failureIgnored(() => server.languageFeatures.requestRefresh(false))
 
 export const refreshDecorations = (server: LanguageServer): void => {
   const supported = server.initializeParams.capabilities.workspace
   if (supported?.semanticTokens?.refreshSupport === true)
-    failureIgnored(server.connection.languages.semanticTokens.refresh())
+    failureIgnored(() => server.connection.languages.semanticTokens.refresh())
   if (supported?.inlayHint?.refreshSupport === true)
-    failureIgnored(server.connection.languages.inlayHint.refresh())
+    failureIgnored(() => server.connection.languages.inlayHint.refresh())
 }
 
 const reproject = (
@@ -1037,7 +1043,7 @@ const watchLooms = (
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
-  failureIgnored(server.fileWatcher.watchFiles(['**/*.loom']))
+  failureIgnored(() => server.fileWatcher.watchFiles(['**/*.loom']))
   const seen = run.runSync(Ref.make<ReadonlyMap<string, string>>(new Map()))
   server.documents.onDidChangeContent(({ document }) => {
     run.runSync(recordEdit(edited, URI.parse(document.uri)))
@@ -1121,7 +1127,7 @@ const watchRelations = (
   server: LanguageServer,
   reprojecting: Semaphore.Semaphore,
 ): void => {
-  failureIgnored(server.fileWatcher.watchFiles(['**/.loom/relations.lock']))
+  failureIgnored(() => server.fileWatcher.watchFiles(['**/.loom/relations.lock']))
   server.fileWatcher.onDidChangeWatchedFiles(
     ({ changes }) =>
       void run.runFork(

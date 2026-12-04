@@ -13,6 +13,7 @@ import {
   Option,
   Schema,
   Ref,
+  Result,
   Scheduler,
   type Scope,
   Semaphore,
@@ -83,8 +84,11 @@ import {
 
 const lineFor = (failure: LoomFailure): string => lineOf(describe(failure))
 
-const failureIgnored = (asked: unknown): void =>
-  void Promise.resolve(asked).catch(() => undefined)
+const failureIgnored = (asking: () => unknown): void =>
+  Result.match(Result.try(asking), {
+    onFailure: () => undefined,
+    onSuccess: (asked) => void Promise.resolve(asked).catch(() => undefined),
+  })
 
 const serverLogger = Logger.make((logged: Logger.Options<unknown>) =>
   Logger.defaultLogger.log(
@@ -390,7 +394,9 @@ export const clearAndRefresh = (server: LanguageServer): void => {
   server.documents
     .all()
     .forEach((document) =>
-      failureIgnored(server.connection.sendDiagnostics({ uri: document.uri, diagnostics: [] })),
+      failureIgnored(() =>
+        server.connection.sendDiagnostics({ uri: document.uri, diagnostics: [] }),
+      ),
     )
   refreshEverything(server)
 }
@@ -462,7 +468,7 @@ const watchConfigs = (
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
-  failureIgnored(
+  failureIgnored(() =>
     server.fileWatcher.watchFiles([
       '**/.loom/config.yaml',
       '**/tsconfig.json',
@@ -632,14 +638,14 @@ const reprojectWorkspace = (
   )
 
 const refreshEverything = (server: LanguageServer): void =>
-  failureIgnored(server.languageFeatures.requestRefresh(false))
+  failureIgnored(() => server.languageFeatures.requestRefresh(false))
 
 export const refreshDecorations = (server: LanguageServer): void => {
   const supported = server.initializeParams.capabilities.workspace
   if (supported?.semanticTokens?.refreshSupport === true)
-    failureIgnored(server.connection.languages.semanticTokens.refresh())
+    failureIgnored(() => server.connection.languages.semanticTokens.refresh())
   if (supported?.inlayHint?.refreshSupport === true)
-    failureIgnored(server.connection.languages.inlayHint.refresh())
+    failureIgnored(() => server.connection.languages.inlayHint.refresh())
 }
 
 const reproject = (
@@ -722,7 +728,7 @@ const watchLooms = (
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
-  failureIgnored(server.fileWatcher.watchFiles(['**/*.loom']))
+  failureIgnored(() => server.fileWatcher.watchFiles(['**/*.loom']))
   const seen = run.runSync(Ref.make<ReadonlyMap<string, string>>(new Map()))
   server.documents.onDidChangeContent(({ document }) => {
     run.runSync(recordEdit(edited, URI.parse(document.uri)))
@@ -796,7 +802,7 @@ const watchRelations = (
   server: LanguageServer,
   reprojecting: Semaphore.Semaphore,
 ): void => {
-  failureIgnored(server.fileWatcher.watchFiles(['**/.loom/relations.lock']))
+  failureIgnored(() => server.fileWatcher.watchFiles(['**/.loom/relations.lock']))
   server.fileWatcher.onDidChangeWatchedFiles(
     ({ changes }) =>
       void run.runFork(

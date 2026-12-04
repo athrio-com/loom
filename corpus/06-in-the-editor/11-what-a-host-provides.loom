@@ -397,7 +397,7 @@ import type { Hosted } from './HostContract'
 
 ## What a host fills in
 
-A host fills in the shapes of the chapter "Where a workspace is kept". Its storage is a `HostStorage`, two effects that give a workspace's data and a loom's text. Its rule is a `LocationRule`, which names a location's workspace and crosses between a loom's location and its address. The host keys each loom by the location its rule gives for the loom's address, since that is the location an editor's address comes back as. The source refuses a workspace keyed any other way. A workspace arrives as a `WorkspaceData` value: its configuration and its relations as plain data, and the text of every loom.
+A host fills in the shapes of the chapter "Where a workspace is kept". Its storage is a `HostStorage`, two effects that give a workspace's data and a loom's text. Its rule is a `LocationRule`, which names a location's workspace and crosses between a loom's location and its address. The host keys each workspace and each loom by the location its rule gives for the workspace's or the loom's address. That is the location an editor's address comes back as, and the one the server asks storage for. The source refuses a workspace that keys a loom any other way. A workspace arrives as a `WorkspaceData` value: its configuration and its relations as plain data, and the text of every loom.
 
 An effect of the storage fails with a `ReadError`, the failure Loom gives a read that could not finish. A host makes one from the path it could not read and the cause. The interface `ReadError` is the failure's shape, and the constructor of the same name is Loom's own, so the failure a host makes is the one Loom expects.
 
