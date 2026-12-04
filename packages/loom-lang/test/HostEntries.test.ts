@@ -2,6 +2,7 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import {
   Array,
+  Deferred,
   Effect,
   Exit,
   Layer,
@@ -32,6 +33,7 @@ import {
   createMessageConnection,
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
+import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
 import { loadedInPage, reachedIn } from './browser/bundle'
 import {
   bundledForPage,
@@ -548,32 +550,40 @@ interface HeldHere {
   readonly answered: Ref.Ref<ReadonlyArray<string>>
 }
 
-const servedHere: Effect.Effect<HeldHere, never, Scope.Scope> = Effect.gen(function* () {
-  const channel = yield* Effect.sync(() => new MessageChannel())
-  const scope = yield* Scope.make()
-  const held = yield* Ref.make<ReadonlyMap<Location, WorkspaceData>>(
-    new Map(Object.entries(heldIn({ book }))),
-  )
-  yield* Layer.build(Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none)).pipe(
-    Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
-    Scope.provide(scope),
-  )
-  const answered = yield* Ref.make<ReadonlyArray<string>>([])
-  yield* Stream.fromEventListener<MessageEvent<{ readonly id?: unknown }>>(channel.port1, 'message').pipe(
-    Stream.map((event) => event.data.id),
-    Stream.filter((id): id is string => typeof id === 'string'),
-    Stream.runForEach((id) => Ref.update(answered, (ids) => [...ids, id])),
-    Effect.forkScoped,
-  )
-  const connection = yield* Effect.sync(() =>
-    createMessageConnection(
-      new BrowserMessageReader(channel.port1),
-      new BrowserMessageWriter(channel.port1),
-    ),
-  )
-  yield* Effect.promise(() => greeted(connection, [folderOf('book')]))
-  return { port: channel.port2, scope, connection, answered }
-})
+const servedHere = (
+  declared: WorkspaceClientCapabilities = {},
+): Effect.Effect<HeldHere, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const channel = yield* Effect.sync(() => new MessageChannel())
+    const scope = yield* Scope.make()
+    const held = yield* Ref.make<ReadonlyMap<Location, WorkspaceData>>(
+      new Map(Object.entries(heldIn({ book }))),
+    )
+    yield* Layer.build(
+      Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none),
+    ).pipe(
+      Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
+      Scope.provide(scope),
+    )
+    const answered = yield* Ref.make<ReadonlyArray<string>>([])
+    yield* Stream.fromEventListener<MessageEvent<{ readonly id?: unknown }>>(
+      channel.port1,
+      'message',
+    ).pipe(
+      Stream.map((event) => event.data.id),
+      Stream.filter((id): id is string => typeof id === 'string'),
+      Stream.runForEach((id) => Ref.update(answered, (ids) => [...ids, id])),
+      Effect.forkScoped,
+    )
+    const connection = yield* Effect.sync(() =>
+      createMessageConnection(
+        new BrowserMessageReader(channel.port1),
+        new BrowserMessageWriter(channel.port1),
+      ),
+    )
+    yield* Effect.promise(() => greeted(connection, [folderOf('book')], declared))
+    return { port: channel.port2, scope, connection, answered }
+  })
 
 const delivered = (port: MessagePort, message: unknown): boolean =>
   port.dispatchEvent(new MessageEvent('message', { data: message }))
@@ -597,13 +607,18 @@ const rejectionsHeard: Effect.Effect<Ref.Ref<ReadonlyArray<unknown>>, never, Sco
     }),
   )
 
+const refreshing: WorkspaceClientCapabilities = {
+  semanticTokens: { refreshSupport: true },
+  inlayHint: { refreshSupport: true },
+}
+
 describe('a closed server', () => {
   it.effect(
     'handles no message it had read but not yet handled',
     () =>
       Effect.gen(function* () {
-        const closing = yield* servedHere
-        const staying = yield* servedHere
+        const closing = yield* servedHere()
+        const staying = yield* servedHere()
         const queued = Array.range(1, 20).map((n) => ({
           jsonrpc: '2.0',
           id: `queued-${n}`,
@@ -631,12 +646,53 @@ describe('a closed server', () => {
     () =>
       Effect.gen(function* () {
         const rejected = yield* rejectionsHeard
-        const closing = yield* servedHere
+        const closing = yield* servedHere()
         const greeting = locationIn('book', 'corpus/greeting.loom')
         yield* Effect.promise(() =>
           opened(closing.connection, greeting, book.looms['corpus/greeting.loom']),
         )
         yield* Effect.promise(() => closing.connection.sendRequest('loom/contents'))
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
+
+  it.effect(
+    'leaves nothing to reject when Volar asks for a refresh after it has closed',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere(refreshing)
+        yield* Effect.promise(() =>
+          closing.connection.sendNotification('workspace/didChangeConfiguration', { settings: {} }),
+        )
+        yield* Effect.promise(() => closing.connection.sendRequest('loom/contents'))
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
+
+  it.effect(
+    'leaves nothing to reject when a refresh still waits for its answer',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere(refreshing)
+        const asked = yield* Deferred.make<void>()
+        yield* Effect.sync(() =>
+          closing.connection.onRequest('workspace/semanticTokens/refresh', () => {
+            Deferred.doneUnsafe(asked, Exit.void)
+            return new Promise<null>(() => undefined)
+          }),
+        )
+        yield* Effect.promise(() =>
+          closing.connection.sendNotification('workspace/didChangeConfiguration', { settings: {} }),
+        )
+        yield* Deferred.await(asked)
         yield* Scope.close(closing.scope, Exit.void)
         yield* Effect.sleep('500 millis')
         expect(yield* Ref.get(rejected)).toEqual([])

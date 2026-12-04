@@ -1,4 +1,4 @@
-import { Effect, type Layer, type Scope } from 'effect'
+import type { Effect, Layer, Scope } from 'effect'
 import type {
   Hosted,
   LanguageServices,
@@ -30,7 +30,7 @@ export const LanguageServicesFromStore: Layer.Layer<LanguageServices> = presente
 export const TropeShelfFromStore: Layer.Layer<TropeShelf> = presented(Shelf.TropeShelfFromStore)
 
 export const serveOverStdio: Effect.Effect<void, never, Hosted | Scope.Scope> = presentedEffect(
-  Effect.suspend(() => serve(Machine.connectionOverStdio())),
+  serve(Machine.connectionOverStdio),
 )
 
 export const serveOnMachine: Effect.Effect<never> = Machine.serveOnMachine

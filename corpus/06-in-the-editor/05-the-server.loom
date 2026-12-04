@@ -6,7 +6,7 @@ Language: TypeScript
 
 # The language server
 
-The Loom language server is one Effect, `serve`. It takes a connection, the channel an editor speaks the Language Server Protocol over, and it runs in a scope its host gives it. As it starts, it builds its own services into that scope: its compiler, its formatter, the texts it holds, and the caches beneath them. Every piece of work it starts, it forks into the same scope. The host ends the server by closing the scope, and then nothing of the server runs on. The chapter "What a host provides" names the seven services the host lends the server, such as the source that keeps the looms.
+The Loom language server is one Effect, `serve`. It answers an editor over a connection, the channel the editor speaks the Language Server Protocol over. Its host makes the connection, and gives the server a scope to run in. As it starts, the server builds its own services into that scope: its compiler, its formatter, the texts it holds, and the caches beneath them. Every piece of work it starts, it forks into the same scope. The host ends the server by closing the scope. From then on the server handles no message, and no piece of its work runs on. The chapter "What a host provides" names the seven services the host lends the server, such as the source that keeps the looms.
 
 On `initialize` the server opens every workspace the editor names as a folder, and collects the plugins of the first. It opens each workspace the editor adds later as well. It needs no compiler to start. A project's TypeScript is found, or fetched, the first time that project asks. From then on it serves every loom with the plugins of the loom's own workspace. It collects them the first time it meets a loom there, and again whenever that workspace's configuration changes. It also rereads a chapter whenever the chapter changes in storage while the editor has it closed, and whenever the editor closes it without saving, so an open loom never answers from text the chapter no longer holds.
 
@@ -14,11 +14,11 @@ Any editor that speaks the Language Server Protocol can start the server. VS Cod
 
 ## Imports
 
-The server is built from Volar's language-server toolkit. From the toolkit it takes the environment a language service runs in, and the types of a connection, a server, a project, a service plugin, the parameters of an `initialize` request, the answer to it, a file the editor reports changed, and the language whose scripts a project projects. From the protocol the toolkit speaks it takes `FileChangeType`, which says whether a reported file was created, changed, or deleted, and `ResponseError` and `LSPErrorCodes`, which carry the answer to a request that failed, with the types of a workspace edit, a document's edit, and a file to create, which the answer to an edit takes. From Volar's language service it takes what a project is built from: `createLanguage`, which registers a project's scripts, `createUriMap`, which keys them, and `createLanguageService`, which runs the service plugins over them, with the types of a language service and of the snapshot a script holds.
+The server is built from Volar's language-server toolkit. From the toolkit it takes the environment a language service runs in, and the types of a connection, the options a connection is made with, a server, a project, a service plugin, the parameters of an `initialize` request, the answer to it, a file the editor reports changed, and the language whose scripts a project projects. From the protocol the toolkit speaks it takes `FileChangeType`, which says whether a reported file was created, changed, or deleted, and `ResponseError` and `LSPErrorCodes`, which carry the answer to a request that failed, with the types of a workspace edit, a document's edit, and a file to create, which the answer to an edit takes. From Volar's language service it takes what a project is built from: `createLanguage`, which registers a project's scripts, `createUriMap`, which keys them, and `createLanguageService`, which runs the service plugins over them, with the types of a language service and of the snapshot a script holds.
 
 It imports `LoomCompiler`, the projector and cache each server builds, with the `SummaryEdit` that keeps a chapter box in step, and `LoomFormatter`, which formats a file, with the `DocumentSource` they read through, and the two halves this module registers, `loomLanguagePlugin` and `loomServicePlugins`, with the `ServerRun` both run their effects through. The `LanguagePackages` and `TropePackages` services join the compiler in each server. From the workspace source come the `WorkspaceSource` service, which fetches a workspace's looms, and the `Workspace` its `open` method hands over. The chapter "What a host provides" gives the other services a host lends: the `ServerFiles`, the `TypeScriptCompilers`, and the `LanguageServices`, with `Hosted`, the type that names all seven. The type `TableOfContents` is what the server answers a request for a workspace's books with. The outline gives the `Outline`, the `Concepts`, and the `Types` the server answers with, the core's types, `coreTypes`, for a workspace with no place, and the failure `NoSuchLoom`. The edits give `LoomIntentSchema`, which reads an intent, with the failures an edit may meet, and the compiler gives the `EditAnswer` its verb `edit` answers with. The failure catalog gives `inWords`, a failure as an `Error` carrying its line.
 
-Effect's `Schema` reads the parameters of a request, `Option` carries a workspace that may not be there, and `Data` types the failure of a request. A `Result` holds what asking for a request gave, or what the asking threw. A `Cache` holds what the server builds for each workspace, a `Duration` says how long it keeps an entry, an `Exit` tells an entry that failed, and the `Array` module gathers across them. A `Semaphore` holds back a request while the server reprojects the open looms, and a `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. The `Scheduler` module keeps a fiber that builds from yielding. A `Scope` is how long a server lives, and a `FiberSet` holds every fiber the server forks into it. A `Source` is what the compiler reads a loom's text through. The function `stringSnapshot` turns a loom's text into the snapshot a script holds. A `URI` is the address Volar names a document by, and the class parses the addresses the editor reports.
+Effect's `Schema` reads the parameters of a request, `Option` carries a workspace that may not be there, and `Data` types the failure of a request. A `Result` holds what asking for a request gave, or what the asking threw. A `Cache` holds what the server builds for each workspace, a `Duration` says how long it keeps an entry, an `Exit` tells an entry that failed, and the `Array` module gathers across them. A `Semaphore` holds back a request while the server reprojects the open looms, and a `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. The `Scheduler` module keeps a fiber that builds from yielding. A `Scope` is how long a server lives, and its state tells whether it has begun to close. A `FiberSet` holds every fiber the server forks into the scope. A `Source` is what the compiler reads a loom's text through. The function `stringSnapshot` turns a loom's text into the snapshot a script holds. A `URI` is the address Volar names a document by, and the class parses the addresses the editor reports.
 
 =>
 
@@ -45,6 +45,7 @@ import {
 } from 'effect'
 import type {
   Connection,
+  ConnectionOptions,
   CreateFile,
   FileEvent,
   InitializeParams,
@@ -116,7 +117,7 @@ The second way is the answer to a request, and the third is a language's package
 
 A step that meets a failure the server goes on after logs the error itself as a warning, as the loader does for a language's package that does not load. The logger `serverLogger` words such a message. It finds the failure with the catalog's function `failureIn` and hands Effect's own logger the failure's line in its place. Every other message goes through unchanged.
 
-Some failures the server tells no one. It asks Volar and the editor for things it never waits on: a refresh of what the editor shows, a watch on files, and a clearing of the diagnostics on screen. Each request gives a promise, and the promise may fail. An editor may refuse a request. A server may close while the promise waits, and the promise then fails on a connection already disposed. A failure that nothing handles is not harmless. Bun ends a worker over one, and a browser logs it. A request may also fail before it gives any promise. A send over a connection the editor has already closed throws at once, and would end the step that sent it. So the server hands every such request to `failureIgnored` as a function that asks for it. The function drops whatever failure the asking ends in, whether it throws or gives a promise that fails. The asking may give anything, because the protocol library types some requests as giving nothing, though each gives a promise.
+Some failures the server tells no one. It asks Volar and the editor for things it never waits on: a refresh of what the editor shows, a watch on files, and a clearing of the diagnostics on screen. Each request gives a promise, and the promise may fail. The editor may refuse the request, and a message may fail to reach the editor at all. A failure that nothing handles is not harmless. Bun ends a worker over one, and a browser logs it. A request may also fail before it gives any promise. A send over a connection the editor has already closed throws at once, and would end the step that sent it. So the server hands every such request to `failureIgnored` as a function that asks for it. The function drops whatever failure the asking ends in, whether it throws or gives a promise that fails. The asking may give anything, because the protocol library types some requests as giving nothing, though each gives a promise.
 
 =>
 
@@ -571,9 +572,9 @@ A configuration is kept in more places than the server's own caches. A source ov
 
 The function `reconfigure` rebuilds and closes every workspace a batch of changes names. It then calls `clearAndRefresh`, which clears the diagnostics on screen and has every open loom checked again with the services its workspace now has.
 
-Volar clears the diagnostics itself when a refresh asks it to, but late. It first waits a quarter of a second, on a timer of its own that nothing can stop. Then it sends the clearing straight over the connection. A host may close the server inside that quarter of a second. Closing the server disposes its connection, so Volar's late send fails. Nothing in Volar handles that failure.
+Volar clears the diagnostics itself when a refresh asks it to, but late, and not always. It waits a quarter of a second before it acts on a refresh. A refresh asked in that time replaces the one that waits. The later refresh clears only if it was asked to. A refresh that clears nothing, such as the one Volar asks itself when the editor's settings change, would then drop the clearing. The diagnostics the old services found would stay on screen until a check of each loom replaced them.
 
-So `clearAndRefresh` sends the clearing itself, at once, for every document the editor has open. The function runs only inside a step of the server's work. A closed server runs no step, so no clearing outlives the server. The refresh the function then asks of Volar clears nothing. It asks through `refreshEverything`, which the section "A chapter changes behind the editor's back" describes. Volar's check of an open loom first waits on the server for the loom's language service. That wait never ends once the server has closed, as the section "The program" describes. So the check never reaches the connection.
+So `clearAndRefresh` sends the clearing itself, at once, for every document the editor has open. The refresh it then asks of Volar clears nothing. It asks through `refreshEverything`, which the section "A chapter changes behind the editor's back" describes.
 
 A `tsconfig.json` or a `jsconfig.json` changes no service, but it may change the compiler options a TypeScript 6 program checks with, which the TypeScript service read when it built the program. A `package.json` may change the compiler itself. Installing TypeScript into a project rewrites its `package.json`, and the TypeScript service chose each project's compiler when it first met the project, so a project that installs TypeScript after the editor opened it would keep the TypeScript 7 Loom fetched.
 
@@ -1603,25 +1604,6 @@ export type Served = Hosted | Layer.Success<typeof ServerServices> | Scope.Scope
 
 Volar calls the server from outside any effect. It asks for a projection synchronously, it waits on a promise for a language service, and it reports a change through a callback. So the server builds `run`, its own way to run an effect among the services it reads. The type `ServerRun` of the chapter "The language plugin" gives its shape. Its `runSync` and `runSyncExit` run an effect in one synchronous piece, for Volar's synchronous hooks. Its `runPromise` and `runFork` start a fiber, and they keep every fiber they start in `fibers`, a set of fibers that the server's scope owns. Closing the scope interrupts every fiber in the set, and a set already closed starts no fiber at all. So no pass of an ended server runs on, whether it was waiting on storage, on a semaphore, or on a timer.
 
-The scope closes in three steps, in the reverse of the order the server registers them. It disposes the connection first, which empties the queue of messages read and not yet handled, so a message that arrived before the end is never answered. It interrupts the fibers next. Last, it disposes the language service of every project the server built, through `disposeProjects`, which hands each project to `disposeProject`, so a service that started a process of its own, such as TypeScript 7's server, stops with it. The `initialize` handler builds the projects, so the server keeps them in `held`, a reference that holds nothing until the handler fills it.
-
-=>
-
-type Held = Ref.Ref<Option.Option<Cache.Cache<string, LanguageServerProject>>>
-
-const disposeProjects = (held: Held): Effect.Effect<void> =>
-  Ref.get(held).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed<ReadonlyArray<LanguageServerProject>>([]),
-        onSome: (projects) => Cache.values(projects),
-      }),
-    ),
-    Effect.flatMap((all) => Effect.forEach(all, disposeProject, { discard: true })),
-  )
-
-~
-
 A promise that `runPromise` gives settles when its fiber ends, with one exception. Volar waits on some of these promises and handles no failure of theirs. Its push of a loom's diagnostics, for one, awaits the loom's language service and catches nothing. When the scope interrupts the fiber behind such a promise, a rejection would reach the host's thread with nothing to handle it. Bun ends a worker over a rejection nobody handled, and a browser reports one as an error. So a promise whose fiber ends by interruption alone never settles, as the function `promiseOver` makes it. The server that would have used the answer has ended, so nothing is left waiting on the promise.
 
 =>
@@ -1638,6 +1620,40 @@ const promiseOver =
         }),
       ),
     )
+
+~
+
+The connection ends with the scope as well, and the server never disposes it. Disposing a connection fails every request that still waits for an answer, and makes every later send throw at once. Volar sends requests of its own that it never waits on. It handles no failure of theirs. When the editor's settings change, for one, Volar waits a quarter of a second, then asks the editor to refresh the colours and the hints it shows. A host may close the server inside that quarter of a second, or while such a request still waits for the editor's answer. A disposed connection would then fail the request. The failure would reach the host's thread with nothing to handle it, as the rejection of an interrupted fiber's promise would.
+
+So the server makes its connection with the options that `optionsWithin` gives for its scope. Their message strategy decides what becomes of each message the connection reads. While the scope is open, the strategy hands the message to its handler. Once the scope has begun to close, the strategy drops it. A message the server read before the end and has not yet handled is dropped too, so it is never answered. The editor's answer to a request is a message like any other. So a request that waits at the end, or that Volar sends after it, goes unanswered. Nothing refuses it either, and its promise never settles. A send after the end still goes out over the channel, and nothing waits for its answer.
+
+=>
+
+const optionsWithin = (scope: Scope.Scope): ConnectionOptions => ({
+  messageStrategy: {
+    handleMessage: (message, handle) =>
+      scope.state._tag === 'Closed' ? undefined : handle(message),
+  },
+})
+
+~
+
+In all, the scope closes in three steps. The connection ends first, as the scope begins to close. Then the scope runs the two steps the server registers with it, in the reverse of the order the server registers them. It interrupts the fibers first. Last, it disposes the language service of every project the server built, through `disposeProjects`, which hands each project to `disposeProject`. A service that started a process of its own, such as TypeScript 7's server, stops with it. The `initialize` handler builds the projects, so the server keeps them in `held`, a reference that holds nothing until the handler fills it.
+
+=>
+
+type Held = Ref.Ref<Option.Option<Cache.Cache<string, LanguageServerProject>>>
+
+const disposeProjects = (held: Held): Effect.Effect<void> =>
+  Ref.get(held).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed<ReadonlyArray<LanguageServerProject>>([]),
+        onSome: (projects) => Cache.values(projects),
+      }),
+    ),
+    Effect.flatMap((all) => Effect.forEach(all, disposeProject, { discard: true })),
+  )
 
 ~
 
@@ -1960,19 +1976,22 @@ const initialize = (
 
 ~
 
-The function `servedOver` is the server over one connection, once its own services are built. It takes `fibers`, the set every forked pass joins, and registers the steps that close the scope. It builds `run` over the services it reads and over `fibers`. It asks the host's `ServerFiles` service for Volar's server over the connection, and hands the `initialize` request to `initialize`. The `initialized` notification lets Volar set its project up, and a `shutdown` request lets Volar reload it. Then the server listens.
+The function `servedOver` is the server, once its own services are built. It registers the steps that close the scope, and makes `fibers`, the set every forked pass joins. It reads the scope it runs in through Effect's `scope`. It makes its connection with the options `optionsWithin` gives for that scope, through `connectionWith`, the function the host hands `serve`. It builds `run` over the services it reads and over `fibers`. It asks the host's `ServerFiles` service for Volar's server over the connection, and hands the `initialize` request to `initialize`. The `initialized` notification lets Volar set its project up, and a `shutdown` request lets Volar reload it. Then the server listens.
 
-The effect `serve` is the whole server. It builds `ServerServices` fresh in the scope it is handed, and runs `servedOver` among them. It returns once the server listens, and the server goes on answering until its scope closes.
+The effect `serve` is the whole server. Only its host knows the channel its editor speaks over. So the host hands `serve` the function `connectionWith`, which makes a connection over that channel with the options it is given. The effect builds `ServerServices` fresh in the scope it is handed, and runs `servedOver` among them. It returns once the server listens, and the server goes on answering until its scope closes.
 
 =>
 
-const servedOver = (connection: Connection): Effect.Effect<void, never, Served> =>
+const servedOver = (
+  connectionWith: (options: ConnectionOptions) => Connection,
+): Effect.Effect<void, never, Served> =>
   Effect.gen(function* () {
     const files = yield* ServerFiles
     const held: Held = yield* Ref.make(Option.none<Cache.Cache<string, LanguageServerProject>>())
     yield* Effect.addFinalizer(() => disposeProjects(held))
     const fibers = yield* FiberSet.make()
-    yield* Effect.addFinalizer(() => Effect.sync(() => connection.dispose()))
+    const scope = yield* Effect.scope
+    const connection = yield* Effect.sync(() => connectionWith(optionsWithin(scope)))
     const context = yield* Effect.context<Served>()
     const runFork = yield* FiberSet.runtime(fibers)<Served>()
     const run: ServerRun<Served> = {
@@ -1990,9 +2009,11 @@ const servedOver = (connection: Connection): Effect.Effect<void, never, Served> 
     })
   })
 
-export const serve = (connection: Connection): Effect.Effect<void, never, Hosted | Scope.Scope> =>
+export const serve = (
+  connectionWith: (options: ConnectionOptions) => Connection,
+): Effect.Effect<void, never, Hosted | Scope.Scope> =>
   Layer.build(Layer.fresh(ServerServices)).pipe(
-    Effect.flatMap((own) => servedOver(connection).pipe(Effect.provide(own))),
+    Effect.flatMap((own) => servedOver(connectionWith).pipe(Effect.provide(own))),
   )
 
 ## What the compilers draw on
@@ -3586,7 +3607,7 @@ The fifth case builds a workspace's project over an editor that has nothing open
 
 The sixth case refreshes an editor's decorations after an edit. `editorThat` is a stand-in server that lists what it asks its editor for. An editor that declares the refresh requests for semantic tokens and for inlay hints is asked for both, and Volar is never asked to refresh, since that would start the check of every open loom over. An editor that declares neither is asked for nothing.
 
-The seventh case clears what an editor shows before a refresh. `editorShowing` is a stand-in server whose editor has the given looms open. It lists the diagnostics it sends the editor, and the refreshes it asks of Volar. The server must clear the diagnostics of each open loom itself. It must ask Volar for one refresh that clears nothing, since Volar's own clearing comes a quarter of a second late, when the server may have closed.
+The seventh case clears what an editor shows before a refresh. `editorShowing` is a stand-in server whose editor has the given looms open. It lists the diagnostics it sends the editor, and the refreshes it asks of Volar. The server must clear the diagnostics of each open loom itself. It must ask Volar for one refresh that clears nothing, since Volar's own clearing comes a quarter of a second late, and a later refresh may drop it.
 
 =>
 

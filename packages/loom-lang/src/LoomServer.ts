@@ -21,6 +21,7 @@ import {
 } from 'effect'
 import type {
   Connection,
+  ConnectionOptions,
   CreateFile,
   FileEvent,
   InitializeParams,
@@ -1192,19 +1193,6 @@ const ServerServices = Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).p
 
 export type Served = Hosted | Layer.Success<typeof ServerServices> | Scope.Scope
 
-type Held = Ref.Ref<Option.Option<Cache.Cache<string, LanguageServerProject>>>
-
-const disposeProjects = (held: Held): Effect.Effect<void> =>
-  Ref.get(held).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed<ReadonlyArray<LanguageServerProject>>([]),
-        onSome: (projects) => Cache.values(projects),
-      }),
-    ),
-    Effect.flatMap((all) => Effect.forEach(all, disposeProject, { discard: true })),
-  )
-
 const promiseOver =
   (runFork: ServerRun<Served>['runFork']): ServerRun<Served>['runPromise'] =>
   (effect) =>
@@ -1217,6 +1205,26 @@ const promiseOver =
         }),
       ),
     )
+
+const optionsWithin = (scope: Scope.Scope): ConnectionOptions => ({
+  messageStrategy: {
+    handleMessage: (message, handle) =>
+      scope.state._tag === 'Closed' ? undefined : handle(message),
+  },
+})
+
+type Held = Ref.Ref<Option.Option<Cache.Cache<string, LanguageServerProject>>>
+
+const disposeProjects = (held: Held): Effect.Effect<void> =>
+  Ref.get(held).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed<ReadonlyArray<LanguageServerProject>>([]),
+        onSome: (projects) => Cache.values(projects),
+      }),
+    ),
+    Effect.flatMap((all) => Effect.forEach(all, disposeProject, { discard: true })),
+  )
 
 export class NoWorkspaceNamed extends Data.TaggedError('NoWorkspaceNamed')<{}> {}
 
@@ -1485,13 +1493,16 @@ const initialize = (
     )
   }).pipe(Effect.mapError(inWords))
 
-const servedOver = (connection: Connection): Effect.Effect<void, never, Served> =>
+const servedOver = (
+  connectionWith: (options: ConnectionOptions) => Connection,
+): Effect.Effect<void, never, Served> =>
   Effect.gen(function* () {
     const files = yield* ServerFiles
     const held: Held = yield* Ref.make(Option.none<Cache.Cache<string, LanguageServerProject>>())
     yield* Effect.addFinalizer(() => disposeProjects(held))
     const fibers = yield* FiberSet.make()
-    yield* Effect.addFinalizer(() => Effect.sync(() => connection.dispose()))
+    const scope = yield* Effect.scope
+    const connection = yield* Effect.sync(() => connectionWith(optionsWithin(scope)))
     const context = yield* Effect.context<Served>()
     const runFork = yield* FiberSet.runtime(fibers)<Served>()
     const run: ServerRun<Served> = {
@@ -1509,7 +1520,9 @@ const servedOver = (connection: Connection): Effect.Effect<void, never, Served> 
     })
   })
 
-export const serve = (connection: Connection): Effect.Effect<void, never, Hosted | Scope.Scope> =>
+export const serve = (
+  connectionWith: (options: ConnectionOptions) => Connection,
+): Effect.Effect<void, never, Hosted | Scope.Scope> =>
   Layer.build(Layer.fresh(ServerServices)).pipe(
-    Effect.flatMap((own) => servedOver(connection).pipe(Effect.provide(own))),
+    Effect.flatMap((own) => servedOver(connectionWith).pipe(Effect.provide(own))),
   )

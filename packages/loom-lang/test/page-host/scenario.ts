@@ -1,5 +1,6 @@
 import { Array, Option } from 'effect'
 import type { MessageConnection } from 'vscode-jsonrpc/browser'
+import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
 import type { CarriedTropes, Location, WorkspaceData } from '../../src/HostPage'
 import type { Served } from './HostedServers'
 
@@ -113,6 +114,7 @@ export const folderOf = (workspace: string): Folder => ({
 export const greeted = async (
   connection: MessageConnection,
   folders: ReadonlyArray<Folder>,
+  declared: WorkspaceClientCapabilities = {},
 ): Promise<void> => {
   connection.onRequest(() => null)
   connection.listen()
@@ -121,7 +123,11 @@ export const greeted = async (
     rootUri: null,
     workspaceFolders: folders,
     capabilities: {
-      workspace: { workspaceFolders: true, didChangeWatchedFiles: { dynamicRegistration: true } },
+      workspace: {
+        workspaceFolders: true,
+        didChangeWatchedFiles: { dynamicRegistration: true },
+        ...declared,
+      },
     },
   })
   await connection.sendNotification('initialized', {})

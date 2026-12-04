@@ -3,6 +3,7 @@ import {
   BrowserMessageReader,
   BrowserMessageWriter,
   type Connection,
+  type ConnectionOptions,
   createConnection,
 } from 'vscode-languageserver/browser'
 import { LanguageServices, ServerFiles, TypeScriptCompilers } from './HostServices'
@@ -15,5 +16,7 @@ export const PageKit = Layer.mergeAll(
   LoomDiskCache.none,
 )
 
-export const connectionOverPort = (port: MessagePort): Connection =>
-  createConnection(new BrowserMessageReader(port), new BrowserMessageWriter(port))
+export const connectionOverPort =
+  (port: MessagePort) =>
+  (options: ConnectionOptions): Connection =>
+    createConnection(new BrowserMessageReader(port), new BrowserMessageWriter(port), options)

@@ -8,7 +8,7 @@ Language: TypeScript
 
 Loom's language server never runs on its own. A host runs it. The `loom lsp` command is a host, and so is the VS Code extension, and so is an application that runs servers in a browser page. The host owns everything that lasts longer than one question: the text of every loom, the storage that keeps it, the editors that connect, and how long each server lives. Loom owns none of it. It answers questions about the looms its host shows it, and what it keeps between questions is a cache it may drop at any moment.
 
-The server is one Effect, `serve`, which the chapter "The language server" builds. It takes a connection, the channel an editor speaks the Language Server Protocol over, and it needs a scope, which decides how long the server lives. Everything the server builds lives in that scope: the texts it holds, its compiler, and every cache. The host ends the server by closing the scope. Closing it disposes the connection and interrupts every piece of work the server started, so nothing of an ended server runs on.
+The server is one Effect, `serve`, which the chapter "The language server" builds. The host makes the server's connection, the channel an editor speaks the Language Server Protocol over. It also gives the server a scope, which decides how long the server lives. Everything the server builds lives in that scope: the texts it holds, its compiler, and every cache. The host ends the server by closing the scope. Closing it ends the connection and interrupts every piece of work the server started. An ended server handles no message, and nothing it leaves behind fails in the host's thread.
 
 Beside the connection and the scope, the server needs seven services, and the host provides each of them. This chapter names the seven. It then gives the two kits Loom carries for the hosts it knows, a program on a machine and a browser page, and the two entries a host imports them through. Last, it proves the page's entry through a page host of its own.
 
@@ -204,9 +204,11 @@ export const MachineKit = Layer.mergeAll(
 
 ~
 
-An editor on a machine speaks to the server over standard input and output, or over the channel Node opens to a parent process, and it names which on the server's command line, as `--stdio` or `--node-ipc`. The function `connectionFromCommandLine` makes the connection the command line names, through Volar's `createConnection`. It fails when the command line names none.
+An editor on a machine speaks to the server over standard input and output, or over the channel Node opens to a parent process, and it names which on the server's command line, as `--stdio` or `--node-ipc`. The function `connectionFromCommandLine` makes the connection the command line names. It fails when the command line names none.
 
-A host that starts Loom in a process of its own speaks to it over standard input and output, and may keep the process's other channels for itself. The channel Node opens to a parent process, for one, may carry the host's own messages. So the function `connectionOverStdio` makes a connection over standard input and output whatever the command line says. Volar's `createConnection` takes no streams, so this connection comes from the protocol's own library, with every feature the library proposes, as Volar's has.
+A host that starts Loom in a process of its own speaks to it over standard input and output, and may keep the process's other channels for itself. The channel Node opens to a parent process, for one, may carry the host's own messages. So the function `connectionOverStdio` makes a connection over standard input and output whatever the command line says.
+
+Each function makes its connection with the options the server hands it. The options end the connection when the server ends, as the section "The program" of the chapter "The language server" describes. Volar's own `createConnection` takes neither options nor streams. So both connections come from the protocol's own library, with every feature the library proposes, as Volar's has.
 
 Either connection keeps the hooks the protocol's library gives a process. It ends the process when the editor exits, when the editor closes the server's input, and when the editor's own process dies. It also sends whatever the program writes to the console to the editor's log, so no stray line breaks the protocol. One process serves one editor, so these hooks never reach a second server.
 
@@ -214,23 +216,26 @@ The effect `serveOnMachine` is the whole program on a machine. It serves over th
 
 =>
 
-export const connectionFromCommandLine = (): Connection => createConnection()
+export const connectionFromCommandLine = (options: ConnectionOptions): Connection =>
+  connectionOver(ProposedFeatures.all, options)
 
-export const connectionOverStdio = (): Connection =>
-  connectionOver(ProposedFeatures.all, process.stdin, process.stdout)
+export const connectionOverStdio = (options: ConnectionOptions): Connection =>
+  connectionOver(ProposedFeatures.all, process.stdin, process.stdout, options)
 
-export const serveOnMachine: Effect.Effect<never> = Effect.suspend(() =>
-  serve(connectionFromCommandLine()),
-).pipe(Effect.andThen(Effect.never), Effect.scoped, Effect.provide(MachineKit))
+export const serveOnMachine: Effect.Effect<never> = serve(connectionFromCommandLine).pipe(
+  Effect.andThen(Effect.never),
+  Effect.scoped,
+  Effect.provide(MachineKit),
+)
 
 ## What the machine kit draws on
 
-Effect gives the layers and the effect. Volar's toolkit for Node gives the connection over the channel a command line names, and the server that reads the disk. The protocol's library for Node gives the connection over the streams it is handed, with the features it proposes. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
+Effect gives the layers and the effect. Volar's toolkit for Node gives the server that reads the disk, and the types of a connection and of its options. The protocol's library for Node makes both connections, with the features it proposes. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
 
 =>
 
 import { Effect, Layer, Option } from 'effect'
-import { type Connection, createConnection, createServer } from '@volar/language-server/node'
+import { type Connection, type ConnectionOptions, createServer } from '@volar/language-server/node'
 import { createConnection as connectionOver, ProposedFeatures } from 'vscode-languageserver/node'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { ServerFiles, type ServerFilesApi } from './HostServices'
@@ -254,7 +259,7 @@ A browser page hosts its servers in a worker, a thread of the page's own, which 
 
 A page has no machine behind it, so four of the seven services have nothing to read. The `PageKit` layer provides those four: the `builtIn` language services, no TypeScript compilers, no files, and the build cache that keeps nothing, `LoomDiskCache.none`. The page's host provides the other three itself. It provides a source and its settings over the workspaces it keeps, as the section "A source over a host's storage" of the chapter "Where a workspace is kept" describes. It provides the tropes it carries, through the `carried` layer of the `TropeShelf` service.
 
-An editor in a page speaks to its server over a `MessagePort`, one end of a channel between two threads of a page. The function `connectionOverPort` makes the connection over such a port, through the reader and the writer the protocol's library gives a browser. It adds no hook of any kind. So a worker may host one server for each port, and close each server apart from the rest.
+An editor in a page speaks to its server over a `MessagePort`, one end of a channel between two threads of a page. The function `connectionOverPort` makes the connection over such a port, through the reader and the writer the protocol's library gives a browser, with the options the server hands it. It adds no hook of any kind. So a worker may host one server for each port, and close each server apart from the rest.
 
 =>
 
@@ -265,12 +270,14 @@ export const PageKit = Layer.mergeAll(
   LoomDiskCache.none,
 )
 
-export const connectionOverPort = (port: MessagePort): Connection =>
-  createConnection(new BrowserMessageReader(port), new BrowserMessageWriter(port))
+export const connectionOverPort =
+  (port: MessagePort) =>
+  (options: ConnectionOptions): Connection =>
+    createConnection(new BrowserMessageReader(port), new BrowserMessageWriter(port), options)
 
 ## What the page kit draws on
 
-Effect gives the layer. The protocol's library for a browser gives the connection over a port, with its reader and writer. The services and the empty cache come from this package.
+Effect gives the layer. The protocol's library for a browser gives the connection over a port, with its reader and writer, and the type of the options a connection is made with. The services and the empty cache come from this package.
 
 =>
 
@@ -279,6 +286,7 @@ import {
   BrowserMessageReader,
   BrowserMessageWriter,
   type Connection,
+  type ConnectionOptions,
   createConnection,
 } from 'vscode-languageserver/browser'
 import { LanguageServices, ServerFiles, TypeScriptCompilers } from './HostServices'
@@ -567,18 +575,18 @@ export const LanguageServicesFromStore: Layer.Layer<LanguageServices> = presente
 export const TropeShelfFromStore: Layer.Layer<TropeShelf> = presented(Shelf.TropeShelfFromStore)
 
 export const serveOverStdio: Effect.Effect<void, never, Hosted | Scope.Scope> = presentedEffect(
-  Effect.suspend(() => serve(Machine.connectionOverStdio())),
+  serve(Machine.connectionOverStdio),
 )
 
 export const serveOnMachine: Effect.Effect<never> = Machine.serveOnMachine
 
 ## What the machine's entry draws on
 
-Effect gives the effect and the types of a layer and a scope. The contract gives the names, and its own module gives `presented` and `presentedEffect`. The machine kit gives its layers, its connection and its program, and the modules of the compilers, the store's services and the store's tropes give theirs. The server gives `serve`.
+Effect gives the types of an effect, a layer and a scope. The contract gives the names, and its own module gives `presented` and `presentedEffect`. The machine kit gives its layers, its connection and its program, and the modules of the compilers, the store's services and the store's tropes give theirs. The server gives `serve`.
 
 =>
 
-import { Effect, type Layer, type Scope } from 'effect'
+import type { Effect, Layer, Scope } from 'effect'
 import type {
   Hosted,
   LanguageServices,
@@ -895,7 +903,7 @@ export const HostMessage = Data.taggedEnum<HostMessage>()
 
 The effect `served` is one server. It reads the workspaces of its `Serve` through the in-memory source, as the section "A source held in memory" of the chapter "Where a workspace is kept" describes, from `held`, a reference of the server's own. Beside that source it provides the page kit and the tropes the page carries. It serves the editor at the other end of the port, then waits for ever, so the server's scope stays open until something interrupts the server's fiber. Every server builds a source of its own, as the section "Nothing outlives a server" asks.
 
-The host keeps two maps of its servers, the `Servers`, each under the name the page gives a server. The map `running` is Effect's map of running fibers, a `FiberMap`. The map `kept` holds the reference each server's source reads. The effect `handled` answers one message. A `Serve` makes the server's reference, keeps it, and starts the server under its name. A `Keep` sets the data of one workspace in that reference, and the server's source reads it as it stands. A `Close` removes the server's fiber from its map, which interrupts the fiber and waits for it to end, and drops the server's reference. Interrupting the fiber closes the server's scope, so the server disposes its connection and its language services. A `Keep` and a `Close` each answer on their own port through `answered`, once they are done.
+The host keeps two maps of its servers, the `Servers`, each under the name the page gives a server. The map `running` is Effect's map of running fibers, a `FiberMap`. The map `kept` holds the reference each server's source reads. The effect `handled` answers one message. A `Serve` makes the server's reference, keeps it, and starts the server under its name. A `Keep` sets the data of one workspace in that reference, and the server's source reads it as it stands. A `Close` removes the server's fiber from its map, which interrupts the fiber and waits for it to end, and drops the server's reference. Interrupting the fiber closes the server's scope, which ends the server's connection and disposes its language services. A `Keep` and a `Close` each answer on their own port through `answered`, once they are done.
 
 The effect `hosting` hears the messages the page posts, one at a time and in order, through the `message` events of the worker's global scope. A worker has no process for a runtime to keep alive, so the host starts the effect with `Effect.runFork`, its runtime edge.
 
@@ -1182,7 +1190,7 @@ export const heldIn = (
 
 ## The questions an editor asks
 
-The function `greeted` greets a server with the workspaces it is handed, each a `Folder` with its address and its name, the way an editor does. It declares what an editor declares: that it keeps workspace folders, and that it watches the files a server asks it to. Volar listens for changed files only from an editor that watches them. The function answers every request the server sends back with nothing. The function `folderOf` gives the folder of a workspace beneath `address`, and the function `opened` tells a server that the editor opened a loom.
+The function `greeted` greets a server with the workspaces it is handed, each a `Folder` with its address and its name, the way an editor does. It declares what an editor declares: that it keeps workspace folders, and that it watches the files a server asks it to. Volar listens for changed files only from an editor that watches them. A caller may have it declare more about the workspace, in `declared`. The function answers every request the server sends back with nothing. The function `folderOf` gives the folder of a workspace beneath `address`, and the function `opened` tells a server that the editor opened a loom.
 
 The function `answersOf` opens the first chapter and asks the questions an editor asks about it: its problems, the place where a name in its code is defined, the explanation of the key a heading carries in braces, what those braces may hold, its outline, the books of the workspace, and the edit that retitles it. Its answers are an `Answers` value.
 
@@ -1203,6 +1211,7 @@ export const folderOf = (workspace: string): Folder => ({
 export const greeted = async (
   connection: MessageConnection,
   folders: ReadonlyArray<Folder>,
+  declared: WorkspaceClientCapabilities = {},
 ): Promise<void> => {
   connection.onRequest(() => null)
   connection.listen()
@@ -1211,7 +1220,11 @@ export const greeted = async (
     rootUri: null,
     workspaceFolders: folders,
     capabilities: {
-      workspace: { workspaceFolders: true, didChangeWatchedFiles: { dynamicRegistration: true } },
+      workspace: {
+        workspaceFolders: true,
+        didChangeWatchedFiles: { dynamicRegistration: true },
+        ...declared,
+      },
     },
   })
   await connection.sendNotification('initialized', {})
@@ -1455,12 +1468,13 @@ export const scenario = async (serve: Served, mermaid: string): Promise<Report> 
 
 ## What the questions draw on
 
-Effect gives `Array` and `Option`, to keep the links that name a target. The page's entry gives the shapes of a location, a workspace's data and the carried tropes, and the page's side gives the function that asks for a server. The protocol's library gives the type of a connection.
+Effect gives `Array` and `Option`, to keep the links that name a target. The page's entry gives the shapes of a location, a workspace's data and the carried tropes, and the page's side gives the function that asks for a server. The protocol's library gives the type of a connection, and the server's library gives the shape of what an editor declares about its workspace.
 
 =>
 
 import { Array, Option } from 'effect'
 import type { MessageConnection } from 'vscode-jsonrpc/browser'
+import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
 import type { CarriedTropes, Location, WorkspaceData } from '../../src/HostPage'
 import type { Served } from './HostedServers'
 
@@ -2099,15 +2113,19 @@ describe('two servers in one worker', () => {
 
 ## A closed server handles nothing it had queued
 
-A server reads each message as it arrives and puts it in a queue, which it works through one message at a time. The host closes a server by closing its scope, and the scope disposes the connection first, which empties the queue. So a message the server had read but not yet handled when its scope closed goes unhandled.
+A server reads each message as it arrives and puts it in a queue, which it works through one message at a time. The host closes a server by closing its scope. From the moment the scope begins to close, the connection hands no message on, as the section "The program" of the chapter "The language server" describes. So a message the server had read but not yet handled when its scope closed goes unhandled.
 
-The last case proves it in its own thread, which hosts two servers as a worker would. Only there can a case hand a server its messages all in one turn, so they all sit in the queue when the scope closes.
+The cases that prove it run in the suite's own thread, which hosts servers as a worker would. Only there can a case hand a server its messages all in one turn, so they all sit in the queue when the scope closes.
 
-The effect `servedHere` starts a server over a port of its own, inside a scope of the server's own, which the case closes. A layer that an effect is provided with lives only as long as the effect, and the effect `serveOverPort` ends as soon as the server listens. So the effect builds the host's layers into the server's scope, where they live as long as the server does. It greets the server, and notes the name of every answer that comes back in `answered`. The listener that notes them lasts as long as the case, not the server, so an answer a server gave after its scope closed would be noted too. A message dispatched to the server's port through `delivered` reaches the server at once. The effect `answeredAll` waits until a server has given a number of answers.
+The function `servedHere` starts a server over a port of its own, inside a scope of the server's own, which the case closes. A layer that an effect is provided with lives only as long as the effect, and the effect `serveOverPort` ends as soon as the server listens. So the function builds the host's layers into the server's scope, where they live as long as the server does. It greets the server through `greeted`, which also declares whatever `declared` holds about the workspace. It notes the name of every answer that comes back in `answered`. The listener that notes them lasts as long as the case, not the server, so an answer a server gave after its scope closed would be noted too. A message dispatched to the server's port through `delivered` reaches the server at once. The effect `answeredAll` waits until a server has given a number of answers.
 
-The case hands both servers the same twenty requests, and closes the first server's scope in the same turn. Effect's `PreventSchedulerYield` is set while it does, so its fiber cannot pause between the two. The second server answers all twenty, so the requests are ones a server answers. The first answers none.
+The first case hands two servers the same twenty requests, and closes the first server's scope in the same turn. Effect's `PreventSchedulerYield` is set while it does, so its fiber cannot pause between the two. The second server answers all twenty, so the requests are ones a server answers. The first answers none.
 
 A closed server leaves nothing behind to fail, either. Volar pushes a loom's problems to an editor a quarter of a second after the loom opens, and waits on the server for the loom's language service to do it. The second case opens a loom, waits for the answer to a request sent after it, so the server has handled the opening, and closes the server inside that quarter of a second. It notes every rejection that nothing handles through `rejectionsHeard`, and expects none half a second later, when Volar's push has come and gone.
+
+Volar also sends requests of its own, which it never waits on. When the editor's settings change, Volar waits a quarter of a second, then asks the editor to refresh the colours and the hints it shows, if the editor declares that it refreshes them on request. The constant `refreshing` declares both. The third case greets a server as such an editor, and tells the server that the editor's settings changed. It waits for the answer to a request sent after that, so the server has handled the change, and closes the server inside the quarter of a second. Volar's requests then come after the end, and the case expects no rejection half a second later.
+
+A request may also still wait for the editor's answer when the server closes. In the fourth case the editor never answers the request to refresh the colours. The deferred value `asked` tells the case when that request arrives, and the case closes the server then. Half a second later, the case expects no rejection.
 
 =>
 
@@ -2118,32 +2136,40 @@ interface HeldHere {
   readonly answered: Ref.Ref<ReadonlyArray<string>>
 }
 
-const servedHere: Effect.Effect<HeldHere, never, Scope.Scope> = Effect.gen(function* () {
-  const channel = yield* Effect.sync(() => new MessageChannel())
-  const scope = yield* Scope.make()
-  const held = yield* Ref.make<ReadonlyMap<Location, WorkspaceData>>(
-    new Map(Object.entries(heldIn({ book }))),
-  )
-  yield* Layer.build(Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none)).pipe(
-    Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
-    Scope.provide(scope),
-  )
-  const answered = yield* Ref.make<ReadonlyArray<string>>([])
-  yield* Stream.fromEventListener<MessageEvent<{ readonly id?: unknown }>>(channel.port1, 'message').pipe(
-    Stream.map((event) => event.data.id),
-    Stream.filter((id): id is string => typeof id === 'string'),
-    Stream.runForEach((id) => Ref.update(answered, (ids) => [...ids, id])),
-    Effect.forkScoped,
-  )
-  const connection = yield* Effect.sync(() =>
-    createMessageConnection(
-      new BrowserMessageReader(channel.port1),
-      new BrowserMessageWriter(channel.port1),
-    ),
-  )
-  yield* Effect.promise(() => greeted(connection, [folderOf('book')]))
-  return { port: channel.port2, scope, connection, answered }
-})
+const servedHere = (
+  declared: WorkspaceClientCapabilities = {},
+): Effect.Effect<HeldHere, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const channel = yield* Effect.sync(() => new MessageChannel())
+    const scope = yield* Scope.make()
+    const held = yield* Ref.make<ReadonlyMap<Location, WorkspaceData>>(
+      new Map(Object.entries(heldIn({ book }))),
+    )
+    yield* Layer.build(
+      Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none),
+    ).pipe(
+      Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
+      Scope.provide(scope),
+    )
+    const answered = yield* Ref.make<ReadonlyArray<string>>([])
+    yield* Stream.fromEventListener<MessageEvent<{ readonly id?: unknown }>>(
+      channel.port1,
+      'message',
+    ).pipe(
+      Stream.map((event) => event.data.id),
+      Stream.filter((id): id is string => typeof id === 'string'),
+      Stream.runForEach((id) => Ref.update(answered, (ids) => [...ids, id])),
+      Effect.forkScoped,
+    )
+    const connection = yield* Effect.sync(() =>
+      createMessageConnection(
+        new BrowserMessageReader(channel.port1),
+        new BrowserMessageWriter(channel.port1),
+      ),
+    )
+    yield* Effect.promise(() => greeted(connection, [folderOf('book')], declared))
+    return { port: channel.port2, scope, connection, answered }
+  })
 
 const delivered = (port: MessagePort, message: unknown): boolean =>
   port.dispatchEvent(new MessageEvent('message', { data: message }))
@@ -2167,13 +2193,18 @@ const rejectionsHeard: Effect.Effect<Ref.Ref<ReadonlyArray<unknown>>, never, Sco
     }),
   )
 
+const refreshing: WorkspaceClientCapabilities = {
+  semanticTokens: { refreshSupport: true },
+  inlayHint: { refreshSupport: true },
+}
+
 describe('a closed server', () => {
   it.effect(
     'handles no message it had read but not yet handled',
     () =>
       Effect.gen(function* () {
-        const closing = yield* servedHere
-        const staying = yield* servedHere
+        const closing = yield* servedHere()
+        const staying = yield* servedHere()
         const queued = Array.range(1, 20).map((n) => ({
           jsonrpc: '2.0',
           id: `queued-${n}`,
@@ -2201,7 +2232,7 @@ describe('a closed server', () => {
     () =>
       Effect.gen(function* () {
         const rejected = yield* rejectionsHeard
-        const closing = yield* servedHere
+        const closing = yield* servedHere()
         const greeting = locationIn('book', 'corpus/greeting.loom')
         yield* Effect.promise(() =>
           opened(closing.connection, greeting, book.looms['corpus/greeting.loom']),
@@ -2213,11 +2244,52 @@ describe('a closed server', () => {
       }).pipe(Effect.scoped),
     30_000,
   )
+
+  it.effect(
+    'leaves nothing to reject when Volar asks for a refresh after it has closed',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere(refreshing)
+        yield* Effect.promise(() =>
+          closing.connection.sendNotification('workspace/didChangeConfiguration', { settings: {} }),
+        )
+        yield* Effect.promise(() => closing.connection.sendRequest('loom/contents'))
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
+
+  it.effect(
+    'leaves nothing to reject when a refresh still waits for its answer',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere(refreshing)
+        const asked = yield* Deferred.make<void>()
+        yield* Effect.sync(() =>
+          closing.connection.onRequest('workspace/semanticTokens/refresh', () => {
+            Deferred.doneUnsafe(asked, Exit.void)
+            return new Promise<null>(() => undefined)
+          }),
+        )
+        yield* Effect.promise(() =>
+          closing.connection.sendNotification('workspace/didChangeConfiguration', { settings: {} }),
+        )
+        yield* Deferred.await(asked)
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
 })
 
 ## What the suite draws on
 
-Bun gives the cases, and `effectify` gives a case whose body is an effect. Effect gives the effects, the layers, the scopes, the references, the streams, the schedule an effect repeats on and the scheduler's switch against pausing, with `Array`, `Option` and `Order` to read the answers. Node gives the files, the folder for temporary files, its paths and the resolution of a package, and TypeScript checks a host's code. The protocol's library for a browser gives the editor's end of a port.
+Bun gives the cases, and `effectify` gives a case whose body is an effect. Effect gives the effects, the layers, the scopes, the references, the deferred value a case waits on, the streams, the schedule an effect repeats on and the scheduler's switch against pausing, with `Array`, `Option` and `Order` to read the answers. Node gives the files, the folder for temporary files, its paths and the resolution of a package, and TypeScript checks a host's code. The protocol's library for a browser gives the editor's end of a port, and the server's library gives the shape of what an editor declares about its workspace.
 
 From this package come the bundle's reading and loading, the building of the entries and the files they ship, and the page's entry itself. The reference host's own modules give the page's side, the machine's answers from Loom's source and from any command, the workspaces and the questions.
 
@@ -2227,6 +2299,7 @@ import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
 import {
   Array,
+  Deferred,
   Effect,
   Exit,
   Layer,
@@ -2257,6 +2330,7 @@ import {
   createMessageConnection,
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
+import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
 import { loadedInPage, reachedIn } from './browser/bundle'
 import {
   bundledForPage,
