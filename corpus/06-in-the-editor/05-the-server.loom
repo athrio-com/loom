@@ -1544,6 +1544,26 @@ const disposeProjects = (held: Held): Effect.Effect<void> =>
 
 ~
 
+A promise that `runPromise` gives settles when its fiber ends, with one exception. Volar waits on some of these promises and handles no failure of theirs. Its push of a loom's diagnostics, for one, awaits the loom's language service and catches nothing. When the scope interrupts the fiber behind such a promise, a rejection would reach the host's thread with nothing to handle it. Bun ends a worker over a rejection nobody handled, and a browser reports one as an error. So a promise whose fiber ends by interruption alone never settles, as the function `promiseOver` makes it. The server that would have used the answer has ended, so nothing is left waiting on the promise.
+
+=>
+
+const promiseOver =
+  (runFork: ServerRun<Served>['runFork']): ServerRun<Served>['runPromise'] =>
+  (effect) =>
+    new Promise((resolve, reject) =>
+      runFork(effect).addObserver(
+        Exit.match({
+          onSuccess: resolve,
+          onFailure: (cause) => {
+            if (!Cause.hasInterruptsOnly(cause)) reject(Cause.squash(cause))
+          },
+        }),
+      ),
+    )
+
+~
+
 The server answers the `initialize` request first. The program first learns which folders the editor opened, and an editor may name them in three ways. An editor that holds several folders lists them as `workspaceFolders`. A client that opens one folder may name it as `rootUri` and list nothing, as the language-server client of the CodeMirror editor does. An older client names it as `rootPath`, a plain path where the other two are addresses. The function `openedFolders` reads every workspace folder, or else the root's address, or else the root's path. Volar reads the three in the same order, so the folders the server serves and the folders Volar works with agree.
 
 The function `workspacesAt` turns each folder's address into a location through the `WorkspaceSource` service, and names the workspace of that location through `workspaceAt`. Two folders of one workspace name it once. The function `servedWorkspaces` gives the workspaces of every folder the editor opened, and `home` is the first of them. Only when the editor names no folder at all does it fall back to the host's own folder, the `fallbackFolder` the `ServerFiles` service names: on a machine, the folder the program runs in. So an application may start the server in any directory, and the server still serves the workspaces the application names. A host with no folder of its own, such as a page, has nothing to fall back to, so it refuses an editor that names no folder with the failure `NoWorkspaceNamed`. The chapter "The failure catalog" words it.
@@ -1877,11 +1897,12 @@ const servedOver = (connection: Connection): Effect.Effect<void, never, Served> 
     const fibers = yield* FiberSet.make()
     yield* Effect.addFinalizer(() => Effect.sync(() => connection.dispose()))
     const context = yield* Effect.context<Served>()
+    const runFork = yield* FiberSet.runtime(fibers)<Served>()
     const run: ServerRun<Served> = {
       runSync: Effect.runSyncWith(context),
       runSyncExit: Effect.runSyncExitWith(context),
-      runPromise: yield* FiberSet.runtimePromise(fibers)<Served>(),
-      runFork: yield* FiberSet.runtime(fibers)<Served>(),
+      runPromise: promiseOver(runFork),
+      runFork,
     }
     const server = files.serverOver(connection)
     yield* Effect.sync(() => {

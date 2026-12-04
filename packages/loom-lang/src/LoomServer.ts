@@ -1137,6 +1137,20 @@ const disposeProjects = (held: Held): Effect.Effect<void> =>
     ),
   )
 
+const promiseOver =
+  (runFork: ServerRun<Served>['runFork']): ServerRun<Served>['runPromise'] =>
+  (effect) =>
+    new Promise((resolve, reject) =>
+      runFork(effect).addObserver(
+        Exit.match({
+          onSuccess: resolve,
+          onFailure: (cause) => {
+            if (!Cause.hasInterruptsOnly(cause)) reject(Cause.squash(cause))
+          },
+        }),
+      ),
+    )
+
 export class NoWorkspaceNamed extends Data.TaggedError('NoWorkspaceNamed')<{}> {}
 
 const openedFolders = (params: InitializeParams): ReadonlyArray<string> =>
@@ -1412,11 +1426,12 @@ const servedOver = (connection: Connection): Effect.Effect<void, never, Served> 
     const fibers = yield* FiberSet.make()
     yield* Effect.addFinalizer(() => Effect.sync(() => connection.dispose()))
     const context = yield* Effect.context<Served>()
+    const runFork = yield* FiberSet.runtime(fibers)<Served>()
     const run: ServerRun<Served> = {
       runSync: Effect.runSyncWith(context),
       runSyncExit: Effect.runSyncExitWith(context),
-      runPromise: yield* FiberSet.runtimePromise(fibers)<Served>(),
-      runFork: yield* FiberSet.runtime(fibers)<Served>(),
+      runPromise: promiseOver(runFork),
+      runFork,
     }
     const server = files.serverOver(connection)
     yield* Effect.sync(() => {
