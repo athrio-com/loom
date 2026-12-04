@@ -7,20 +7,24 @@ import { Effect, Layer } from 'effect'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { serviceVersion, tropeDir, tropesDir } from '@athrio/loom-lang-services/LoomStore'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { TropePackages } from '../src/TropePackages'
-import { TropePackagesFromStore } from '../src/TropePackagesFromStore'
+import { TropePackages, TropeShelf } from '../src/TropePackages'
+import { TropeShelfFromStore } from '../src/TropeShelfFromStore'
 import { FileSystemEnvironment } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
 
-const onDisk = LoomCompiler.layer.pipe(
-  Layer.provideMerge(TropePackagesFromStore),
-  Layer.provideMerge(DocumentSource.layer),
-  Layer.provideMerge(FileSystemEnvironment),
-  Layer.provideMerge(LoomConfig.layer),
-)
+const compilerOver = (shelf: Layer.Layer<TropeShelf>) =>
+  LoomCompiler.layer.pipe(
+    Layer.provideMerge(TropePackages.layer),
+    Layer.provideMerge(DocumentSource.layer),
+    Layer.provideMerge(FileSystemEnvironment),
+    Layer.provideMerge(shelf),
+    Layer.provideMerge(LoomConfig.layer),
+  )
+
+const onDisk = compilerOver(TropeShelfFromStore)
 
 const rootOf = (trope: string) =>
   lines(
@@ -49,7 +53,7 @@ const cells = lines(
   ':::',
 )
 
-const workspaceWith = (config: ReadonlyArray<string>, looms: Record<string, string>): string => {
+const bareWorkspace = (config: ReadonlyArray<string>, looms: Record<string, string>): string => {
   const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'loom-tropes-')))
   mkdirSync(join(workspace, '.loom'), { recursive: true })
   mkdirSync(join(workspace, 'corpus'), { recursive: true })
@@ -57,6 +61,11 @@ const workspaceWith = (config: ReadonlyArray<string>, looms: Record<string, stri
   Object.entries(looms).forEach(([name, text]) =>
     writeFileSync(join(workspace, 'corpus', name), text),
   )
+  return workspace
+}
+
+const workspaceWith = (config: ReadonlyArray<string>, looms: Record<string, string>): string => {
+  const workspace = bareWorkspace(config, looms)
   const folder = tropeDir('mermaid', workspace)
   mkdirSync(join(folder, 'looms'), { recursive: true })
   writeFileSync(
@@ -132,5 +141,23 @@ describe('the tropes a workspace installs, kept', () => {
       ])
       expect(kinds.section).toEqual([])
     }).pipe(Effect.provide(onDisk)),
+  )
+})
+
+const carrying = compilerOver(TropeShelf.carried({ mermaid: { 'mermaid.loom': rootOf('Mermaid') } }))
+
+describe('the tropes a host carries', () => {
+  it.effect('lets a book write a box of a kind a carried trope declares', () =>
+    Effect.gen(function* () {
+      const workspace = bareWorkspace(installing, { 'cells.loom': cells })
+      expect(faultsOf(yield* diagnosed(workspace, 'cells.loom'))).toEqual([])
+    }).pipe(Effect.provide(carrying)),
+  )
+
+  it.effect('adds no kind a workspace does not install', () =>
+    Effect.gen(function* () {
+      const workspace = bareWorkspace([], { 'cells.loom': cells })
+      expect(faultsOf(yield* diagnosed(workspace, 'cells.loom'))).toHaveLength(1)
+    }).pipe(Effect.provide(carrying)),
   )
 })

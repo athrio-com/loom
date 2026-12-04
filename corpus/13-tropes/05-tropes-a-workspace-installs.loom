@@ -21,13 +21,13 @@ Reading a package waits on files, so Loom reads a workspace's installed tropes o
 
 The `TropePackages` service reads installed tropes, and its `kindsFor` method gives the `Declarations` that the workspace of a loom installs: the kinds its tropes declare, and the keys they let any heading carry. The loom's build settings name the tropes its workspace installs, and the `WorkspaceSettings` service gives them at once on every platform, since the compiler asks inside Volar's synchronous hooks. The `WorkspaceSource` service names the loom's workspace. A loom whose settings name no trope, as in a workspace that installs none or a loom no manifest governs, takes no declarations.
 
-Where a trope's looms are kept depends on where Loom runs, so a `TropeShelf` finds them. Handed a workspace and the ids of its tropes, a shelf gives the `InstalledTropes`: a `key` that changes whenever the tropes it holds change, and the `looms` of those tropes, each text under its location, read only when they are asked for. The function `tropesWith` builds the service over a shelf. It keeps the kinds of a workspace once it has read them, under the workspace and the shelf's key, so installing, removing, or updating a trope changes the key and the next judgement reads the shelf again.
+Where a trope's looms are kept depends on the host, so the host's `TropeShelf` service finds them. Its `installed` method, handed a workspace and the ids of its tropes, gives the `InstalledTropes`: a `key` that changes whenever the tropes it holds change, and the `looms` of those tropes, each text under its location, read only when they are asked for.
+
+The `TropePackages` service keeps the kinds of a workspace once it has read them, under the workspace and the shelf's key, so installing, removing, or updating a trope changes the key and the next judgement reads the shelf again. It keeps them in `kept`, a reference its own layer makes. A server builds the layer for itself, so the kinds it read end with that server.
 
 The function `installedKinds` reads the kinds of a set of tropes. The `LoomCorpusAstBuilder` service builds each of their looms into a module, through `heldIn`, a source that reads the text the shelf gave. The function `declaredKindsOf` then gathers the kinds the modules declare, over a book of the packages' own looms, so two installed tropes clash as two tropes of one book do.
 
 A package the registry refuses adds no kinds. No loom of the workspace holds the package's text for an editor to mark, so Loom logs the error `TropeRefused` as a warning instead, with the package's loom and the reason. The chapter "The failure catalog" words it.
-
-The service's own layer reads its tropes from `noShelf`, which holds none. The store's layer of the next section reads them from a disk, and a language server that runs in a browser page reads the tropes it carries, as the chapter "Loom's language server in a page" describes.
 
 =>
 
@@ -39,10 +39,6 @@ export interface InstalledTropes {
   readonly key: string
   readonly looms: Effect.Effect<ReadonlyMap<Location, string>>
 }
-
-export type TropeShelf = (workspace: Location, tropes: ReadonlyArray<string>) => InstalledTropes
-
-export const noShelf: TropeShelf = () => ({ key: '', looms: Effect.succeed(new Map()) })
 
 const heldIn = (looms: ReadonlyMap<Location, string>): Source => ({
   read: (path) =>
@@ -58,14 +54,9 @@ export class TropeRefused extends Data.TaggedError('TropeRefused')<{
   readonly reason: string
 }> {}
 
-export const tropesWith = (
-  shelf: TropeShelf,
-): Effect.Effect<
-  TropePackagesApi,
-  never,
-  WorkspaceSource | WorkspaceSettings | LoomCorpusAstBuilder
-> =>
-  Effect.gen(function* () {
+export class TropePackages extends Context.Service<TropePackages>()('TropePackages', {
+  make: Effect.gen(function* () {
+    const shelf = yield* TropeShelf
     const source = yield* WorkspaceSource
     const settings = yield* WorkspaceSettings
     const builder = yield* LoomCorpusAstBuilder
@@ -101,7 +92,7 @@ export const tropesWith = (
       workspace: Location,
       tropes: ReadonlyArray<string>,
     ): Effect.Effect<Declarations> => {
-      const installed = shelf(workspace, tropes)
+      const installed = shelf.installed(workspace, tropes)
       const key = JSON.stringify([workspace, installed.key])
       return Ref.get(kept).pipe(
         Effect.flatMap((known) =>
@@ -121,26 +112,67 @@ export const tropesWith = (
         Effect.flatMap(({ tropes }) =>
           Option.match(Option.filter(Option.fromNullishOr(tropes), Array.isReadonlyArrayNonEmpty), {
             onNone: () => Effect.succeed(noDeclarations),
-            onSome: (installed) => kindsOf(source.workspaceOf(loom), installed),
+            onSome: (installed) =>
+              kindsOf(Option.getOrElse(source.workspaceOf(loom), () => loom), installed),
           }),
         ),
       )
 
     const packages: TropePackagesApi = { kindsFor }
     return packages
-  })
-
-export class TropePackages extends Context.Service<TropePackages>()('TropePackages', {
-  make: tropesWith(noShelf),
+  }),
 }) {
   static readonly layer = Layer.effect(this, this.make).pipe(
     Layer.provide(LoomCorpusAstBuilder.layer),
   )
 }
 
+## The shelf a host provides
+
+A host provides the `TropeShelf` service, as the chapter "What a host provides" describes. The service's own layer dies, because only a host knows where its tropes are kept.
+
+Loom gives a host two shelves that read no disk. The `none` layer holds no trope, so every box of a kind no book declares stays a fault. The `carried` layer holds the tropes a host carries in memory, such as an application that ships the package of Loom's tropes inside its own build. A host hands it `CarriedTropes`: the looms of each trope by name, under the trope's id. The shelf gives only the tropes the workspace installs, each loom under the location `trope:<id>/<name>`, and its key names those tropes. The store's layer of the next section reads them from a disk instead.
+
+=>
+
+export interface TropeShelfApi {
+  readonly installed: (workspace: Location, tropes: ReadonlyArray<string>) => InstalledTropes
+}
+
+export type CarriedTropes = Readonly<Record<string, Readonly<Record<string, string>>>>
+
+const carriedShelf = (carried: CarriedTropes): TropeShelfApi => ({
+  installed: (_workspace, tropes) => {
+    const held = Object.entries(carried).filter(([id]) => tropes.includes(id))
+    return {
+      key: JSON.stringify(held.map(([id]) => id)),
+      looms: Effect.succeed(
+        new Map(
+          held.flatMap(([id, looms]) =>
+            Object.entries(looms).map(([name, text]) => [`trope:${id}/${name}`, text] as const),
+          ),
+        ),
+      ),
+    }
+  },
+})
+
+export class TropeShelf extends Context.Service<TropeShelf>()('TropeShelf', {
+  make: Effect.die('TropeShelf must be provided by a host') as Effect.Effect<TropeShelfApi>,
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+
+  static readonly none = Layer.succeed(this, {
+    installed: () => ({ key: '', looms: Effect.succeed(new Map()) }),
+  })
+
+  static readonly carried = (tropes: CarriedTropes): Layer.Layer<TropeShelf> =>
+    Layer.succeed(this, carriedShelf(tropes))
+}
+
 ## Tropes kept in the store
 
-The `TropePackagesFromStore` layer reads the tropes a workspace installs from its store, through `storeShelf`. The function `loomsIn` lists the looms of one trope, from the `looms` folder in the trope's folder of the package, ordered by name, and `textsIn` reads each of them, leaving out a file the disk will not read. The shelf's key names each trope with the version of the package the store holds, so updating the package changes the key.
+The `TropeShelfFromStore` layer reads the tropes a workspace installs from its store, through `storeShelf`. The function `loomsIn` lists the looms of one trope, from the `looms` folder in the trope's folder of the package, ordered by name, and `textsIn` reads each of them, leaving out a file the disk will not read. The shelf's key names each trope with the version of the package the store holds, so updating the package changes the key.
 
 The command line and the language server on a machine run this layer. It lives in a module of its own, because it reads a disk.
 
@@ -171,18 +203,18 @@ const textsIn = (paths: ReadonlyArray<Location>): ReadonlyMap<Location, string> 
     ),
   )
 
-const storeShelf: TropeShelf = (workspace, tropes) => ({
-  key: JSON.stringify(
-    tropes.map((id) => [id, Option.getOrNull(installedTropeVersion(id, workspace))]),
-  ),
-  looms: Effect.sync(() =>
-    textsIn(tropes.flatMap((id) => loomsIn(join(tropeDir(id, workspace), 'looms')))),
-  ),
-})
+const storeShelf: TropeShelfApi = {
+  installed: (workspace, tropes) => ({
+    key: JSON.stringify(
+      tropes.map((id) => [id, Option.getOrNull(installedTropeVersion(id, workspace))]),
+    ),
+    looms: Effect.sync(() =>
+      textsIn(tropes.flatMap((id) => loomsIn(join(tropeDir(id, workspace), 'looms')))),
+    ),
+  }),
+}
 
-export const TropePackagesFromStore = Layer.effect(TropePackages, tropesWith(storeShelf)).pipe(
-  Layer.provide(LoomCorpusAstBuilder.layer),
-)
+export const TropeShelfFromStore = Layer.succeed(TropeShelf, storeShelf)
 
 ## What the service draws on
 
@@ -210,9 +242,11 @@ import { WorkspaceSettings } from './WorkspaceSettings'
 
 ::[Reading a package's looms]
 
+::[The shelf a host provides]
+
 ## What the store's tropes draw on
 
-From `effect` come the array, option, and order combinators, `pipe`, and the layer. Node's `fs` lists a package's looms and reads each one, and `path` joins the folders. The store lends `tropeDir`, the folder of a trope's package, and `installedTropeVersion`, the version of it the store holds. The module above gives the service, the shape of a shelf, and `tropesWith`.
+From `effect` come the array, option, and order combinators, `pipe`, and the layer. Node's `fs` lists a package's looms and reads each one, and `path` joins the folders. The store lends `tropeDir`, the folder of a trope's package, and `installedTropeVersion`, the version of it the store holds. The module above gives the shelf's service and its shape.
 
 =>
 
@@ -221,10 +255,9 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { installedTropeVersion, tropeDir } from '@athrio/loom-lang-services/LoomStore'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
-import { LoomCorpusAstBuilder } from '#ast/LoomCorpusAstBuilder'
-import { TropePackages, type TropeShelf, tropesWith } from './TropePackages'
+import { TropeShelf, type TropeShelfApi } from './TropePackages'
 
-## The store's module [src/TropePackagesFromStore.ts]
+## The store's module [src/TropeShelfFromStore.ts]
 
 =>
 
@@ -234,7 +267,7 @@ import { TropePackages, type TropeShelf, tropesWith } from './TropePackages'
 
 ## Testing installed tropes
 
-The cases write a workspace on disk and run the compiler over the file system, with the `TropePackagesFromStore` layer the command line runs. The function `workspaceWith` writes the workspace: its configuration with the given lines, the given looms in its corpus, and the package of Loom's tropes in its store, at the version `serviceVersion` names, with the Mermaid trope's root in the `looms` folder of its `mermaid` folder. A loom written inside this loom's code would be read as part of it, so a fixture is a list of its lines, each one quoted, and `lines` joins them into the text a file holds.
+The cases write a workspace on disk and run the compiler over the file system, with the `TropePackages` service over the `TropeShelfFromStore` layer, as the command line runs them. The function `bareWorkspace` writes a workspace: its configuration with the given lines, and the given looms in its corpus. The function `workspaceWith` also puts the package of Loom's tropes in the workspace's store, at the version `serviceVersion` names, with the Mermaid trope's root in the `looms` folder of its `mermaid` folder. The function `compilerOver` builds the compiler over a shelf, and `onDisk` is the compiler over the store's shelf. A loom written inside this loom's code would be read as part of it, so a fixture is a list of its lines, each one quoted, and `lines` joins them into the text a file holds.
 
 `cells` is a chapter with one box of the `Mermaid` kind, and `rootOf` writes a trope chapter, titled by the trope's name, that declares `Mermaid`. `diagnosed` gives the messages of the diagnostics the compiler raises in one loom of a workspace, and `faultsOf` keeps those that speak of kinds and tropes.
 
@@ -249,20 +282,24 @@ import { Effect, Layer } from 'effect'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { serviceVersion, tropeDir, tropesDir } from '@athrio/loom-lang-services/LoomStore'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
-import { TropePackages } from '../src/TropePackages'
-import { TropePackagesFromStore } from '../src/TropePackagesFromStore'
+import { TropePackages, TropeShelf } from '../src/TropePackages'
+import { TropeShelfFromStore } from '../src/TropeShelfFromStore'
 import { FileSystemEnvironment } from '../src/FileSystemSource'
 
 const it = effectify(it_)
 
 const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
 
-const onDisk = LoomCompiler.layer.pipe(
-  Layer.provideMerge(TropePackagesFromStore),
-  Layer.provideMerge(DocumentSource.layer),
-  Layer.provideMerge(FileSystemEnvironment),
-  Layer.provideMerge(LoomConfig.layer),
-)
+const compilerOver = (shelf: Layer.Layer<TropeShelf>) =>
+  LoomCompiler.layer.pipe(
+    Layer.provideMerge(TropePackages.layer),
+    Layer.provideMerge(DocumentSource.layer),
+    Layer.provideMerge(FileSystemEnvironment),
+    Layer.provideMerge(shelf),
+    Layer.provideMerge(LoomConfig.layer),
+  )
+
+const onDisk = compilerOver(TropeShelfFromStore)
 
 const rootOf = (trope: string) =>
   lines(
@@ -291,7 +328,7 @@ const cells = lines(
   ':::',
 )
 
-const workspaceWith = (config: ReadonlyArray<string>, looms: Record<string, string>): string => {
+const bareWorkspace = (config: ReadonlyArray<string>, looms: Record<string, string>): string => {
   const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'loom-tropes-')))
   mkdirSync(join(workspace, '.loom'), { recursive: true })
   mkdirSync(join(workspace, 'corpus'), { recursive: true })
@@ -299,6 +336,11 @@ const workspaceWith = (config: ReadonlyArray<string>, looms: Record<string, stri
   Object.entries(looms).forEach(([name, text]) =>
     writeFileSync(join(workspace, 'corpus', name), text),
   )
+  return workspace
+}
+
+const workspaceWith = (config: ReadonlyArray<string>, looms: Record<string, string>): string => {
+  const workspace = bareWorkspace(config, looms)
   const folder = tropeDir('mermaid', workspace)
   mkdirSync(join(folder, 'looms'), { recursive: true })
   writeFileSync(
@@ -389,6 +431,30 @@ describe('the tropes a workspace installs, kept', () => {
   )
 })
 
+## A trope a host carries
+
+A host that carries its tropes in memory hands the service the `carried` shelf. A workspace that installs the Mermaid trope, with nothing in its store, may write a `Mermaid` box when the host carries the trope's root. A trope the host carries adds nothing to a workspace that does not install it.
+
+=>
+
+const carrying = compilerOver(TropeShelf.carried({ mermaid: { 'mermaid.loom': rootOf('Mermaid') } }))
+
+describe('the tropes a host carries', () => {
+  it.effect('lets a book write a box of a kind a carried trope declares', () =>
+    Effect.gen(function* () {
+      const workspace = bareWorkspace(installing, { 'cells.loom': cells })
+      expect(faultsOf(yield* diagnosed(workspace, 'cells.loom'))).toEqual([])
+    }).pipe(Effect.provide(carrying)),
+  )
+
+  it.effect('adds no kind a workspace does not install', () =>
+    Effect.gen(function* () {
+      const workspace = bareWorkspace([], { 'cells.loom': cells })
+      expect(faultsOf(yield* diagnosed(workspace, 'cells.loom'))).toHaveLength(1)
+    }).pipe(Effect.provide(carrying)),
+  )
+})
+
 ## The test file [test/TropePackages.test.ts]
 
 =>
@@ -396,3 +462,5 @@ describe('the tropes a workspace installs, kept', () => {
 ::[Testing installed tropes]
 
 ::[A kind a workspace installs]
+
+::[A trope a host carries]

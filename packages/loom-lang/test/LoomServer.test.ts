@@ -16,7 +16,7 @@ import {
   type TextEdit,
   type WorkspaceEdit,
 } from '@volar/language-server/node'
-import { Cache, Effect, Layer, Option, Ref, Result, Semaphore } from 'effect'
+import { Cache, Effect, Layer, ManagedRuntime, Option, Ref, Result, Semaphore } from 'effect'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { DocumentSource, LoomCompiler } from '../src/LoomCompiler'
 import type { ReadError } from '#ast/LoomCorpusAstBuilder'
@@ -27,7 +27,7 @@ import type { LanguageServer, LanguageServerProject, LanguageServicePlugin } fro
 import { URI } from 'vscode-uri'
 import type { TableOfContents } from '../src/weave/TableOfContentsBuilder'
 import { coreTypes, type Outline } from '../src/OutlineBuilder'
-import { classicTypeScript } from '../src/TypeScriptCompilers'
+import { classicTypeScript } from '../src/MachineTypeScript'
 import {
   closeOf,
   conceptsRequest,
@@ -1590,6 +1590,16 @@ const editorThat = (declares: boolean) => {
   return { server, asked }
 }
 
+const overFolders = ManagedRuntime.make(
+  LoomCompiler.layer.pipe(
+    Layer.provideMerge(DocumentSource.layer),
+    Layer.provide(DiskCache),
+    Layer.provide(FileSystemSettings),
+    Layer.provideMerge(FileSystemSource),
+    Layer.provide(LoomConfig.layer),
+  ),
+)
+
 const projectAnswering = async (answeringFor: (workspace: string) => ReturnType<typeof recording>) => {
   const { services, projects, places, reprojecting, edited } = await Effect.runPromise(
     Effect.all({
@@ -1612,7 +1622,16 @@ const projectAnswering = async (answeringFor: (workspace: string) => ReturnType<
     }),
   )
   return {
-    project: workspaceProject(serverWith(), home, services, projects, places, reprojecting, edited),
+    project: workspaceProject(
+      overFolders,
+      serverWith(),
+      home,
+      services,
+      projects,
+      places,
+      reprojecting,
+      edited,
+    ),
     reprojecting,
   }
 }
@@ -1714,7 +1733,9 @@ describe('LoomServer — the pass piece by piece', () => {
     configure(root, inactive)
     const text = chapter('Answer', 'const answer = 42')
     const closed = URI.file(chapterAt(root, 'answer.loom', text))
-    const languageService = await projectOver(closedEditor, []).getLanguageService(closed)
+    const languageService = await projectOver(overFolders, closedEditor, []).getLanguageService(
+      closed,
+    )
     const first = languageService.context.language.scripts.get(closed)
     const again = languageService.context.language.scripts.get(closed)
     expect(first?.snapshot.getText(0, first.snapshot.getLength())).toBe(text)

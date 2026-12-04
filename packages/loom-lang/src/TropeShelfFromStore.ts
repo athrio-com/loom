@@ -3,8 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { installedTropeVersion, tropeDir } from '@athrio/loom-lang-services/LoomStore'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
-import { LoomCorpusAstBuilder } from '#ast/LoomCorpusAstBuilder'
-import { TropePackages, type TropeShelf, tropesWith } from './TropePackages'
+import { TropeShelf, type TropeShelfApi } from './TropePackages'
 
 const loomsIn = (folder: string): ReadonlyArray<Location> =>
   pipe(
@@ -31,15 +30,15 @@ const textsIn = (paths: ReadonlyArray<Location>): ReadonlyMap<Location, string> 
     ),
   )
 
-const storeShelf: TropeShelf = (workspace, tropes) => ({
-  key: JSON.stringify(
-    tropes.map((id) => [id, Option.getOrNull(installedTropeVersion(id, workspace))]),
-  ),
-  looms: Effect.sync(() =>
-    textsIn(tropes.flatMap((id) => loomsIn(join(tropeDir(id, workspace), 'looms')))),
-  ),
-})
+const storeShelf: TropeShelfApi = {
+  installed: (workspace, tropes) => ({
+    key: JSON.stringify(
+      tropes.map((id) => [id, Option.getOrNull(installedTropeVersion(id, workspace))]),
+    ),
+    looms: Effect.sync(() =>
+      textsIn(tropes.flatMap((id) => loomsIn(join(tropeDir(id, workspace), 'looms')))),
+    ),
+  }),
+}
 
-export const TropePackagesFromStore = Layer.effect(TropePackages, tropesWith(storeShelf)).pipe(
-  Layer.provide(LoomCorpusAstBuilder.layer),
-)
+export const TropeShelfFromStore = Layer.succeed(TropeShelf, storeShelf)

@@ -1,7 +1,7 @@
 import type { CodegenContext, LanguagePlugin, VirtualCode } from '@volar/language-core'
 import type { LanguageServicePlugin } from '@volar/language-service'
 import type {} from '@volar/typescript'
-import { Array, Effect, Layer, ManagedRuntime, Option } from 'effect'
+import { Array, Effect, type Exit, type Fiber, Layer, Option } from 'effect'
 import type * as ts from 'typescript'
 import { join } from 'node:path'
 import { URI } from 'vscode-uri'
@@ -64,19 +64,23 @@ const virtualCodeOf = (
     return tree
   })
 
+export interface ServerRun<R> {
+  readonly runSync: <A, E>(effect: Effect.Effect<A, E, R>) => A
+  readonly runSyncExit: <A, E>(effect: Effect.Effect<A, E, R>) => Exit.Exit<A, E>
+  readonly runPromise: <A, E>(effect: Effect.Effect<A, E, R>) => Promise<A>
+  readonly runFork: <A, E>(effect: Effect.Effect<A, E, R>) => Fiber.Fiber<A, E>
+}
+
 export const loomLanguagePlugin = (
-  runtime: ManagedRuntime.ManagedRuntime<
-    LoomCompiler | DocumentSource | WorkspaceSource,
-    never
-  >,
+  run: ServerRun<LoomCompiler | DocumentSource | WorkspaceSource>,
 ): LanguagePlugin<URI> => ({
   getLanguageId: (uri) => (uri.path.endsWith('.loom') ? 'loom' : undefined),
   createVirtualCode: (uri, languageId, snapshot, ctx) =>
-    languageId === 'loom' ? runtime.runSync(virtualCodeOf(uri, snapshot, ctx)) : undefined,
+    languageId === 'loom' ? run.runSync(virtualCodeOf(uri, snapshot, ctx)) : undefined,
   updateVirtualCode: (uri, _previous, snapshot, ctx) =>
-    runtime.runSync(virtualCodeOf(uri, snapshot, ctx)),
+    run.runSync(virtualCodeOf(uri, snapshot, ctx)),
   disposeVirtualCode: (uri) =>
-    runtime.runSync(
+    run.runSync(
       Effect.all([LoomCompiler, WorkspaceSource]).pipe(
         Effect.flatMap(([compiler, source]) =>
           Effect.asVoid(compiler.invalidate(source.locationOf(uri))),
@@ -114,78 +118,76 @@ const collect = (
   )
 
 const frameQueryOver = (
-  runtime: ManagedRuntime.ManagedRuntime<LoomCompiler | LoomFormatter, never>,
+  run: ServerRun<LoomCompiler | LoomFormatter>,
   source: WorkspaceSource['Service'],
   languages: ReadonlyArray<LanguageService>,
   workspace: string,
 ): FrameQueryApi => ({
   diagnostics: (path) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.diagnose(path)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.diagnose(path)))),
   definition: (path, offset) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.definition(path, offset))),
     ),
   references: (path, offset) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.references(path, offset))),
     ),
   hover: (path, offset) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.hover(path, offset)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.hover(path, offset)))),
   links: (path, start, end) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.links(path, start, end))),
     ),
   approvals: (path, start, end) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.approvals(path, start, end))),
     ),
   moves: (path, offset) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.moves(path, offset)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.moves(path, offset)))),
   symbols: (query) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(
         Effect.flatMap((compiler) => compiler.symbols(join(workspace, 'workspace.loom'), query)),
       ),
     ),
   rename: (path, offset) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.rename(path, offset)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.rename(path, offset)))),
   renameRange: (path, offset) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.renameRange(path, offset))),
     ),
   navigationRange: (path, offset) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.navigationRange(path, offset))),
     ),
   semanticTokens: (path) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.semanticTokens(path)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.semanticTokens(path)))),
   hints: (path) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.hints(path)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.hints(path)))),
   boxes: (path) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.boxes(path)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.boxes(path)))),
   completions: (path, offset) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.completions(path, offset))),
     ),
   contracts: (path) =>
-    runtime
+    run
       .runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.contracts(path))))
       .filter((contract) => languages.some((language) => language.id === contract.language)),
   format: (path, text) =>
-    runtime.runPromise(
+    run.runPromise(
       LoomFormatter.pipe(Effect.flatMap((formatter) => formatter.format(path, text, languages))),
     ),
   locationOf: source.locationOf,
   uriOf: source.uriOf,
 })
 
-const compositionOver = (
-  runtime: ManagedRuntime.ManagedRuntime<LoomCompiler, never>,
-): CompositionApi => ({
+const compositionOver = (run: ServerRun<LoomCompiler>): CompositionApi => ({
   rootsFor: (path) =>
-    runtime.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.composition(path)))),
+    run.runSync(LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.composition(path)))),
   promisedIn: (path, rootId) =>
-    runtime.runSync(
+    run.runSync(
       LoomCompiler.pipe(Effect.flatMap((compiler) => compiler.promised(path, rootId))),
     ),
 })
@@ -196,7 +198,7 @@ export type ServicesOf = (
 ) => Effect.Effect<ReadonlyArray<LanguageService>>
 
 export const loomServicePlugins = (
-  runtime: ManagedRuntime.ManagedRuntime<LoomCompiler | LoomFormatter, never>,
+  run: ServerRun<LoomCompiler | LoomFormatter>,
   sdk: TypescriptSdkApi,
   servicesOf: ServicesOf,
   workspace: string,
@@ -222,7 +224,7 @@ export const loomServicePlugins = (
       active,
       sdk,
       settings,
-      frameQueryOver(runtime, source, active, workspace),
-      compositionOver(runtime),
+      frameQueryOver(run, source, active, workspace),
+      compositionOver(run),
     )
   })

@@ -451,7 +451,7 @@ export const approvalsAt = (
 
 ## What relations draw on
 
-The corpus model gives the catalogue, a loom's module, the links of a section, the references its braces hold, and the three functions that resolve a name, an anchor, and such a reference to a section. The product pass gives a section's name, and the fault catalog gives `faulty` and the `DriftedReference` fault. The function `sha256Hex` computes the hash, on a machine and in a page alike, as the chapter "Loom's language server in a page" describes. Effect supplies `Schema` for the relation, and `Array`, `Option`, `Order`, `Record`, and `pipe` for the rest. The function `byType`, from the node foundation, tells the parts of a section's code apart.
+The corpus model gives the catalogue, a loom's module, the links of a section, the references its braces hold, and the three functions that resolve a name, an anchor, and such a reference to a section. The product pass gives a section's name, and the fault catalog gives `faulty` and the `DriftedReference` fault. The function `sha256Hex` computes the hash, on a machine and in a page alike, as the chapter "What a host provides" describes. Effect supplies `Schema` for the relation, and `Array`, `Option`, `Order`, `Record`, and `pipe` for the rest. The function `byType`, from the node foundation, tells the parts of a section's code apart.
 
 =>
 

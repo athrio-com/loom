@@ -1,5 +1,4 @@
-import { Array, Config, Effect, Equal, Layer, Option, pipe, Ref, Schema } from 'effect'
-import { FetchHttpClient } from 'effect/http'
+import { Array, Effect, Equal, Layer, Option, pipe, Ref, Schema } from 'effect'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path'
 import { URI } from 'vscode-uri'
@@ -17,8 +16,6 @@ import {
   type KeptFile,
   type PlaceOf,
   RelationsNotKept,
-  RemoteEnvironment,
-  storageOverHttp,
   type Workspace,
   WorkspaceSource,
   type WorkspaceSourceApi,
@@ -214,18 +211,21 @@ export const FileSystemSource = Layer.effect(
           relations: yield* relationsIn(workspace),
         }
       })
-    const workspaceOf = (location: Location): Location =>
+    const workspaceOf = (location: Location): Option.Option<Location> =>
       isAbsolute(location)
-        ? Option.getOrElse(Option.fromNullishOr(findWorkspace(folderOf(location))), () =>
-            folderOf(location),
-          )
-        : location
+        ? Option.fromNullishOr(findWorkspace(folderOf(location)))
+        : Option.none()
+    const relationsHome = (location: Location): Location =>
+      Option.getOrElse(workspaceOf(location), () =>
+        isAbsolute(location) ? folderOf(location) : location,
+      )
     const source: WorkspaceSourceApi = {
       open,
       read: fromDisk,
       corpusOf: (loom) =>
         config.resolve(loom).pipe(Effect.flatMap((resolved) => corpusWalk(kept, resolved, loom))),
       workspaceOf,
+      savedAt: (loom) => (isAbsolute(loom) ? timeOf(loom) : Option.none()),
       placesOf: (looms) =>
         packageRoots(config, looms).pipe(
           Effect.map(
@@ -242,9 +242,9 @@ export const FileSystemSource = Layer.effect(
       uriOf: uriOfLocation,
       relist: () => Effect.void,
       close: () => Effect.void,
-      keptRelationsOf: (loom) => relationsIn(workspaceOf(loom)),
-      keepRelations: (loom, relations) => keepIn(workspaceOf(loom), relations),
-      relationsFileOf: (loom, relations) => Option.some(keptFile(workspaceOf(loom), relations)),
+      keptRelationsOf: (loom) => relationsIn(relationsHome(loom)),
+      keepRelations: (loom, relations) => keepIn(relationsHome(loom), relations),
+      relationsFileOf: (loom, relations) => Option.some(keptFile(relationsHome(loom), relations)),
     }
     return source
   }),
@@ -302,23 +302,4 @@ export const FileSystemEnvironment = Layer.mergeAll(
   FileSystemSource,
   FileSystemSettings,
   DiskCache,
-)
-
-export const Environment = Layer.unwrap(
-  Config.option(Config.String('LOOM_STORAGE_URL')).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed(FileSystemEnvironment),
-        onSome: (url) =>
-          Config.Redacted('LOOM_STORAGE_KEY').pipe(
-            Effect.map((key) =>
-              RemoteEnvironment(url).pipe(
-                Layer.provide(storageOverHttp(key)),
-                Layer.provide(FetchHttpClient.layer),
-              ),
-            ),
-          ),
-      }),
-    ),
-  ),
 )

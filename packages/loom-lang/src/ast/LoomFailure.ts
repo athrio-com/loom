@@ -39,13 +39,13 @@ import type {
   UnfitText,
 } from '../EditBuilder'
 import type { NoSuchLoom } from '../OutlineBuilder'
-import type { RequestUnread } from '../LoomServer'
-import type { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../TypeScriptCompilers'
+import type { NoWorkspaceNamed, RequestUnread } from '../LoomServer'
+import type { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../MachineTypeScript'
+import type { TypeScriptNotProvided } from '../HostServices'
 import type { NotRemoved, NotWritten } from '../LoomTangler'
 import type { TropeRefused } from '../TropePackages'
 import type { RelationsNotKept, StorageTakesNoWrite } from '../WorkspaceSource'
-import type { WorkerNotBuilt } from '../WorkerBuild'
-import type { TypeScriptNotInPage } from '../platform/browser/server'
+import type { EntryNotBuilt } from '../EntryBuild'
 
 export type Problem = { readonly summary: string; readonly detail: string }
 
@@ -67,7 +67,7 @@ export type Wording<Failure extends { readonly _tag: string }> = {
   readonly [Tag in Failure['_tag']]: (failure: Extract<Failure, { readonly _tag: Tag }>) => Problem
 }
 
-export type ReadingFailure = ReadError | InvalidAnchorDelims
+export type ReadingFailure = ReadError | InvalidAnchorDelims | NoWorkspaceNamed
 
 const delimiterAdvice = `Set \`anchor\` in \`.loom/config.yaml\` to a pair that Loom does not use and your code never writes, such as \`${defaultAnchorDelims.open}\` and \`${defaultAnchorDelims.close}\`.`
 
@@ -80,17 +80,22 @@ const readingWording: Wording<ReadingFailure> = {
     problem('An anchor delimiter cannot hold white space.', delimiterAdvice),
   ReservedAnchorDelims: ({ marker }) =>
     problem(`An anchor cannot open with \`${marker}\`, which Loom already uses.`, delimiterAdvice),
+  NoWorkspaceNamed: () =>
+    problem(
+      'The editor named no workspace for Loom to serve.',
+      'Open a folder in the editor, so that it names the folder as it connects.',
+    ),
 }
 
-export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten | WorkerNotBuilt
+export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten | EntryNotBuilt
 
 const writingWording: Wording<WritingFailure> = {
   NotWritten: ({ path, cause }) => problem(`Loom could not write ${path}.`, reasonOf(cause)),
   NotRemoved: ({ path, cause }) => problem(`Loom could not remove ${path}.`, reasonOf(cause)),
   SettingsNotWritten: ({ path, cause }) =>
     problem(`Loom could not write ${path}.`, reasonOf(cause)),
-  WorkerNotBuilt: ({ said }) =>
-    problem('Loom could not bundle the worker a page runs.', said.map(reasonOf).join(' ')),
+  EntryNotBuilt: ({ entry, said }) =>
+    problem(`Loom could not build the entry ${entry}.`, said.map(reasonOf).join(' ')),
 }
 
 export type TanglingFailure = TangleError
@@ -114,7 +119,7 @@ export type PackageFailure =
   | StoreError
   | TypeScriptNotFetched
   | ClassicTypeScriptMissing
-  | TypeScriptNotInPage
+  | TypeScriptNotProvided
   | ServiceError
 
 const packageWording: Wording<PackageFailure> = {
@@ -131,10 +136,10 @@ const packageWording: Wording<PackageFailure> = {
         ),
       onSome: (found) => problem(`The TypeScript in ${found} did not load.`, reasonOf(cause)),
     }),
-  TypeScriptNotInPage: () =>
+  TypeScriptNotProvided: () =>
     problem(
-      'Loom in a page checks no TypeScript.',
-      'Open the workspace with Loom on a machine to check it.',
+      'Loom has no TypeScript to check this code with.',
+      'Open the workspace where Loom can load or fetch TypeScript.',
     ),
   ServiceError: ({ service, reason }) =>
     problem(`The ${service} language service failed.`, reasonOf(reason)),
@@ -146,7 +151,10 @@ const keepingWording: Wording<KeepingFailure> = {
   RelationsNotKept: ({ workspace, cause }) =>
     problem(`Loom could not keep the relations of ${workspace}.`, reasonOf(cause)),
   StorageTakesNoWrite: ({ workspace }) =>
-    problem(`Loom could not keep the relations of ${workspace}.`, 'Remote storage takes no write.'),
+    problem(
+      `Loom could not keep the relations of ${workspace}.`,
+      'The storage that keeps it takes no write.',
+    ),
 }
 
 export type AskingFailure =

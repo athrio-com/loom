@@ -6,21 +6,24 @@ import {
   Duration,
   Effect,
   Exit,
+  FiberSet,
   Layer,
   Logger,
-  ManagedRuntime,
   Match,
   Option,
   Schema,
   Ref,
   Scheduler,
+  type Scope,
   Semaphore,
   pipe,
 } from 'effect'
 import type {
+  Connection,
   CreateFile,
   FileEvent,
   InitializeParams,
+  InitializeResult,
   Language,
   LanguageServer,
   LanguageServerProject,
@@ -67,10 +70,17 @@ import {
   type Work,
 } from '#ast/LoomFailure'
 import { LoomFormatter } from './LoomFormatter'
-import { loomLanguagePlugin, loomServicePlugins } from './LoomLanguagePlugin'
+import { loomLanguagePlugin, loomServicePlugins, type ServerRun } from './LoomLanguagePlugin'
+import { LanguagePackages } from './LanguagePackages'
+import { TropePackages } from './TropePackages'
 import { type TableOfContents } from './weave/TableOfContentsBuilder'
 import { type Workspace, WorkspaceSource } from './WorkspaceSource'
-import { edge } from '#platform/server'
+import {
+  type Hosted,
+  LanguageServices,
+  ServerFiles,
+  TypeScriptCompilers,
+} from './HostServices'
 
 const lineFor = (failure: LoomFailure): string => lineOf(describe(failure))
 
@@ -97,24 +107,22 @@ const told =
           cause,
         )
 
-const workspaceNamed = (source: WorkspaceSource['Service'], home: string, location: string): string =>
-  Option.getOrElse(
-    Option.filter(Option.some(source.workspaceOf(location)), (named) => named !== location),
-    () => home,
-  )
-
 const workspaceFor = (source: WorkspaceSource['Service'], home: string, uri: URI): string =>
-  uri.scheme === 'file'
-    ? Option.getOrElse(edge.workspaceOfFile(uri), () => home)
-    : workspaceNamed(source, home, source.locationOf(uri))
+  Option.getOrElse(source.workspaceOf(source.locationOf(uri)), () => home)
+
+const workspaceAt = (source: WorkspaceSource['Service'], location: string): string =>
+  Option.getOrElse(source.workspaceOf(location), () => location)
+
+type Projecting = LoomCompiler | DocumentSource | WorkspaceSource
 
 const languageServiceOver = (
+  run: ServerRun<Projecting>,
   server: LanguageServer,
   plugins: ReadonlyArray<LanguageServicePlugin>,
   savedLoom: (uri: URI) => Option.Option<IScriptSnapshot>,
 ): LanguageService => {
   const language: Language<URI> = createLanguage<URI>(
-    [{ getLanguageId: (uri) => server.documents.get(uri)?.languageId }, loomLanguagePlugin(runtime)],
+    [{ getLanguageId: (uri) => server.documents.get(uri)?.languageId }, loomLanguagePlugin(run)],
     createUriMap(false),
     (uri, includeFsFiles) =>
       Option.match(
@@ -139,18 +147,19 @@ const languageServiceOver = (
 }
 
 export const projectOver = (
+  run: ServerRun<Projecting>,
   server: LanguageServer,
   plugins: ReadonlyArray<LanguageServicePlugin>,
 ): LanguageServerProject => {
-  const savedLoom = savedLooms()
-  const state = { service: languageServiceOver(server, plugins, savedLoom) }
+  const savedLoom = savedLooms(run)
+  const state = { service: languageServiceOver(run, server, plugins, savedLoom) }
   return {
     setup: () => undefined,
     getLanguageService: () => state.service,
     getExistingLanguageServices: () => [state.service],
     reload: () => {
       state.service.dispose()
-      state.service = languageServiceOver(server, plugins, savedLoom)
+      state.service = languageServiceOver(run, server, plugins, savedLoom)
     },
   }
 }
@@ -199,30 +208,40 @@ const snapshotBy = Match.fn(
   Match.orElse((matched, { inMemory }) => inMemory(matched)),
 )
 
-const savedLooms = (): ((uri: URI) => Option.Option<IScriptSnapshot>) => {
+const savedTime = (
+  uri: URI,
+): Effect.Effect<Option.Option<readonly [string, number]>, never, WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.map((source) => {
+      const loom = source.locationOf(uri)
+      return Option.map(source.savedAt(loom), (modified) => [loom, modified] as const)
+    }),
+  )
+
+const savedLooms = (run: ServerRun<Projecting>): ((uri: URI) => Option.Option<IScriptSnapshot>) => {
   const read = new Map<string, SavedLoom>()
   const shown = new Map<string, ShownLoom>()
   const readAgain = (path: string, modified: number): Option.Option<IScriptSnapshot> =>
-    Option.map(runtime.runSync(fetchSaved(path)), (text) => {
+    Option.map(run.runSync(fetchSaved(path)), (text) => {
       const snapshot = stringSnapshot(text)
       read.set(path, { modified, snapshot })
       return snapshot
     })
   const onDisk = (uri: URI): Option.Option<IScriptSnapshot> =>
     pipe(
-      edge.modifiedAt(uri),
-      Option.flatMap((modified) =>
+      run.runSync(savedTime(uri)),
+      Option.flatMap(([loom, modified]) =>
         pipe(
-          Option.fromNullishOr(read.get(uri.fsPath)),
+          Option.fromNullishOr(read.get(loom)),
           Option.filter((held) => held.modified === modified),
           Option.map((held) => held.snapshot),
-          Option.orElse(() => readAgain(uri.fsPath, modified)),
+          Option.orElse(() => readAgain(loom, modified)),
         ),
       ),
     )
   const inMemory = (uri: URI): Option.Option<IScriptSnapshot> =>
     Option.map(
-      Exit.match(runtime.runSyncExit(heldText(uri)), {
+      Exit.match(run.runSyncExit(heldText(uri)), {
         onFailure: () => Option.none<string>(),
         onSuccess: (text) => text,
       }),
@@ -243,6 +262,7 @@ const savedLooms = (): ((uri: URI) => Option.Option<IScriptSnapshot>) => {
 }
 
 export const workspaceProject = (
+  run: ServerRun<Projecting>,
   server: LanguageServer,
   home: string,
   services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
@@ -252,12 +272,12 @@ export const workspaceProject = (
   edited: Ref.Ref<ReadonlySet<string>>,
 ): LanguageServerProject => ({
   setup: (server) => {
-    watchConfigs(server, home, services, projects, places, reprojecting, edited)
-    watchLooms(server, home, projects, places, reprojecting, edited)
+    watchConfigs(run, server, home, services, projects, places, reprojecting, edited)
+    watchLooms(run, server, home, projects, places, reprojecting, edited)
     watchRelations(server)
   },
   getLanguageService: (uri) =>
-    runtime.runPromise(
+    run.runPromise(
       reprojecting
         .withPermits(1)(
           settleEdits(server, home, projects, places, edited).pipe(
@@ -270,7 +290,7 @@ export const workspaceProject = (
         ),
     ),
   getExistingLanguageServices: () =>
-    runtime.runPromise(
+    run.runPromise(
       reprojecting.withPermits(1)(settleEdits(server, home, projects, places, edited)).pipe(
         Effect.andThen(Cache.values(projects)),
         Effect.flatMap((all) =>
@@ -282,7 +302,7 @@ export const workspaceProject = (
       ),
     ),
   reload: () =>
-    runtime.runSync(
+    run.runSync(
       Cache.values(projects).pipe(
         Effect.flatMap((all) =>
           Effect.forEach(all, (project) => Effect.sync(() => project.reload()), { discard: true }),
@@ -400,6 +420,7 @@ const retype = (
       }).pipe(Effect.andThen(Effect.sync(() => void server.languageFeatures.requestRefresh(true))))
 
 const watchConfigs = (
+  run: ServerRun<Projecting>,
   server: LanguageServer,
   home: string,
   services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
@@ -416,7 +437,7 @@ const watchConfigs = (
   ])
   server.fileWatcher.onDidChangeWatchedFiles(
     ({ changes }) =>
-      void runtime.runFork(
+      void run.runFork(
         reprojecting.withPermits(1)(
           WorkspaceSource.pipe(
             Effect.flatMap((source) =>
@@ -637,6 +658,7 @@ export const closeOf = (
   )
 
 const rereadOnDisk = (
+  run: ServerRun<Projecting>,
   server: LanguageServer,
   home: string,
   projects: Cache.Cache<string, LanguageServerProject>,
@@ -644,7 +666,7 @@ const rereadOnDisk = (
   fetched: Effect.Effect<ReadonlyArray<FileEvent>, never, WorkspaceSource | DocumentSource>,
   forgottenBy: (changes: ReadonlyArray<FileEvent>) => ReadonlyArray<URI>,
 ): void =>
-  void runtime.runFork(
+  void run.runFork(
     reprojecting.withPermits(1)(
       fetched.pipe(
         Effect.flatMap((changes) =>
@@ -660,6 +682,7 @@ const rereadOnDisk = (
   )
 
 const watchLooms = (
+  run: ServerRun<Projecting>,
   server: LanguageServer,
   home: string,
   projects: Cache.Cache<string, LanguageServerProject>,
@@ -668,10 +691,11 @@ const watchLooms = (
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
   void server.fileWatcher.watchFiles(['**/*.loom'])
-  const seen = runtime.runSync(Ref.make<ReadonlyMap<string, string>>(new Map()))
+  const seen = run.runSync(Ref.make<ReadonlyMap<string, string>>(new Map()))
   server.documents.onDidChangeContent(({ document }) => {
-    runtime.runSync(recordEdit(edited, URI.parse(document.uri)))
+    run.runSync(recordEdit(edited, URI.parse(document.uri)))
     keepInStep(
+      run,
       server,
       home,
       projects,
@@ -685,6 +709,7 @@ const watchLooms = (
   })
   server.fileWatcher.onDidChangeWatchedFiles(({ changes }) =>
     rereadOnDisk(
+      run,
       server,
       home,
       projects,
@@ -697,8 +722,9 @@ const watchLooms = (
   )
   server.documents.onDidClose(({ document }) => {
     const uri = URI.parse(document.uri)
-    runtime.runSync(forgetSeen(seen, uri))
+    run.runSync(forgetSeen(seen, uri))
     rereadOnDisk(
+      run,
       server,
       home,
       projects,
@@ -829,6 +855,7 @@ const applySummaryEdits = (
     : Effect.void
 
 const keepInStep = (
+  run: ServerRun<Projecting>,
   server: LanguageServer,
   home: string,
   projects: Cache.Cache<string, LanguageServerProject>,
@@ -840,7 +867,7 @@ const keepInStep = (
   after: string,
 ): void => {
   if (!isLoom(uri)) return
-  void runtime.runFork(
+  void run.runFork(
     Ref.modify(
       seen,
       (texts) =>
@@ -895,7 +922,7 @@ const workspaceAsked = (
     ),
     {
       onNone: () => home,
-      onSome: (workspace) => source.workspaceOf(source.locationOf(URI.parse(workspace))),
+      onSome: (workspace) => workspaceAt(source, source.locationOf(URI.parse(workspace))),
     },
   )
 
@@ -1082,13 +1109,35 @@ const refusalOf = (failure: LoomFailure): ResponseError<Record<string, unknown>>
     Object.fromEntries(Object.entries(failure).filter(([key]) => key !== 'cause')),
   )
 
-const runtime = ManagedRuntime.make(
-  Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).pipe(
-    Layer.provideMerge(DocumentSource.layer),
-    Layer.provideMerge(edge.platform),
-    Layer.provideMerge(Logger.layer([serverLogger])),
-  ),
+const ServerServices = Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).pipe(
+  Layer.provideMerge(DocumentSource.layer),
+  Layer.provideMerge(Layer.mergeAll(LanguagePackages.layer, TropePackages.layer)),
+  Layer.provideMerge(Logger.layer([serverLogger])),
 )
+
+export type Served = Hosted | Layer.Success<typeof ServerServices> | Scope.Scope
+
+type Held = Ref.Ref<Option.Option<Cache.Cache<string, LanguageServerProject>>>
+
+const disposeProjects = (held: Held): Effect.Effect<void> =>
+  Ref.get(held).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed<ReadonlyArray<LanguageServerProject>>([]),
+        onSome: (projects) => Cache.values(projects),
+      }),
+    ),
+    Effect.flatMap((all) =>
+      Effect.forEach(all, (project) =>
+        Effect.promise(async () => (await project.getExistingLanguageServices()) ?? []),
+      ),
+    ),
+    Effect.flatMap((services) =>
+      Effect.sync(() => services.flat().forEach((service) => service.dispose())),
+    ),
+  )
+
+export class NoWorkspaceNamed extends Data.TaggedError('NoWorkspaceNamed')<{}> {}
 
 const openedFolders = (params: InitializeParams): ReadonlyArray<string> =>
   Option.getOrElse(
@@ -1107,18 +1156,21 @@ const workspacesAt = (
   source: WorkspaceSource['Service'],
   folders: ReadonlyArray<string>,
 ): ReadonlyArray<string> =>
-  Array.dedupe(folders.map((folder) => source.workspaceOf(source.locationOf(URI.parse(folder)))))
+  Array.dedupe(folders.map((folder) => workspaceAt(source, source.locationOf(URI.parse(folder)))))
 
 const servedWorkspaces = (
   params: InitializeParams,
-): Effect.Effect<Array.NonEmptyReadonlyArray<string>, never, WorkspaceSource> =>
-  WorkspaceSource.pipe(
-    Effect.map((source) =>
+): Effect.Effect<Array.NonEmptyReadonlyArray<string>, NoWorkspaceNamed, WorkspaceSource | ServerFiles> =>
+  Effect.all([WorkspaceSource, ServerFiles]).pipe(
+    Effect.flatMap(([source, files]) =>
       Array.match(workspacesAt(source, openedFolders(params)), {
-        onEmpty: (): Array.NonEmptyReadonlyArray<string> => [
-          source.workspaceOf(edge.fallbackFolder()),
-        ],
-        onNonEmpty: (named) => named,
+        onEmpty: () =>
+          Option.match(files.fallbackFolder, {
+            onNone: () => Effect.fail(new NoWorkspaceNamed()),
+            onSome: (folder) =>
+              Effect.succeed<Array.NonEmptyReadonlyArray<string>>([workspaceAt(source, folder)]),
+          }),
+        onNonEmpty: (named) => Effect.succeed(named),
       }),
     ),
   )
@@ -1173,15 +1225,19 @@ const warmCorpus = (
     ),
   )
 
-const warmInTurn = (places: ReadonlyArray<Option.Option<string>>): void =>
-  Array.match(places, {
-    onEmpty: () => undefined,
-    onNonEmpty: ([place, ...rest]) =>
-      void setTimeout(() => {
-        runtime.runSync(warmCorpus(place))
-        warmInTurn(rest)
-      }, 10),
-  })
+const warmInTurn = (
+  places: ReadonlyArray<Option.Option<string>>,
+): Effect.Effect<void, never, LoomCompiler | WorkspaceSource> =>
+  Effect.forEach(
+    places,
+    (place) =>
+      Effect.sleep('10 millis').pipe(
+        Effect.andThen(
+          warmCorpus(place).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true)),
+        ),
+      ),
+    { discard: true },
+  )
 
 const closeRemoved = (
   server: LanguageServer,
@@ -1207,18 +1263,20 @@ const closeRemoved = (
 const openAdded = (
   places: Places,
   added: ReadonlyArray<string>,
-): Effect.Effect<void, never, WorkspaceSource> =>
+): Effect.Effect<void, never, LoomCompiler | WorkspaceSource | Scope.Scope> =>
   WorkspaceSource.pipe(
     Effect.flatMap((source) =>
       Effect.forEach(workspacesAt(source, added), (workspace) => placeOpened(places, workspace)),
     ),
-    Effect.flatMap((opened) => Effect.sync(() => warmInTurn(opened))),
+    Effect.flatMap((opened) => Effect.forkScoped(warmInTurn(opened))),
+    Effect.asVoid,
   )
 
 const urisOf = (folders: ReadonlyArray<{ readonly uri: string }>): ReadonlyArray<string> =>
   folders.map((folder) => folder.uri)
 
 const watchFolders = (
+  run: ServerRun<Served>,
   server: LanguageServer,
   services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
   projects: Cache.Cache<string, LanguageServerProject>,
@@ -1227,7 +1285,7 @@ const watchFolders = (
 ): void =>
   void server.workspaceFolders.onDidChange(
     ({ added, removed }) =>
-      void runtime.runFork(
+      void run.runFork(
         reprojecting.withPermits(1)(
           closeRemoved(server, services, projects, places, urisOf(removed)).pipe(
             Effect.andThen(openAdded(places, urisOf(added))),
@@ -1245,9 +1303,9 @@ const placeFirst = (places: Places, workspace: string, loom: string): Effect.Eff
     ),
   )
 
-const watchPlaces = (server: LanguageServer, home: string, places: Places): void =>
+const watchPlaces = (run: ServerRun<Projecting>, server: LanguageServer, home: string, places: Places): void =>
   void server.fileWatcher.onDidChangeWatchedFiles(({ changes }) =>
-    runtime.runSync(
+    run.runSync(
       WorkspaceSource.pipe(
         Effect.flatMap((source) =>
           Effect.forEach(
@@ -1263,80 +1321,113 @@ const watchPlaces = (server: LanguageServer, home: string, places: Places): void
     ),
   )
 
-export const startLanguageServer = (): void => {
-  const connection = edge.connection()
-  const server = edge.serverOver(connection)
+const answerRequests = (
+  run: ServerRun<Projecting>,
+  server: LanguageServer,
+  home: string,
+  projects: Cache.Cache<string, LanguageServerProject>,
+  places: Places,
+  reprojecting: Semaphore.Semaphore,
+  edited: Ref.Ref<ReadonlySet<string>>,
+): void => {
+  const answered = <A, E extends LoomFailure>(asking: Effect.Effect<A, E, Projecting>): Promise<A> =>
+    run.runPromise(
+      reprojecting
+        .withPermits(1)(
+          settleEdits(server, home, projects, places, edited).pipe(Effect.andThen(asking)),
+        )
+        .pipe(Effect.mapError(refusalOf)),
+    )
+  server.connection.onRequest(contentsRequest, (asked: unknown) =>
+    run.runPromise(
+      reprojecting.withPermits(1)(contentsFor(places, home, asked)).pipe(Effect.mapError(inWords)),
+    ),
+  )
+  server.connection.onRequest(outlineRequest, (asked: unknown) =>
+    answered(outlineFor(places, home, asked)),
+  )
+  server.connection.onRequest(conceptsRequest, (asked: unknown) =>
+    answered(conceptsFor(places, home, asked)),
+  )
+  server.connection.onRequest(typesRequest, (asked: unknown) =>
+    answered(typesFor(places, home, asked)),
+  )
+  server.connection.onRequest(editRequest, (asked: unknown) => answered(editFor(places, home, asked)))
+}
 
-  connection.onInitialize(async (params) => {
-    const workspaces = await runtime.runPromise(servedWorkspaces(params))
+const initialize = (
+  run: ServerRun<Served>,
+  server: LanguageServer,
+  held: Held,
+  params: InitializeParams,
+): Effect.Effect<InitializeResult, Error, Served> =>
+  Effect.gen(function* () {
+    const workspaces = yield* servedWorkspaces(params)
     const home = Array.headNonEmpty(workspaces)
-    const { places, opened, services, projects, plugins, reprojecting, edited } =
-      await runtime.runPromise(
-        Effect.gen(function* () {
-          const places = yield* Cache.makeWith(openedPlace, {
-            capacity: Infinity,
-            timeToLive: lifetimeOf,
-          })
-          const homePlace = yield* Cache.get(places, home)
-          const otherPlaces = yield* Effect.forEach(Array.tailNonEmpty(workspaces), (workspace) =>
-            placeOpened(places, workspace),
-          )
-          const opened = [homePlace, ...otherPlaces]
-          const sdk = yield* edge.typescriptFor(params.initializationOptions, (effect) =>
-            runtime.runPromise(effect),
-          )
-          const services = yield* Cache.make({
-            capacity: Infinity,
-            lookup: (workspace: string) =>
-              loomServicePlugins(runtime, sdk, edge.servicesOf, workspace),
-          })
-          const projects = yield* Cache.make({
-            capacity: Infinity,
-            lookup: (workspace: string) =>
-              placeOpened(places, workspace).pipe(
-                Effect.andThen(Cache.get(services, workspace)),
-                Effect.flatMap((plugins) => Effect.sync(() => projectOver(server, plugins))),
-              ),
-          })
-          const plugins = yield* Cache.get(services, home)
-          const reprojecting = yield* Semaphore.make(1)
-          const edited = yield* Ref.make<ReadonlySet<string>>(new Set())
-          return { places, opened, services, projects, plugins, reprojecting, edited }
-        }).pipe(Effect.mapError(inWords)),
-      )
-    warmInTurn(opened)
-    watchFolders(server, services, projects, places, reprojecting)
-    watchPlaces(server, home, places)
-    connection.onRequest(contentsRequest, (asked: unknown) =>
-      runtime.runPromise(
-        reprojecting.withPermits(1)(contentsFor(places, home, asked)).pipe(Effect.mapError(inWords)),
-      ),
+    const places = yield* Cache.makeWith(openedPlace, {
+      capacity: Infinity,
+      timeToLive: lifetimeOf,
+    })
+    const homePlace = yield* Cache.get(places, home)
+    const otherPlaces = yield* Effect.forEach(Array.tailNonEmpty(workspaces), (workspace) =>
+      placeOpened(places, workspace),
     )
-    const answered = <A, E extends LoomFailure>(
-      asking: Effect.Effect<A, E, LoomCompiler | DocumentSource | WorkspaceSource>,
-    ): Promise<A> =>
-      runtime.runPromise(
-        reprojecting
-          .withPermits(1)(
-            settleEdits(server, home, projects, places, edited).pipe(Effect.andThen(asking)),
-          )
-          .pipe(Effect.mapError(refusalOf)),
-      )
-    connection.onRequest(outlineRequest, (asked: unknown) =>
-      answered(outlineFor(places, home, asked)),
-    )
-    connection.onRequest(conceptsRequest, (asked: unknown) =>
-      answered(conceptsFor(places, home, asked)),
-    )
-    connection.onRequest(typesRequest, (asked: unknown) => answered(typesFor(places, home, asked)))
-    connection.onRequest(editRequest, (asked: unknown) => answered(editFor(places, home, asked)))
+    const compilers = yield* TypeScriptCompilers
+    const languages = yield* LanguageServices
+    const sdk = yield* compilers.sdkFor(params.initializationOptions, run.runPromise)
+    const services = yield* Cache.make({
+      capacity: Infinity,
+      lookup: (workspace: string) => loomServicePlugins(run, sdk, languages.servicesOf, workspace),
+    })
+    const projects = yield* Cache.make({
+      capacity: Infinity,
+      lookup: (workspace: string) =>
+        placeOpened(places, workspace).pipe(
+          Effect.andThen(Cache.get(services, workspace)),
+          Effect.flatMap((plugins) => Effect.sync(() => projectOver(run, server, plugins))),
+        ),
+    })
+    yield* Ref.set(held, Option.some(projects))
+    const plugins = yield* Cache.get(services, home)
+    const reprojecting = yield* Semaphore.make(1)
+    const edited = yield* Ref.make<ReadonlySet<string>>(new Set())
+    yield* Effect.forkScoped(warmInTurn([homePlace, ...otherPlaces]))
+    yield* Effect.sync(() => {
+      watchFolders(run, server, services, projects, places, reprojecting)
+      watchPlaces(run, server, home, places)
+      answerRequests(run, server, home, projects, places, reprojecting, edited)
+    })
     return server.initialize(
       params,
-      workspaceProject(server, home, services, projects, places, reprojecting, edited),
+      workspaceProject(run, server, home, services, projects, places, reprojecting, edited),
       [...plugins],
     )
+  }).pipe(Effect.mapError(inWords))
+
+const servedOver = (connection: Connection): Effect.Effect<void, never, Served> =>
+  Effect.gen(function* () {
+    const files = yield* ServerFiles
+    const held: Held = yield* Ref.make(Option.none<Cache.Cache<string, LanguageServerProject>>())
+    yield* Effect.addFinalizer(() => disposeProjects(held))
+    const fibers = yield* FiberSet.make()
+    yield* Effect.addFinalizer(() => Effect.sync(() => connection.dispose()))
+    const context = yield* Effect.context<Served>()
+    const run: ServerRun<Served> = {
+      runSync: Effect.runSyncWith(context),
+      runSyncExit: Effect.runSyncExitWith(context),
+      runPromise: yield* FiberSet.runtimePromise(fibers)<Served>(),
+      runFork: yield* FiberSet.runtime(fibers)<Served>(),
+    }
+    const server = files.serverOver(connection)
+    yield* Effect.sync(() => {
+      connection.onInitialize((params) => run.runPromise(initialize(run, server, held, params)))
+      connection.onInitialized(() => server.initialized())
+      connection.onShutdown(server.shutdown)
+      connection.listen()
+    })
   })
-  connection.onInitialized(() => server.initialized())
-  connection.onShutdown(server.shutdown)
-  connection.listen()
-}
+
+export const serve = (connection: Connection): Effect.Effect<void, never, Hosted | Scope.Scope> =>
+  Layer.build(Layer.fresh(ServerServices)).pipe(
+    Effect.flatMap((own) => servedOver(connection).pipe(Effect.provide(own))),
+  )

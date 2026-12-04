@@ -35,8 +35,9 @@ import {
   reasonOf,
   refusedBy,
 } from '#ast/LoomFailure'
-import { RequestUnread } from '../src/LoomServer'
-import { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../src/TypeScriptCompilers'
+import { NoWorkspaceNamed, RequestUnread } from '../src/LoomServer'
+import { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../src/MachineTypeScript'
+import { TypeScriptNotProvided } from '../src/HostServices'
 import { NoSuchLoom } from '../src/OutlineBuilder'
 import {
   BookExists,
@@ -64,8 +65,7 @@ import {
 import { NotRemoved, NotWritten } from '../src/LoomTangler'
 import { TropeRefused } from '../src/TropePackages'
 import { RelationsNotKept, StorageTakesNoWrite } from '../src/WorkspaceSource'
-import { WorkerNotBuilt } from '../src/WorkerBuild'
-import { TypeScriptNotInPage } from '../src/platform/browser/server'
+import { EntryNotBuilt } from '../src/EntryBuild'
 
 const nowhere: Position = { start: { line: 1, offset: 0 }, end: { line: 1, offset: 0 } }
 
@@ -77,13 +77,14 @@ const samples: {
   IdenticalAnchorDelims: new IdenticalAnchorDelims({ delim: '|' }),
   WhitespaceAnchorDelims: new WhitespaceAnchorDelims({ open: '( ', close: ')' }),
   ReservedAnchorDelims: new ReservedAnchorDelims({ marker: '#' }),
+  NoWorkspaceNamed: new NoWorkspaceNamed(),
   NotWritten: new NotWritten({ path: '/book/out/ledger.ts', cause: new Error('read-only disk') }),
   NotRemoved: new NotRemoved({ path: '/book/out/old.ts', cause: new Error('read-only disk') }),
   SettingsNotWritten: new SettingsNotWritten({
     path: '/book/.loom/config.yaml',
     cause: new Error('read-only disk'),
   }),
-  WorkerNotBuilt: new WorkerNotBuilt({ said: ['Could not resolve: "vscode-uri"'] }),
+  EntryNotBuilt: new EntryNotBuilt({ entry: 'HostPage', said: ['Could not resolve: "vscode-uri"'] }),
   TangleError: new TangleError({
     entry: '/book/book.loom',
     failures: [
@@ -102,13 +103,13 @@ const samples: {
     cause: new Error('offline'),
   }),
   ClassicTypeScriptMissing: new ClassicTypeScriptMissing({ folder: '/book', tsdk: Option.none() }),
-  TypeScriptNotInPage: new TypeScriptNotInPage(),
+  TypeScriptNotProvided: new TypeScriptNotProvided(),
   ServiceError: new ServiceError({ service: 'typescript', reason: 'the formatter did not load' }),
   RelationsNotKept: new RelationsNotKept({
     workspace: '/book',
     cause: new Error('read-only disk'),
   }),
-  StorageTakesNoWrite: new StorageTakesNoWrite({ workspace: 'https://example.com/workspace' }),
+  StorageTakesNoWrite: new StorageTakesNoWrite({ workspace: 'memory:/books/42' }),
   RequestUnread: new RequestUnread({
     request: 'loom/edit',
     cause: new Error('Missing key at ["edit"]'),
@@ -289,9 +290,11 @@ it('names the work a defect struck, and what the work was on', () => {
   )
 })
 
-it('tells relations a disk did not keep from relations remote storage never takes', () => {
+it("tells relations a disk did not keep from relations a host's storage never takes", () => {
   expect(describe(samples.RelationsNotKept).detail).toBe('read-only disk.')
-  expect(describe(samples.StorageTakesNoWrite).detail).toBe('Remote storage takes no write.')
+  expect(describe(samples.StorageTakesNoWrite).detail).toBe(
+    'The storage that keeps it takes no write.',
+  )
 })
 
 class Unreachable extends Data.TaggedError('Unreachable')<{ readonly url: string }> {}

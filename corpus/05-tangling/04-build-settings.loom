@@ -42,9 +42,9 @@ export const anchorDelimsOf = (
 
 ## The service
 
-The `WorkspaceSettings` service is what the compiler, the language plugin, and the server depend on, so they reach the configuration through the same dependency injection they use for every other pass. Its `resolve` method takes a loom's location and answers the loom's `BuildSettings`. Its `manifest` method takes a workspace's location and answers the workspace's manifest, or nothing when the workspace holds no configuration. It fails with a `ReadError` when the manifest cannot be fetched at all, as when remote storage refuses its key.
+The `WorkspaceSettings` service is what the compiler, the language plugin, and the server depend on, so they reach the configuration through the same dependency injection they use for every other pass. Its `resolve` method takes a loom's location and answers the loom's `BuildSettings`. Its `manifest` method takes a workspace's location and answers the workspace's manifest, or nothing when the workspace holds no configuration. It fails with a `ReadError` when the manifest cannot be fetched at all, as when a host's storage cannot open the workspace.
 
-Like the `WorkspaceSource` service, its own layer dies, because only an environment can say where the configuration is kept. A test supplies settings of its own through the `Layer.succeed` function.
+Like the `WorkspaceSource` service, its own layer dies, because only a host can say where the configuration is kept. A test supplies settings of its own through the `Layer.succeed` function.
 
 =>
 
@@ -92,7 +92,7 @@ export const FileSystemSettings = Layer.effect(
 
 ## Settings from a manifest
 
-A manifest that arrives whole, such as the one remote storage sends, turns into settings without `LoomConfig`. The function `settingsOfManifest` reads the same settings from it that `settingsOf` reads from a resolved configuration, and gives Loom's defaults, with no languages and no tropes, when there is no manifest at all. A manifest's variables may be numbers or booleans, so each one becomes the string a warp interpolates.
+A manifest that arrives whole, such as the one a host's storage opens a workspace with, turns into settings without `LoomConfig`. The function `settingsOfManifest` reads the same settings from it that `settingsOf` reads from a resolved configuration, and gives Loom's defaults, with no languages and no tropes, when there is no manifest at all. A manifest's variables may be numbers or booleans, so each one becomes the string a warp interpolates.
 
 =>
 

@@ -19,10 +19,6 @@ export interface InstalledTropes {
   readonly looms: Effect.Effect<ReadonlyMap<Location, string>>
 }
 
-export type TropeShelf = (workspace: Location, tropes: ReadonlyArray<string>) => InstalledTropes
-
-export const noShelf: TropeShelf = () => ({ key: '', looms: Effect.succeed(new Map()) })
-
 const heldIn = (looms: ReadonlyMap<Location, string>): Source => ({
   read: (path) =>
     Option.match(Option.fromNullishOr(looms.get(path)), {
@@ -37,14 +33,9 @@ export class TropeRefused extends Data.TaggedError('TropeRefused')<{
   readonly reason: string
 }> {}
 
-export const tropesWith = (
-  shelf: TropeShelf,
-): Effect.Effect<
-  TropePackagesApi,
-  never,
-  WorkspaceSource | WorkspaceSettings | LoomCorpusAstBuilder
-> =>
-  Effect.gen(function* () {
+export class TropePackages extends Context.Service<TropePackages>()('TropePackages', {
+  make: Effect.gen(function* () {
+    const shelf = yield* TropeShelf
     const source = yield* WorkspaceSource
     const settings = yield* WorkspaceSettings
     const builder = yield* LoomCorpusAstBuilder
@@ -80,7 +71,7 @@ export const tropesWith = (
       workspace: Location,
       tropes: ReadonlyArray<string>,
     ): Effect.Effect<Declarations> => {
-      const installed = shelf(workspace, tropes)
+      const installed = shelf.installed(workspace, tropes)
       const key = JSON.stringify([workspace, installed.key])
       return Ref.get(kept).pipe(
         Effect.flatMap((known) =>
@@ -100,19 +91,52 @@ export const tropesWith = (
         Effect.flatMap(({ tropes }) =>
           Option.match(Option.filter(Option.fromNullishOr(tropes), Array.isReadonlyArrayNonEmpty), {
             onNone: () => Effect.succeed(noDeclarations),
-            onSome: (installed) => kindsOf(source.workspaceOf(loom), installed),
+            onSome: (installed) =>
+              kindsOf(Option.getOrElse(source.workspaceOf(loom), () => loom), installed),
           }),
         ),
       )
 
     const packages: TropePackagesApi = { kindsFor }
     return packages
-  })
-
-export class TropePackages extends Context.Service<TropePackages>()('TropePackages', {
-  make: tropesWith(noShelf),
+  }),
 }) {
   static readonly layer = Layer.effect(this, this.make).pipe(
     Layer.provide(LoomCorpusAstBuilder.layer),
   )
+}
+
+export interface TropeShelfApi {
+  readonly installed: (workspace: Location, tropes: ReadonlyArray<string>) => InstalledTropes
+}
+
+export type CarriedTropes = Readonly<Record<string, Readonly<Record<string, string>>>>
+
+const carriedShelf = (carried: CarriedTropes): TropeShelfApi => ({
+  installed: (_workspace, tropes) => {
+    const held = Object.entries(carried).filter(([id]) => tropes.includes(id))
+    return {
+      key: JSON.stringify(held.map(([id]) => id)),
+      looms: Effect.succeed(
+        new Map(
+          held.flatMap(([id, looms]) =>
+            Object.entries(looms).map(([name, text]) => [`trope:${id}/${name}`, text] as const),
+          ),
+        ),
+      ),
+    }
+  },
+})
+
+export class TropeShelf extends Context.Service<TropeShelf>()('TropeShelf', {
+  make: Effect.die('TropeShelf must be provided by a host') as Effect.Effect<TropeShelfApi>,
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+
+  static readonly none = Layer.succeed(this, {
+    installed: () => ({ key: '', looms: Effect.succeed(new Map()) }),
+  })
+
+  static readonly carried = (tropes: CarriedTropes): Layer.Layer<TropeShelf> =>
+    Layer.succeed(this, carriedShelf(tropes))
 }

@@ -46,15 +46,17 @@ export type Wording<Failure extends { readonly _tag: string }> = {
 
 ## Reading a workspace
 
-Loom reads a workspace before it tangles, weaves or checks it, and two things can stop the reading.
+Loom reads a workspace before it tangles, weaves or checks it, and three things can stop the reading.
 
-The disk may refuse a loom, a folder or a settings file, and so may the storage that keeps a remote workspace. A command may also name a path where nothing is. The corpus builder's error `ReadError` holds the `path` that was not read and the `cause`.
+The disk may refuse a loom, a folder or a settings file, and so may the storage a host keeps its workspaces in. A command may also name a path where nothing is. The corpus builder's error `ReadError` holds the `path` that was not read and the `cause`.
 
 The workspace's settings may name anchor delimiters that Loom cannot use. The function `checkAnchorDelims` raises one of four errors, which the type `InvalidAnchorDelims` gathers. A delimiter is empty. One text opens and closes an anchor. A delimiter holds white space. Or the opening delimiter is a mark Loom already uses, such as the `#` of a heading. Each of the four ends on the same advice, which names the setting and the pair Loom uses when the settings name none.
 
+An editor may connect to the language server and name no folder at all. A host on a machine then serves the folder the server runs in, but a host with no folder of its own has no workspace to read. The language server's error `NoWorkspaceNamed` says so, and has no fields.
+
 =>
 
-export type ReadingFailure = ReadError | InvalidAnchorDelims
+export type ReadingFailure = ReadError | InvalidAnchorDelims | NoWorkspaceNamed
 
 const delimiterAdvice = `Set \`anchor\` in \`.loom/config.yaml\` to a pair that Loom does not use and your code never writes, such as \`${defaultAnchorDelims.open}\` and \`${defaultAnchorDelims.close}\`.`
 
@@ -67,25 +69,30 @@ const readingWording: Wording<ReadingFailure> = {
     problem('An anchor delimiter cannot hold white space.', delimiterAdvice),
   ReservedAnchorDelims: ({ marker }) =>
     problem(`An anchor cannot open with \`${marker}\`, which Loom already uses.`, delimiterAdvice),
+  NoWorkspaceNamed: () =>
+    problem(
+      'The editor named no workspace for Loom to serve.',
+      'Open a folder in the editor, so that it names the folder as it connects.',
+    ),
 }
 
 ## Writing what Loom makes
 
 Loom writes the files a tangle composes and the lock that records them. It writes a woven corpus, and a loom whose boxes it brought back in step. It removes a file that lost its loom. The disk may refuse any of these, as a folder Loom may not write to does. The tangler's error `NotWritten` holds the `path` Loom could not write and the `cause`. Its error `NotRemoved` holds the same for a file Loom could not remove. A command that changes the workspace's settings writes the settings file, and the configuration's error `SettingsNotWritten` holds the same for that file.
 
-A release of Loom bundles the worker a browser page runs, as the chapter "Loom's language server in a page" describes. The bundler may refuse, as it does when a module it bundles names a package it cannot find. The error `WorkerNotBuilt` holds what the bundler `said`, one message for each thing it refused, and the detail reads each message as a sentence.
+A release of Loom builds the two entries a host imports, as the chapter "What a host provides" describes. The bundler may refuse, as it does when a module it bundles names a package it cannot find. The writer of declarations may refuse too, when an export of an entry states no type. The error `EntryNotBuilt` holds the `entry` it was building and what the bundler or the writer `said`, one message for each thing it refused, and the detail reads each message as a sentence.
 
 =>
 
-export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten | WorkerNotBuilt
+export type WritingFailure = NotWritten | NotRemoved | SettingsNotWritten | EntryNotBuilt
 
 const writingWording: Wording<WritingFailure> = {
   NotWritten: ({ path, cause }) => problem(`Loom could not write ${path}.`, reasonOf(cause)),
   NotRemoved: ({ path, cause }) => problem(`Loom could not remove ${path}.`, reasonOf(cause)),
   SettingsNotWritten: ({ path, cause }) =>
     problem(`Loom could not write ${path}.`, reasonOf(cause)),
-  WorkerNotBuilt: ({ said }) =>
-    problem('Loom could not bundle the worker a page runs.', said.map(reasonOf).join(' ')),
+  EntryNotBuilt: ({ entry, said }) =>
+    problem(`Loom could not build the entry ${entry}.`, said.map(reasonOf).join(' ')),
 }
 
 ## A tangle refused
@@ -122,7 +129,7 @@ A language's service comes to a workspace as a package, which Loom installs into
 - **The store cannot install a package.** Its error `StoreError` holds the `packageName` and the `cause`.
 - **The language server cannot fetch its TypeScript.** The server downloads a TypeScript of its own. The error `TypeScriptNotFetched` holds the `version`, the `folder` the download was meant for, and the `cause`.
 - **A project's TypeScript 6 is missing, or does not load.** The server's error `ClassicTypeScriptMissing` holds the `folder` Loom looked from. Its `tsdk` is the folder of a TypeScript that Loom found and could not load, and is none when Loom found no TypeScript.
-- **A page checks no TypeScript.** Loom's language server in a page runs no language package and fetches no TypeScript, so its edge refuses both compilers with the error `TypeScriptNotInPage`, which has no fields.
+- **The host provides no TypeScript.** A host that provides no compilers refuses both kinds with the error `TypeScriptNotProvided`, which has no fields, as the chapter "What a host provides" describes.
 - **A service fails at what it is asked,** such as formatting a section. The error `ServiceError` holds the `service` and the `reason`, in the service's own words.
 
 =>
@@ -131,7 +138,7 @@ export type PackageFailure =
   | StoreError
   | TypeScriptNotFetched
   | ClassicTypeScriptMissing
-  | TypeScriptNotInPage
+  | TypeScriptNotProvided
   | ServiceError
 
 const packageWording: Wording<PackageFailure> = {
@@ -148,10 +155,10 @@ const packageWording: Wording<PackageFailure> = {
         ),
       onSome: (found) => problem(`The TypeScript in ${found} did not load.`, reasonOf(cause)),
     }),
-  TypeScriptNotInPage: () =>
+  TypeScriptNotProvided: () =>
     problem(
-      'Loom in a page checks no TypeScript.',
-      'Open the workspace with Loom on a machine to check it.',
+      'Loom has no TypeScript to check this code with.',
+      'Open the workspace where Loom can load or fetch TypeScript.',
     ),
   ServiceError: ({ service, reason }) =>
     problem(`The ${service} language service failed.`, reasonOf(reason)),
@@ -159,7 +166,7 @@ const packageWording: Wording<PackageFailure> = {
 
 ## Keeping relations
 
-An author approves a reference, and Loom keeps the approval in the workspace, as the chapter "Fingerprints on relations" describes. The workspace may not take the write. The error `RelationsNotKept` holds the `workspace` and the `cause`. A workspace kept in remote storage never takes one, and the error `StorageTakesNoWrite` says so of its `workspace`.
+An author approves a reference, and Loom keeps the approval in the workspace, as the chapter "Fingerprints on relations" describes. The workspace may not take the write. The error `RelationsNotKept` holds the `workspace` and the `cause`. The storage a host keeps a workspace in may take no write at all, and the error `StorageTakesNoWrite` says so of its `workspace`.
 
 =>
 
@@ -169,7 +176,10 @@ const keepingWording: Wording<KeepingFailure> = {
   RelationsNotKept: ({ workspace, cause }) =>
     problem(`Loom could not keep the relations of ${workspace}.`, reasonOf(cause)),
   StorageTakesNoWrite: ({ workspace }) =>
-    problem(`Loom could not keep the relations of ${workspace}.`, 'Remote storage takes no write.'),
+    problem(
+      `Loom could not keep the relations of ${workspace}.`,
+      'The storage that keeps it takes no write.',
+    ),
 }
 
 ## An application asks too much
@@ -493,7 +503,7 @@ The command line has one place, standard error. It prints the problem's summary 
 
 The language server has four places.
 
-- **The answer to a request.** A workspace that cannot be opened fails the editor's `initialize` request, and the answer carries the failure's line. So the editor hears of a wrong storage key as it connects.
+- **The answer to a request.** A workspace that cannot be opened fails the editor's `initialize` request, and the answer carries the failure's line. So the editor hears as it connects that its workspace could not be opened.
 - **The loom.** A loom that could not be read shows the failure as its one diagnostic. So does a loom read with delimiters Loom cannot use.
 - **A language's package.** A package that Loom loads from the store cannot see this catalog. So a failure that crosses to one crosses as its line, in words. The TypeScript service is handed the reason a TypeScript is missing or was not fetched, and shows it in the looms it checks. Such a package words its own errors as well. The errors of the TypeScript service travel as rejected promises, which other code reads by their `message`, so each of them writes its own.
 - **The log.** The server writes the failure `Broke` to its log, which an editor keeps in a panel of its own, with the whole cause. The server goes on after it, and the author can do nothing about it but report it. A warning lands in the log too, as its line.
@@ -506,7 +516,7 @@ The command line widens the catalog instead, in the chapter "The Loom CLI". Its 
 
 ## What the catalog draws on
 
-The catalog takes each error as a type alone, so it loads no module only to name that module's errors. It runs on Effect, and it reads the default pair of anchor delimiters for its advice. The errors of an application's requests come from the outline, the edits, and the server, and the error of a variable's name from the configuration. The error of a worker that did not bundle comes from the bundling, and the refusal of TypeScript in a page from the page's edge. It sits beside the fault catalog, among the modules that read a loom, so the builder of one module takes the words of a loom it could not read from here.
+The catalog takes each error as a type alone, so it loads no module only to name that module's errors. It runs on Effect, and it reads the default pair of anchor delimiters for its advice. The errors of an application's requests come from the outline, the edits, and the server, and the error of a variable's name from the configuration. The server also gives the refusal of an editor that names no workspace, and the host's services the refusal of TypeScript where a host provides none. The error of an entry that did not build comes from the building of the entries. It sits beside the fault catalog, among the modules that read a loom, so the builder of one module takes the words of a loom it could not read from here.
 
 =>
 
@@ -551,13 +561,13 @@ import type {
   UnfitText,
 } from '../EditBuilder'
 import type { NoSuchLoom } from '../OutlineBuilder'
-import type { RequestUnread } from '../LoomServer'
-import type { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../TypeScriptCompilers'
+import type { NoWorkspaceNamed, RequestUnread } from '../LoomServer'
+import type { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../MachineTypeScript'
+import type { TypeScriptNotProvided } from '../HostServices'
 import type { NotRemoved, NotWritten } from '../LoomTangler'
 import type { TropeRefused } from '../TropePackages'
 import type { RelationsNotKept, StorageTakesNoWrite } from '../WorkspaceSource'
-import type { WorkerNotBuilt } from '../WorkerBuild'
-import type { TypeScriptNotInPage } from '../platform/browser/server'
+import type { EntryNotBuilt } from '../EntryBuild'
 
 ## The failure catalog module [src/ast/LoomFailure.ts]
 
@@ -628,8 +638,9 @@ import {
   reasonOf,
   refusedBy,
 } from '#ast/LoomFailure'
-import { RequestUnread } from '../src/LoomServer'
-import { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../src/TypeScriptCompilers'
+import { NoWorkspaceNamed, RequestUnread } from '../src/LoomServer'
+import { ClassicTypeScriptMissing, TypeScriptNotFetched } from '../src/MachineTypeScript'
+import { TypeScriptNotProvided } from '../src/HostServices'
 import { NoSuchLoom } from '../src/OutlineBuilder'
 import {
   BookExists,
@@ -657,8 +668,7 @@ import {
 import { NotRemoved, NotWritten } from '../src/LoomTangler'
 import { TropeRefused } from '../src/TropePackages'
 import { RelationsNotKept, StorageTakesNoWrite } from '../src/WorkspaceSource'
-import { WorkerNotBuilt } from '../src/WorkerBuild'
-import { TypeScriptNotInPage } from '../src/platform/browser/server'
+import { EntryNotBuilt } from '../src/EntryBuild'
 
 const nowhere: Position = { start: { line: 1, offset: 0 }, end: { line: 1, offset: 0 } }
 
@@ -670,13 +680,14 @@ const samples: {
   IdenticalAnchorDelims: new IdenticalAnchorDelims({ delim: '|' }),
   WhitespaceAnchorDelims: new WhitespaceAnchorDelims({ open: '( ', close: ')' }),
   ReservedAnchorDelims: new ReservedAnchorDelims({ marker: '#' }),
+  NoWorkspaceNamed: new NoWorkspaceNamed(),
   NotWritten: new NotWritten({ path: '/book/out/ledger.ts', cause: new Error('read-only disk') }),
   NotRemoved: new NotRemoved({ path: '/book/out/old.ts', cause: new Error('read-only disk') }),
   SettingsNotWritten: new SettingsNotWritten({
     path: '/book/.loom/config.yaml',
     cause: new Error('read-only disk'),
   }),
-  WorkerNotBuilt: new WorkerNotBuilt({ said: ['Could not resolve: "vscode-uri"'] }),
+  EntryNotBuilt: new EntryNotBuilt({ entry: 'HostPage', said: ['Could not resolve: "vscode-uri"'] }),
   TangleError: new TangleError({
     entry: '/book/book.loom',
     failures: [
@@ -695,13 +706,13 @@ const samples: {
     cause: new Error('offline'),
   }),
   ClassicTypeScriptMissing: new ClassicTypeScriptMissing({ folder: '/book', tsdk: Option.none() }),
-  TypeScriptNotInPage: new TypeScriptNotInPage(),
+  TypeScriptNotProvided: new TypeScriptNotProvided(),
   ServiceError: new ServiceError({ service: 'typescript', reason: 'the formatter did not load' }),
   RelationsNotKept: new RelationsNotKept({
     workspace: '/book',
     cause: new Error('read-only disk'),
   }),
-  StorageTakesNoWrite: new StorageTakesNoWrite({ workspace: 'https://example.com/workspace' }),
+  StorageTakesNoWrite: new StorageTakesNoWrite({ workspace: 'memory:/books/42' }),
   RequestUnread: new RequestUnread({
     request: 'loom/edit',
     cause: new Error('Missing key at ["edit"]'),
@@ -891,7 +902,7 @@ it('words a warning that a step logged', async () => {
 
 ## A defect becomes a failure
 
-The function `broke` reads the defect at the heart of a cause, and names the work it struck and the subject of that work. The second case holds two kinds of failure a reader of this chapter may take for one: relations that a disk did not keep, and relations that remote storage never takes.
+The function `broke` reads the defect at the heart of a cause, and names the work it struck and the subject of that work. The second case holds two kinds of failure a reader of this chapter may take for one: relations that a disk did not keep, and relations that a host's storage never takes.
 
 =>
 
@@ -906,9 +917,11 @@ it('names the work a defect struck, and what the work was on', () => {
   )
 })
 
-it('tells relations a disk did not keep from relations remote storage never takes', () => {
+it("tells relations a disk did not keep from relations a host's storage never takes", () => {
   expect(describe(samples.RelationsNotKept).detail).toBe('read-only disk.')
-  expect(describe(samples.StorageTakesNoWrite).detail).toBe('Remote storage takes no write.')
+  expect(describe(samples.StorageTakesNoWrite).detail).toBe(
+    'The storage that keeps it takes no write.',
+  )
 })
 
 ## A program adds failures of its own

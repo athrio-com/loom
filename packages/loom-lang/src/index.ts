@@ -1,3 +1,4 @@
-import { startLanguageServer } from './LoomServer'
+import { Effect } from 'effect'
+import { serveOnMachine } from './MachineKit'
 
-startLanguageServer()
+Effect.runFork(serveOnMachine)

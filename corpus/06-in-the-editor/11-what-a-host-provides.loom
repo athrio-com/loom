@@ -1,0 +1,856 @@
+---
+Part VI, Chapter 11: What a host provides
+Package: packages/loom-lang/
+Language: TypeScript
+---
+
+# What a host provides
+
+Loom's language server never runs on its own. A host runs it. The `loom lsp` command is a host, and so is the VS Code extension, and so is an application that runs servers in a browser page. The host owns everything that lasts longer than one question: the text of every loom, the storage that keeps it, the editors that connect, and how long each server lives. Loom owns none of it. It answers questions about the looms its host shows it, and what it keeps between questions is a cache it may drop at any moment.
+
+The server is one Effect, `serve`, which the chapter "The language server" builds. It takes a connection, the channel an editor speaks the Language Server Protocol over, and it needs a scope, which decides how long the server lives. Everything the server builds lives in that scope: the texts it holds, its compiler, and every cache. The host ends the server by closing the scope. Closing it disposes the connection and interrupts every piece of work the server started, so nothing of an ended server runs on.
+
+Beside the connection and the scope, the server needs seven services, and the host provides each of them. This chapter names the seven. It then gives the two kits Loom carries for the hosts it knows, a program on a machine and a browser page, and the two entries a host imports them through.
+
+## The services a server needs
+
+A host provides these seven services, and the type `Hosted` names them together:
+
+- the `WorkspaceSource` service, which says where the looms are kept and fetches them, as the chapter "Where a workspace is kept" describes;
+- the `WorkspaceSettings` service, which reads how each workspace is configured, as the chapter "Build settings for a file" describes;
+- the `TropeShelf` service, which holds the looms of the tropes a workspace installs, as the chapter "Tropes a workspace installs" describes;
+- the `LoomDiskCache` service, which keeps a built module for the next server or keeps nothing, as the chapter "The build cache on disk" describes;
+- the `TypeScriptCompilers` service, which gives the compilers a project's TypeScript is checked against, or none;
+- the `LanguageServices` service, which gives the services that serve a workspace's languages, or only the two Loom carries in itself;
+- the `ServerFiles` service, which decides what the server reaches by itself, outside any source.
+
+A host that lacks a tool still runs a server. A feature that needs the tool works where the host provides it, and is off where the host does not. With no TypeScript, a project's TypeScript goes unchecked, while every feature Loom answers itself works as before. With no build cache, every server builds its corpus from the start.
+
+=>
+
+export type Hosted =
+  | WorkspaceSource
+  | WorkspaceSettings
+  | TropeShelf
+  | LoomDiskCache
+  | TypeScriptCompilers
+  | LanguageServices
+  | ServerFiles
+
+## TypeScript, or none
+
+The TypeScript service checks a project's code against a compiler, and asks the `TypescriptSdk` capability for that compiler, as the chapter "The TypeScript service" describes. The server builds the capability once, as an editor connects. Two things go into it: the options the editor sent with its `initialize` request, and a way to run an effect in the server's scope.
+
+A `RunPromise` is that way. It runs an effect in the server's scope and gives the outcome as a promise, which the TypeScript service can wait on.
+
+The `TypeScriptCompilers` service builds the capability. Its `sdkFor` method takes the editor's options and a `RunPromise`, and gives the capability. A program on a machine provides the compilers the chapter "The language server" finds: the TypeScript 6 a project installs, or else the TypeScript 7 Loom fetches into its store.
+
+The `none` layer provides no compiler. The capability it gives refuses both kinds with the failure `TypeScriptNotProvided`, which the chapter "The failure catalog" words. A host that provides no compiler usually loads no TypeScript service either, so nothing asks. A TypeScript service that asks anyway reports the refusal in the catalog's words, through `inWords`.
+
+The service's own layer dies, as the `WorkspaceSource` service's layer does, because only a host can say which compilers it has.
+
+=>
+
+export type RunPromise = (effect: Effect.Effect<void, Error>) => Promise<void>
+
+export interface TypeScriptCompilersApi {
+  readonly sdkFor: (options: unknown, run: RunPromise) => Effect.Effect<TypescriptSdkApi>
+}
+
+export class TypeScriptNotProvided extends Data.TaggedError('TypeScriptNotProvided')<{}> {}
+
+const noCompilers: TypescriptSdkApi = {
+  classic: () => Result.fail(inWords(new TypeScriptNotProvided())),
+  fetched: {
+    version: '',
+    executable: '',
+    fetch: () => Promise.reject(inWords(new TypeScriptNotProvided())),
+  },
+}
+
+export class TypeScriptCompilers extends Context.Service<TypeScriptCompilers>()(
+  'TypeScriptCompilers',
+  {
+    make: Effect.die('TypeScriptCompilers must be provided by a host') as Effect.Effect<TypeScriptCompilersApi>,
+  },
+) {
+  static readonly layer = Layer.effect(this, this.make)
+
+  static readonly none = Layer.succeed(this, { sdkFor: () => Effect.succeed(noCompilers) })
+}
+
+## Language services, or the built-ins
+
+A workspace's manifest names the languages its looms use, and a language service serves each of them, as Part VII describes. The `LanguageServices` service gives those services. Its `servicesOf` method is a `ServicesOf` function, which the chapter "The language plugin" defines: handed a workspace's languages and the workspace, it gives the services that serve them. The answer always holds `LoomLanguage` and `ProseLanguage`, the two services Loom carries in itself.
+
+A program on a machine loads the rest from the workspace's store, through the `LanguageServicesFromStore` layer of that chapter. The `builtIn` layer gives the two built-in services alone, so it loads nothing and runs anywhere. A workspace that activates another language, such as TypeScript, then has its sections warned as unserved, as a workspace is when its store holds no service for a language it activates.
+
+The service's own layer dies, since only a host knows where its services come from.
+
+=>
+
+export interface LanguageServicesApi {
+  readonly servicesOf: ServicesOf
+}
+
+export class LanguageServices extends Context.Service<LanguageServices>()('LanguageServices', {
+  make: Effect.die('LanguageServices must be provided by a host') as Effect.Effect<LanguageServicesApi>,
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+
+  static readonly builtIn = Layer.succeed(this, {
+    servicesOf: () => Effect.succeed([LoomLanguage, ProseLanguage]),
+  })
+}
+
+## What the server reaches by itself
+
+The server reaches two things that no source gives it. The first is a file a language service asks for. Volar builds the server over the connection, and it reads some addresses by itself when a service asks for a document no editor shows. On a machine Volar reads a `file:` address from the disk and an `http:` address from the network. In a page it must read neither, since a page holds no disk, and a fetch could reach an address the host never meant to open.
+
+The second is the folder the server serves when an editor names no folder at all. A program on a machine serves the folder it runs in. A page runs in no folder, so a server in a page has nothing to fall back to.
+
+The `ServerFiles` service decides both. Its `serverOver` method builds Volar's server over a connection. Its `fallbackFolder` names the folder to serve when the editor names none, or nothing.
+
+The `none` layer gives neither. It builds Volar's server with no file system at all, through Volar's `createServerBase`, so the server never reads a file and never fetches an address. Volar's server then needs only a way to run a callback after the current one, and a timer gives that. The layer names no fallback folder, so an editor that names no folder is refused as it connects, with the failure `NoWorkspaceNamed` of the chapter "The language server".
+
+=>
+
+export interface ServerFilesApi {
+  readonly serverOver: (connection: Connection) => LanguageServer
+  readonly fallbackFolder: Option.Option<Location>
+}
+
+export class ServerFiles extends Context.Service<ServerFiles>()('ServerFiles', {
+  make: Effect.die('ServerFiles must be provided by a host') as Effect.Effect<ServerFilesApi>,
+}) {
+  static readonly layer = Layer.effect(this, this.make)
+
+  static readonly none = Layer.succeed(this, {
+    serverOver: (connection) =>
+      createServerBase(connection, {
+        timer: { setImmediate: (callback, ...args) => void setTimeout(callback, 0, ...args) },
+      }),
+    fallbackFolder: Option.none(),
+  })
+}
+
+## What the services draw on
+
+Effect gives the service and layer machinery, the effect type, `Data` for the refusal, `Option` and `Result`. Volar gives the types of a connection and of its server, and `createServerBase`, the server with no file system. The service contract gives the `TypescriptSdkApi` the compilers build, and Loom's two built-in services come from `@athrio/loom-lang-services`. The failure catalog gives `inWords`. The corpus model gives `Location`, the type that names a loom or a folder, and the language plugin gives `ServicesOf`. The other four services come from the modules of their own chapters.
+
+=>
+
+import { Context, Data, Effect, Layer, Option, Result } from 'effect'
+import type { Connection, LanguageServer } from '@volar/language-server'
+import { createServerBase } from '@volar/language-server/lib/server'
+import type { TypescriptSdkApi } from '@athrio/loom-lang-services/LanguageService'
+import { LoomLanguage } from '@athrio/loom-lang-services/LoomLanguage'
+import { ProseLanguage } from '@athrio/loom-lang-services/ProseLanguage'
+import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
+import { inWords } from '#ast/LoomFailure'
+import type { ServicesOf } from './LoomLanguagePlugin'
+import type { LoomDiskCache } from './LoomDiskCache'
+import type { TropeShelf } from './TropePackages'
+import type { WorkspaceSettings } from './WorkspaceSettings'
+import type { WorkspaceSource } from './WorkspaceSource'
+
+## The services' module [src/HostServices.ts]
+
+=>
+
+::[What the services draw on]
+
+::[The services a server needs]
+
+::[TypeScript, or none]
+
+::[Language services, or the built-ins]
+
+::[What the server reaches by itself]
+
+## Nothing outlives a server
+
+Everything a server keeps, it builds inside `serve`, afresh for each call: its compiler, the texts it holds, the language packages it loads, and the kinds its tropes declare. Two servers in one thread therefore share none of them, and each ends with the scope of its own server.
+
+A host builds the source it lends a server the same way, one for each server. The host's source keeps a record of each workspace it opens, as the chapter "Where a workspace is kept" describes, and those records belong to the one server that reads them.
+
+Two kinds of value outlive a call to `serve`, and neither holds data a server owns. The first are the passes that keep what they computed from a state of the corpus, as the product pass's `usedSections` does. Each keeps its results through Effect's `memoize`, in a weak map keyed by the value it computed from. That value never changes once it is built, and only the server that built it holds it. So no other server ever meets the entry, and the entry goes when the value does.
+
+The second is the runtime a machine lends the language services it loads, as the chapter "The runtime the host lends" describes. It holds two modules, Effect and the service contract, and it is the same for every server.
+
+## The machine kit
+
+A program on a machine hosts one server for one editor. Its kit provides all seven services from the machine itself:
+
+- the `FileSystemEnvironment` layer of the chapter "Where a workspace is kept", which provides three of them: a source and settings that read a workspace's folder and its `.loom/config.yaml`, and the build cache that keeps built modules in the workspace's `.loom/cache` folder;
+- the `TropeShelfFromStore` layer, which reads the tropes a workspace's store installs;
+- the `MachineTypeScript` layer, the compilers the chapter "The language server" finds;
+- the `LanguageServicesFromStore` layer, which loads the services a workspace's store installs;
+- the `MachineFiles` layer, which builds Volar's server with Volar's own `createServer`, reading the disk and the network, and names the folder the program runs in as the fallback.
+
+The layer `MachineKit` gathers the five layers over the `LoomConfig` service, which the layers that read folders share.
+
+=>
+
+export const MachineFiles = Layer.effect(
+  ServerFiles,
+  Effect.sync(
+    (): ServerFilesApi => ({
+      serverOver: createServer,
+      fallbackFolder: Option.some(process.cwd()),
+    }),
+  ),
+)
+
+export const MachineKit = Layer.mergeAll(
+  FileSystemEnvironment,
+  TropeShelfFromStore,
+  MachineTypeScript,
+  LanguageServicesFromStore,
+  MachineFiles,
+).pipe(Layer.provide(LoomConfig.layer))
+
+~
+
+An editor on a machine speaks to the server over standard input and output, or over the channel Node opens to a parent process. The function `connectionOverStdio` makes that connection, through Volar's `createConnection`.
+
+The connection keeps the hooks the protocol's library gives a process. It ends the process when the editor exits, when the editor closes the server's input, and when the editor's own process dies. It also sends whatever the program writes to the console to the editor's log, so no stray line breaks the protocol. One process serves one editor, so these hooks never reach a second server.
+
+The effect `serveOnMachine` is the whole program on a machine. It serves over standard input and output with the machine kit, and keeps the server's scope open until the process ends. The `loom lsp` command runs it, and so does the entry the VS Code extension bundles, as the section "The run-on-import entry" of the chapter "The language server" describes.
+
+=>
+
+export const connectionOverStdio = (): Connection => createConnection()
+
+export const serveOnMachine: Effect.Effect<never> = Effect.suspend(() =>
+  serve(connectionOverStdio()),
+).pipe(Effect.andThen(Effect.never), Effect.scoped, Effect.provide(MachineKit))
+
+## What the machine kit draws on
+
+Effect gives the layers and the effect. Volar's toolkit for Node gives the connection over standard input and output and the server that reads the disk. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
+
+=>
+
+import { Effect, Layer, Option } from 'effect'
+import { type Connection, createConnection, createServer } from '@volar/language-server/node'
+import { LoomConfig } from '@athrio/loom-config/LoomConfig'
+import { ServerFiles, type ServerFilesApi } from './HostServices'
+import { serve } from './LoomServer'
+import { FileSystemEnvironment } from './FileSystemSource'
+import { TropeShelfFromStore } from './TropeShelfFromStore'
+import { MachineTypeScript } from './MachineTypeScript'
+import { LanguageServicesFromStore } from './ServicesFromStore'
+
+## The machine kit's module [src/MachineKit.ts]
+
+=>
+
+::[What the machine kit draws on]
+
+::[The machine kit]
+
+## The page kit
+
+A browser page hosts its servers in a worker, a thread of the page's own, which shares no memory with the page and speaks to it only by messages. Building a corpus there never freezes the editor, however long the build takes. A worker may host several servers, one for each editor the page shows.
+
+A page has no machine behind it, so four of the seven services have nothing to read. The `PageKit` layer provides those four: the `builtIn` language services, no TypeScript compilers, no files, and the build cache that keeps nothing, `LoomDiskCache.none`. The page's host provides the other three itself. It provides a source and its settings over the workspaces it keeps, as the section "A source over a host's storage" of the chapter "Where a workspace is kept" describes. It provides the tropes it carries, through the `carried` layer of the `TropeShelf` service.
+
+An editor in a page speaks to its server over a `MessagePort`, one end of a channel between two threads of a page. The function `connectionOverPort` makes the connection over such a port, through the reader and the writer the protocol's library gives a browser. It adds no hook of any kind. So a worker may host one server for each port, and close each server apart from the rest.
+
+=>
+
+export const PageKit = Layer.mergeAll(
+  LanguageServices.builtIn,
+  TypeScriptCompilers.none,
+  ServerFiles.none,
+  LoomDiskCache.none,
+)
+
+export const connectionOverPort = (port: MessagePort): Connection =>
+  createConnection(new BrowserMessageReader(port), new BrowserMessageWriter(port))
+
+## What the page kit draws on
+
+Effect gives the layer. The protocol's library for a browser gives the connection over a port, with its reader and writer. The services and the empty cache come from this package.
+
+=>
+
+import { Layer } from 'effect'
+import {
+  BrowserMessageReader,
+  BrowserMessageWriter,
+  type Connection,
+  createConnection,
+} from 'vscode-languageserver/browser'
+import { LanguageServices, ServerFiles, TypeScriptCompilers } from './HostServices'
+import { LoomDiskCache } from './LoomDiskCache'
+
+## The page kit's module [src/PageKit.ts]
+
+=>
+
+::[What the page kit draws on]
+
+::[The page kit]
+
+## The two entries a host imports
+
+A host imports Loom from `@athrio/loom` through one of two entries, the modules that the package's `exports` field names. The `./host` entry serves a program on a machine, under Bun or Node. The `./host/page` entry serves a browser page. Each entry gives a host what it needs to run servers and nothing more of Loom's own modules: the effect that serves a connection, the layers a host chooses among, and the source over its storage.
+
+An entry also describes itself to the host's type checker, in a declaration file. Loom's own types reach the whole syntax tree of a loom, and the declarations of that tree alone run to about a megabyte, because the type of each schema spells out every node beneath it. A host never looks inside a compiler or a cache. So an entry names each service by its key alone, the string Effect finds the service by, and the declarations of both entries together stay a few kilobytes. The types a host fills in itself keep their whole shape: its storage, its rule for locations, and the tropes it carries.
+
+The two entries share one module, `HostContract`, which holds those names and shapes and everything else that runs on either platform. Each entry adds the kit of its platform, and the effect that serves the kind of connection a host there holds.
+
+## The names a host knows
+
+A host knows each of the seven services by its key. The interfaces `WorkspaceSource`, `WorkspaceSettings`, `TropeShelf`, `LoomDiskCache`, `TypeScriptCompilers`, `LanguageServices` and `ServerFiles` each hold their service's key and nothing else. The type `Hosted` names the seven together, as the type of the same name does inside Loom. A `Location` is the text that names a loom.
+
+=>
+
+export type Location = string
+
+export interface WorkspaceSource {
+  readonly key: 'WorkspaceSource'
+}
+
+export interface WorkspaceSettings {
+  readonly key: 'WorkspaceSettings'
+}
+
+export interface TropeShelf {
+  readonly key: 'TropeShelf'
+}
+
+export interface LoomDiskCache {
+  readonly key: 'LoomDiskCache'
+}
+
+export interface TypeScriptCompilers {
+  readonly key: 'TypeScriptCompilers'
+}
+
+export interface LanguageServices {
+  readonly key: 'LanguageServices'
+}
+
+export interface ServerFiles {
+  readonly key: 'ServerFiles'
+}
+
+export type Hosted =
+  | WorkspaceSource
+  | WorkspaceSettings
+  | TropeShelf
+  | LoomDiskCache
+  | TypeScriptCompilers
+  | LanguageServices
+  | ServerFiles
+
+## A layer under the contract's names
+
+Loom's own layers and effects speak of its services themselves, not of the contract's names for them. The function `presented` gives a layer the contract's names, and `presentedEffect` does the same for an effect. Effect finds a service by its key, so the service is the same while the program runs, whichever of the two types its layer wears.
+
+The type `NamedIn` turns each of Loom's services into the contract's name with the same key. A service the contract does not name stays as it is. So an entry that hands over a layer with a service the contract leaves out fails to compile. So does a layer that lacks a service its entry claims it gives, because the layer's type then promises less than the entry's type.
+
+=>
+
+export type NamedIn<R> = R extends { readonly key: infer K extends string }
+  ? [Extract<Hosted, { readonly key: K }>] extends [never]
+    ? R
+    : Extract<Hosted, { readonly key: K }>
+  : R
+
+export const presented = <ROut, E, RIn>(
+  layer: Layer.Layer<ROut, E, RIn>,
+): Layer.Layer<NamedIn<ROut>, E, NamedIn<RIn>> =>
+  layer as unknown as Layer.Layer<NamedIn<ROut>, E, NamedIn<RIn>>
+
+export const presentedEffect = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, NamedIn<R>> => effect as unknown as Effect.Effect<A, E, NamedIn<R>>
+
+## What the names draw on
+
+Effect gives the types of a layer and an effect, and the contract gives the seven names.
+
+=>
+
+import type { Effect, Layer } from 'effect'
+import type { Hosted } from './HostContract'
+
+## The names' module [src/ContractNames.ts]
+
+=>
+
+::[What the names draw on]
+
+::[A layer under the contract's names]
+
+## What a host fills in
+
+A host fills in the shapes of the chapter "Where a workspace is kept". Its storage is a `HostStorage`, two effects that give a workspace's data and a loom's text. Its rule is a `LocationRule`, which names a location's workspace and crosses between a loom's location and its address. A workspace arrives as a `WorkspaceData` value: its configuration and its relations as plain data, and the text of every loom.
+
+An effect of the storage fails with a `ReadError`, the failure Loom gives a read that could not finish. A host makes one from the path it could not read and the cause. The interface `ReadError` is the failure's shape, and the constructor of the same name is Loom's own, so the failure a host makes is the one Loom expects.
+
+The tropes a host carries are a `CarriedTropes` value, the text of each trope's looms under the trope's name, as the chapter "Tropes a workspace installs" describes.
+
+=>
+
+export interface ReadError extends YieldableError {
+  readonly _tag: 'ReadError'
+  readonly path: Location
+  readonly cause: unknown
+}
+
+export const ReadError: new (args: {
+  readonly path: Location
+  readonly cause: unknown
+}) => ReadError = Reading.ReadError
+
+export interface WorkspaceData {
+  readonly manifest?: unknown
+  readonly looms: Readonly<Record<Location, string>>
+  readonly relations?: ReadonlyArray<unknown>
+}
+
+export interface HostStorage {
+  readonly open: (workspace: Location) => Effect.Effect<WorkspaceData, ReadError>
+  readonly read: (loom: Location) => Effect.Effect<string, ReadError>
+}
+
+export interface LocationRule {
+  readonly workspaceOf: (location: Location) => Option.Option<Location>
+  readonly locationOf: (address: string) => Location
+  readonly addressOf: (loom: Location) => string
+}
+
+export type CarriedTropes = Readonly<Record<string, Readonly<Record<string, string>>>>
+
+## What both entries give
+
+Both entries give a host the source over its storage, and the layers that need nothing of a machine.
+
+The layer `HostSource` reads the host's storage under its rule. The layer `InMemorySource` reads the workspaces a host holds in memory, through the storage `storageInMemory` under the rule `beneath`, and the entries give that storage and that rule as well. The value `TropeShelf` gives the shelf over the tropes a host carries, or the shelf that holds none. The values `LoomDiskCache`, `TypeScriptCompilers`, `LanguageServices` and `ServerFiles` each give the choice that needs nothing of a machine: no cache, no compiler, the built-in services, and no files. Each value wears the name of its service, so a host writes `TropeShelf.carried` as the chapter of the shelf does.
+
+=>
+
+export const HostSource = (
+  storage: HostStorage,
+  rule: LocationRule,
+): Layer.Layer<WorkspaceSource | WorkspaceSettings> => presented(Source.HostSource(storage, rule))
+
+export const beneath: (address: string) => LocationRule = Source.beneath
+
+export const storageInMemory: (
+  held: Ref.Ref<ReadonlyMap<Location, WorkspaceData>>,
+) => HostStorage = Source.storageInMemory
+
+export const InMemorySource = (
+  address: string,
+  held: Ref.Ref<ReadonlyMap<Location, WorkspaceData>>,
+): Layer.Layer<WorkspaceSource | WorkspaceSettings> =>
+  presented(Source.InMemorySource(address, held))
+
+export const TropeShelf: {
+  readonly carried: (tropes: CarriedTropes) => Layer.Layer<TropeShelf>
+  readonly none: Layer.Layer<TropeShelf>
+} = {
+  carried: (tropes) => presented(Tropes.TropeShelf.carried(tropes)),
+  none: presented(Tropes.TropeShelf.none),
+}
+
+export const LoomDiskCache: { readonly none: Layer.Layer<LoomDiskCache> } = {
+  none: presented(Cache.LoomDiskCache.none),
+}
+
+export const TypeScriptCompilers: { readonly none: Layer.Layer<TypeScriptCompilers> } = {
+  none: presented(Services.TypeScriptCompilers.none),
+}
+
+export const LanguageServices: { readonly builtIn: Layer.Layer<LanguageServices> } = {
+  builtIn: presented(Services.LanguageServices.builtIn),
+}
+
+export const ServerFiles: { readonly none: Layer.Layer<ServerFiles> } = {
+  none: presented(Services.ServerFiles.none),
+}
+
+## What the contract draws on
+
+Effect gives the types of an effect, a layer, an option and a reference, and the shape of a failure that an effect can yield. The modules of this package give the values the contract presents: the sources, the shelf, the empty cache and the services. The reading of a loom gives the failure `ReadError`, and the contract's names give `presented`.
+
+=>
+
+import type { Effect, Layer, Option, Ref } from 'effect'
+import type { YieldableError } from 'effect/Cause'
+import * as Reading from '#ast/LoomCorpusAstBuilder'
+import * as Source from './WorkspaceSource'
+import * as Tropes from './TropePackages'
+import * as Cache from './LoomDiskCache'
+import * as Services from './HostServices'
+import { presented } from './ContractNames'
+
+## The contract's module [src/HostContract.ts]
+
+=>
+
+::[What the contract draws on]
+
+::[The names a host knows]
+
+::[What a host fills in]
+
+::[What both entries give]
+
+## The page's entry
+
+The page's entry adds the page kit and the effect `serveOverPort`. The effect serves the editor at the other end of a `MessagePort`, through the connection `connectionOverPort` makes. It needs the seven services and a scope, as `serve` does. A host in a page provides `PageKit`, a source and a shelf, and closes the scope to end the server.
+
+=>
+
+export * from './HostContract'
+
+export const PageKit: Layer.Layer<
+  LanguageServices | TypeScriptCompilers | ServerFiles | LoomDiskCache
+> = presented(Kit.PageKit)
+
+export const serveOverPort = (port: MessagePort): Effect.Effect<void, never, Hosted | Scope.Scope> =>
+  presentedEffect(serve(Kit.connectionOverPort(port)))
+
+## What the page's entry draws on
+
+Effect gives the types of an effect, a layer and a scope. The contract gives the names, and its own module gives `presented` and `presentedEffect`. The page kit gives the layer and the connection, and the server gives `serve`.
+
+=>
+
+import type { Effect, Layer, Scope } from 'effect'
+import type {
+  Hosted,
+  LanguageServices,
+  LoomDiskCache,
+  ServerFiles,
+  TypeScriptCompilers,
+} from './HostContract'
+import { presented, presentedEffect } from './ContractNames'
+import * as Kit from './PageKit'
+import { serve } from './LoomServer'
+
+## The page's entry module [src/HostPage.ts]
+
+=>
+
+::[What the page's entry draws on]
+
+::[The page's entry]
+
+## The machine's entry
+
+The machine's entry adds the machine kit, each of its layers by name, and two effects. The effect `serveOverStdio` serves the editor at the other end of standard input and output, and needs the seven services and a scope. The effect `serveOnMachine` is the whole program that `loom lsp` runs.
+
+A host on a machine that keeps its workspaces away from the disk takes a few of the machine's layers beside a source of its own. The layers are `MachineTypeScript` for the compilers, `LanguageServicesFromStore` for the services a store installs, `TropeShelfFromStore` for the tropes it installs, and `MachineFiles` for Volar's own access to files.
+
+=>
+
+export * from './HostContract'
+
+export const MachineKit: Layer.Layer<Hosted> = presented(Machine.MachineKit)
+
+export const MachineFiles: Layer.Layer<ServerFiles> = presented(Machine.MachineFiles)
+
+export const MachineTypeScript: Layer.Layer<TypeScriptCompilers> = presented(
+  Compilers.MachineTypeScript,
+)
+
+export const LanguageServicesFromStore: Layer.Layer<LanguageServices> = presented(
+  Store.LanguageServicesFromStore,
+)
+
+export const TropeShelfFromStore: Layer.Layer<TropeShelf> = presented(Shelf.TropeShelfFromStore)
+
+export const serveOverStdio: Effect.Effect<void, never, Hosted | Scope.Scope> = presentedEffect(
+  Effect.suspend(() => serve(Machine.connectionOverStdio())),
+)
+
+export const serveOnMachine: Effect.Effect<never> = Machine.serveOnMachine
+
+## What the machine's entry draws on
+
+Effect gives the effect and the types of a layer and a scope. The contract gives the names, and its own module gives `presented` and `presentedEffect`. The machine kit gives its layers, its connection and its program, and the modules of the compilers, the store's services and the store's tropes give theirs. The server gives `serve`.
+
+=>
+
+import { Effect, type Layer, type Scope } from 'effect'
+import type {
+  Hosted,
+  LanguageServices,
+  ServerFiles,
+  TropeShelf,
+  TypeScriptCompilers,
+} from './HostContract'
+import { presented, presentedEffect } from './ContractNames'
+import * as Machine from './MachineKit'
+import * as Compilers from './MachineTypeScript'
+import * as Store from './ServicesFromStore'
+import * as Shelf from './TropeShelfFromStore'
+import { serve } from './LoomServer'
+
+## The machine's entry module [src/Host.ts]
+
+=>
+
+::[What the machine's entry draws on]
+
+::[The machine's entry]
+
+## Building the entries
+
+A host bundles an entry into a program of its own, so `@athrio/loom` ships each entry built, as one file of JavaScript with Volar and the protocol's library inside it. Effect stays outside, because a host runs Effect too and both must share one copy of it. Effect finds a service by its key, but a layer and an effect are values of Effect's own classes, which one copy of Effect cannot read from another. So the package names Effect as a peer, a package the host installs beside it.
+
+Bun's bundler builds the page's entry for a browser, as ES modules. The bundler then takes the page's copy of each module written for both platforms, as the section "One module for each platform" describes.
+
+Two packages the server runs ask for Node's `path` module by name: the Markdown service that the prose language runs, and a matcher of file patterns that service uses. Loom's own compiler names it too, to join and trim the paths of a workspace on a disk. A browser has no such module, but the module is only arithmetic on strings. So the plugin `posixPath` hands every request for `path`, or `node:path`, the package `pathe`, a copy of Node's functions for paths written for any platform. The bundle then holds no module of Node at all, which the tests of this chapter check.
+
+The matcher of file patterns the Markdown service carries, picomatch, also reads two facts from Node's `process` as it loads, with no check that `process` exists. It reads `process.platform`, to learn whether paths use backslashes, and `process.version`, to learn whether regular expressions can look behind. A browser has no `process`, so the bundle writes both facts in as plain values, through `pageFacts`. The platform is `browser`, which uses forward slashes. The version is a Node release whose expressions look behind, as the expressions of every browser Loom runs in do. No other module of the bundle reads `process` without first checking that it exists.
+
+The Markdown service also reads the default export of `vscode-uri`, the package that parses a document's address. Only that package's CommonJS build has a default export, and a bundle for a browser takes its ES build. So the plugin `oneUri` hands every request for `vscode-uri` the CommonJS build, which `require` finds. Every module of the bundle then shares one copy of the class `URI`.
+
+The function `bundledForPage` bundles a list of entries for a page with both plugins, minified or not, and leaves outside the packages it is handed. It gives the bundler's output with its account of every file that went in. A bundle that fails gives what the bundler said as the failure `EntryNotBuilt`, which the chapter "The failure catalog" words. The function `pageEntryBuilt` bundles the page's entry through it, with Effect left outside. The tests of this chapter bundle their page host through it too, Effect and all, as a host would.
+
+The machine's entry needs neither `pathe` nor the facts of a page, since Node has both. The function `machineEntryBuilt` bundles it for Node, with Effect left outside, through the plugin `oneUri`, so it shares one class `URI` as the page's bundle does.
+
+=>
+
+const moduleOf = (name: string): string =>
+  Bun.fileURLToPath(new URL(`./${name}.ts`, import.meta.url))
+
+export const pageEntry = moduleOf('HostPage')
+
+export const machineEntry = moduleOf('Host')
+
+export const posixPath: Bun.BunPlugin = {
+  name: 'posix-path',
+  setup: (build) => {
+    build.onResolve({ filter: /^(node:)?path$/ }, () => ({
+      path: Bun.resolveSync('pathe', import.meta.dir),
+    }))
+  },
+}
+
+export const oneUri: Bun.BunPlugin = {
+  name: 'one-uri',
+  setup: (build) => {
+    build.onResolve({ filter: /^vscode-uri$/ }, () => ({
+      path: createRequire(import.meta.url).resolve('vscode-uri'),
+    }))
+  },
+}
+
+export const pageFacts: Readonly<Record<string, string>> = {
+  'process.platform': JSON.stringify('browser'),
+  'process.version': JSON.stringify('v22.0.0'),
+}
+
+export const peers: ReadonlyArray<string> = ['effect', 'effect/*']
+
+export class EntryNotBuilt extends Data.TaggedError('EntryNotBuilt')<{
+  readonly entry: string
+  readonly said: ReadonlyArray<string>
+}> {}
+
+const saidBy = (cause: unknown): ReadonlyArray<string> =>
+  cause instanceof AggregateError ? cause.errors.map(String) : [String(cause)]
+
+const built = (entry: string, config: Bun.BuildConfig): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  Effect.tryPromise({
+    try: () => Bun.build(config),
+    catch: (cause) => new EntryNotBuilt({ entry, said: saidBy(cause) }),
+  })
+
+export const bundledForPage = (
+  entries: ReadonlyArray<string>,
+  minify: boolean,
+  outside: ReadonlyArray<string>,
+): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  built(entries.join(' '), {
+    entrypoints: [...entries],
+    target: 'browser',
+    format: 'esm',
+    minify,
+    metafile: true,
+    external: [...outside],
+    plugins: [posixPath, oneUri],
+    define: { ...pageFacts },
+  })
+
+export const pageEntryBuilt = (minify: boolean): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  bundledForPage([pageEntry], minify, peers)
+
+export const machineEntryBuilt = (minify: boolean): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  built(machineEntry, {
+    entrypoints: [machineEntry],
+    target: 'node',
+    format: 'esm',
+    minify,
+    metafile: true,
+    external: [...peers],
+    plugins: [oneUri],
+  })
+
+~
+
+Each entry ships its declarations too. The function `declarationsOf` reads a module of the entries and writes its declarations through TypeScript's `transpileDeclaration`, which builds no program and checks no types. It can work that way because every export of an entry states its type, as the section "The two entries a host imports" requires. The repository's type checker checks those stated types against Loom's own whenever it checks this package. A transpiler that finds an export with no stated type gives a fault, and the function gives the faults as the failure `EntryNotBuilt`.
+
+A declaration names a module of the entries by its file in the package, as `shippedName` gives it, so `HostContract` becomes `host-contract`. The function `entriesShipped` gives every file the package ships for its hosts, each under its name: the bundle of each entry, any file the bundler gives beside it, and the declarations of the three modules.
+
+=>
+
+export interface ShippedFile {
+  readonly name: string
+  readonly contents: Blob | string
+}
+
+const shippedNames: ReadonlyArray<readonly [module: string, file: string]> = [
+  ['HostContract', 'host-contract'],
+  ['Host', 'host'],
+  ['HostPage', 'host-page'],
+]
+
+export const shippedName = (module: string): string =>
+  Option.getOrElse(
+    Option.map(
+      Array.findFirst(shippedNames, ([named]) => named === module),
+      ([, file]) => file,
+    ),
+    () => module,
+  )
+
+const shippedSpecifiers = (text: string): string =>
+  shippedNames.reduce(
+    (written, [module, file]) =>
+      written.replaceAll(`'./${module}'`, `'./${file}'`).replaceAll(`"./${module}"`, `"./${file}"`),
+    text,
+  )
+
+export const declarationsOf = (module: string): Effect.Effect<string, EntryNotBuilt> =>
+  Effect.tryPromise({
+    try: () => Bun.file(moduleOf(module)).text(),
+    catch: (cause) => new EntryNotBuilt({ entry: module, said: saidBy(cause) }),
+  }).pipe(
+    Effect.map((text) =>
+      ts.transpileDeclaration(text, {
+        fileName: `${module}.ts`,
+        reportDiagnostics: true,
+        compilerOptions: {
+          module: ts.ModuleKind.Preserve,
+          target: ts.ScriptTarget.ES2021,
+          strict: true,
+        },
+      }),
+    ),
+    Effect.flatMap((output) =>
+      Array.match(output.diagnostics ?? [], {
+        onEmpty: () => Effect.succeed(shippedSpecifiers(output.outputText)),
+        onNonEmpty: (faults) =>
+          Effect.fail(
+            new EntryNotBuilt({
+              entry: module,
+              said: faults.map((fault) => ts.flattenDiagnosticMessageText(fault.messageText, ' ')),
+            }),
+          ),
+      }),
+    ),
+  )
+
+const bundleShipped = (output: Bun.BuildOutput, file: string): ReadonlyArray<ShippedFile> =>
+  output.outputs.map(
+    (artifact): ShippedFile => ({
+      name: artifact.kind === 'entry-point' ? `${file}.js` : basename(artifact.path),
+      contents: artifact,
+    }),
+  )
+
+export const entriesShipped: Effect.Effect<ReadonlyArray<ShippedFile>, EntryNotBuilt> = Effect.all([
+  machineEntryBuilt(false).pipe(Effect.map((output) => bundleShipped(output, shippedName('Host')))),
+  pageEntryBuilt(false).pipe(Effect.map((output) => bundleShipped(output, shippedName('HostPage')))),
+  Effect.forEach(shippedNames, ([module, file]) =>
+    declarationsOf(module).pipe(Effect.map((text): ShippedFile => ({ name: `${file}.d.ts`, contents: text }))),
+  ),
+]).pipe(Effect.map((groups) => groups.flat()))
+
+## What the building draws on
+
+Effect gives the effect, `Array` and `Option` for the names, and `Data` for the failure. Bun gives the bundler, its plugin, and the resolution of a package. Node's `createRequire` resolves a package as `require` does, and its `basename` names a file the bundler gives. TypeScript writes the declarations.
+
+=>
+
+import { Array, Data, Effect, Option } from 'effect'
+import { createRequire } from 'node:module'
+import { basename } from 'node:path'
+import ts from 'typescript'
+
+## The building's module [src/EntryBuild.ts]
+
+=>
+
+::[What the building draws on]
+
+::[Building the entries]
+
+## One module for each platform
+
+A few of the things Loom does differ between a program on a machine and a page. A program on a machine hashes text with Node's own functions, and a browser has none of them.
+
+Loom writes the code for each such thing as a module twice, with the same exports: once under `src/platform/node`, and once under `src/platform/browser`. The code that uses the module imports it by one name, such as `#platform/digest`. The package's manifest maps the name, as the chapter "Packaging the Loom language" describes. A bundle for a browser takes the browser's copy. Bun, Node, Vite and the editor's type checks take the machine's copy. So the code that imports the module stays the same on both platforms, and neither copy carries the other's code.
+
+## A hash on either platform
+
+The fingerprint of a relation hashes what a section says with SHA-256, as the chapter "Fingerprints on relations" describes. The function `sha256Hex` gives that hash for a text, written as hexadecimal digits.
+
+A machine hashes with Node's `crypto`, which runs in native code. A browser lacks that module. Its own Web Crypto hashes only asynchronously, and the compiler takes a fingerprint inside a synchronous call. So the browser's copy hashes with `@noble/hashes`, a SHA-256 written in plain JavaScript. It first turns the text into the bytes of its UTF-8 encoding, as Node's function does. Both copies give the same digits for the same text, so a relation an author approved on a machine stays approved in a page.
+
+## The machine's hash [src/platform/node/digest.ts]
+
+=>
+
+import { createHash } from 'node:crypto'
+
+export const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex')
+
+## The page's hash [src/platform/browser/digest.ts]
+
+=>
+
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
+
+export const sha256Hex = (text: string): string => bytesToHex(sha256(utf8ToBytes(text)))
+
+## Two hashes that agree
+
+The case hashes a few texts with both copies and expects the same digits from each. The texts hold an empty string, plain ASCII, a long dash, a letter outside the basic plane, and a text long enough to fill more than one block of the hash.
+
+=>
+
+import { describe, expect, it } from 'bun:test'
+import { sha256Hex as onMachine } from '../src/platform/node/digest'
+import { sha256Hex as inPage } from '../src/platform/browser/digest'
+
+describe('the hash on either platform', () => {
+  it('gives the same digits for the same text', () => {
+    const texts = [
+      '',
+      'An overdraft is a balance below zero.',
+      'a long dash — here',
+      'a letter 𝔏 beyond the plane',
+      'x'.repeat(1000),
+    ]
+    expect(texts.map(inPage)).toEqual(texts.map(onMachine))
+  })
+})
+
+## The test file [test/PlatformDigest.test.ts]
+
+=>
+
+::[Two hashes that agree]
