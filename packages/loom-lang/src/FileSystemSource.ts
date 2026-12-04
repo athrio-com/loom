@@ -225,7 +225,7 @@ export const FileSystemSource = Layer.effect(
       corpusOf: (loom) =>
         config.resolve(loom).pipe(Effect.flatMap((resolved) => corpusWalk(kept, resolved, loom))),
       workspaceOf,
-      savedAt: (loom) => (isAbsolute(loom) ? timeOf(loom) : Option.none()),
+      savedAt: Option.some((loom) => (isAbsolute(loom) ? timeOf(loom) : Option.none())),
       placesOf: (looms) =>
         packageRoots(config, looms).pipe(
           Effect.map(
@@ -245,6 +245,7 @@ export const FileSystemSource = Layer.effect(
       keptRelationsOf: (loom) => relationsIn(relationsHome(loom)),
       keepRelations: (loom, relations) => keepIn(relationsHome(loom), relations),
       relationsFileOf: (loom, relations) => Option.some(keptFile(relationsHome(loom), relations)),
+      rereadRelations: () => Effect.void,
     }
     return source
   }),

@@ -9,13 +9,13 @@ export type HostMessage = Data.TaggedEnum<{
     readonly workspaces: Readonly<Record<Location, WorkspaceData>>
     readonly tropes: CarriedTropes
   }
-  Close: { readonly id: string }
+  Keep: {
+    readonly id: string
+    readonly workspace: Location
+    readonly data: WorkspaceData
+    readonly reply: MessagePort
+  }
+  Close: { readonly id: string; readonly reply: MessagePort }
 }>
 
 export const HostMessage = Data.taggedEnum<HostMessage>()
-
-export type HostReply = Data.TaggedEnum<{
-  Closed: { readonly id: string }
-}>
-
-export const HostReply = Data.taggedEnum<HostReply>()

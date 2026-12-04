@@ -2,9 +2,11 @@ import { describe, expect, it } from 'bun:test'
 import { Effect, Layer, Option, Ref } from 'effect'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { URI } from 'vscode-uri'
 import { manifestText, type WorkspaceManifest } from '@athrio/loom-config/WorkspaceManifest'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
+import { type KeptRelation } from '../src/ast/Relations'
 import { FileSystemSettings } from '../src/FileSystemSettings'
 import { FileSystemSource } from '../src/FileSystemSource'
 import {
@@ -34,6 +36,7 @@ interface Storage {
   readonly write: (name: string, path: string, text: string) => void
   readonly remove: (name: string, path: string) => void
   readonly configure: (name: string, primary: string) => void
+  readonly relate: (name: string, relations: ReadonlyArray<KeptRelation>) => void
 }
 
 const manifestOf = (primary: string): WorkspaceManifest => ({ corpus: 'corpus', primary })
@@ -62,14 +65,29 @@ const folders = (kept: ReadonlyArray<Kept>): Storage => {
     write,
     remove: (name, path) => rmSync(loom(name, path)),
     configure,
+    relate: (name, relations) => {
+      mkdirSync(join(workspace(name), '.loom'), { recursive: true })
+      writeFileSync(
+        join(workspace(name), '.loom', 'relations.lock'),
+        JSON.stringify({
+          version: 1,
+          relations: relations.map((relation) => ({
+            ...relation,
+            loom: relative(workspace(name), relation.loom),
+          })),
+        }),
+      )
+    },
   }
 }
 
 const address = 'memory:/books'
 
 const inMemory = (kept: ReadonlyArray<Kept>): Storage => {
-  const workspace = (name: string): Location => `${address}/${name}`
-  const loom = (name: string, path: string): Location => `${workspace(name)}/${path}`
+  const rule = beneath(address)
+  const workspace = (name: string): Location => rule.locationOf(`${address}/${name}`)
+  const loom = (name: string, path: string): Location =>
+    rule.locationOf(`${address}/${name}/${path}`)
   const held = Effect.runSync(
     Ref.make<ReadonlyMap<Location, WorkspaceData>>(
       new Map(
@@ -107,6 +125,7 @@ const inMemory = (kept: ReadonlyArray<Kept>): Storage => {
         ),
       })),
     configure: (name, primary) => change(name, (was) => ({ ...was, manifest: manifestOf(primary) })),
+    relate: (name, relations) => change(name, (was) => ({ ...was, relations })),
   }
 }
 
@@ -129,6 +148,15 @@ const two: ReadonlyArray<Kept> = [
   },
   { name: 'second', primary: 'python', looms: [['corpus/notes.loom', notes]] },
 ]
+
+const named: Kept = {
+  name: 'third',
+  primary: 'typescript',
+  looms: [
+    ['corpus/My chapter (draft).loom', greeting],
+    ['corpus/café.loom', program],
+  ],
+}
 
 const within = <A, E>(
   storage: Storage,
@@ -189,13 +217,25 @@ const everySource = (kind: string, storageOf: (kept: ReadonlyArray<Kept>) => Sto
     })
 
     it('turns a location into an address and back without losing anything', async () => {
-      const storage = storageOf(two)
-      const hello = storage.loom('first', 'corpus/hello.loom')
+      const storage = storageOf([...two, named])
+      const looms = [
+        storage.loom('first', 'corpus/hello.loom'),
+        storage.loom('third', 'corpus/My chapter (draft).loom'),
+        storage.loom('third', 'corpus/café.loom'),
+      ]
+      const [, draft, cafe] = looms
       await within(
         storage,
-        WorkspaceSource.pipe(
-          Effect.map((source) => expect(source.locationOf(source.uriOf(hello))).toBe(hello)),
-        ),
+        Effect.gen(function* () {
+          const source = yield* WorkspaceSource
+          yield* source.open(storage.workspace('third'))
+          const returned = looms.map((loom) =>
+            source.locationOf(URI.parse(source.uriOf(loom).toString())),
+          )
+          expect(returned).toEqual(looms)
+          expect([...(yield* source.corpusOf(draft))].sort()).toEqual([draft, cafe].sort())
+          expect(yield* source.read(cafe)).toBe(program)
+        }),
       )
     })
 
@@ -255,6 +295,25 @@ const everySource = (kind: string, storageOf: (kept: ReadonlyArray<Kept>) => Sto
         }),
       )
     })
+
+    it('reads the relations storage keeps now, once told they changed', async () => {
+      const storage = storageOf(two)
+      const notesLoom = storage.loom('second', 'corpus/notes.loom')
+      const kept = [
+        { loom: notesLoom, section: 'Notes', kind: 'link', to: 'Saying hello', fingerprint: 'approved' },
+      ]
+      await within(
+        storage,
+        Effect.gen(function* () {
+          const source = yield* WorkspaceSource
+          yield* source.open(storage.workspace('second'))
+          expect(yield* source.keptRelationsOf(notesLoom)).toEqual([])
+          storage.relate('second', kept)
+          yield* source.rereadRelations(storage.workspace('second'))
+          expect(yield* source.keptRelationsOf(notesLoom)).toEqual(kept)
+        }),
+      )
+    })
   })
 
 everySource('folders', folders)
@@ -285,6 +344,8 @@ describe("the host's source", () => {
         const source = yield* WorkspaceSource
         const settings = yield* WorkspaceSettings
         expect(yield* source.corpusOf(notesLoom)).toEqual([])
+        yield* source.rereadRelations(workspace)
+        expect(yield* Ref.get(asked)).toEqual([])
         yield* settings.manifest(workspace)
         yield* settings.manifest(workspace)
         expect(yield* Ref.get(asked)).toEqual([workspace])
@@ -308,7 +369,7 @@ describe("the host's source", () => {
         const refused = yield* Effect.flip(source.keepRelations(notesLoom, []))
         expect(refused).toBeInstanceOf(StorageTakesNoWrite)
         expect(refused.workspace).toBe(memory.workspace('second'))
-        expect(source.savedAt(notesLoom)).toEqual(Option.none())
+        expect(source.savedAt).toEqual(Option.none())
         expect((yield* source.placesOf([notesLoom]))(notesLoom, 'src/notes.ts')).toBe(
           'src/notes.ts',
         )
@@ -332,6 +393,23 @@ describe("the host's source", () => {
     expect(refused.path).toBe(workspace)
   })
 
+  it('refuses a loom keyed otherwise than an editor names it', async () => {
+    const workspace = `${address}/misnamed`
+    const held = heldIn(workspace, {
+      manifest: manifestOf('python'),
+      looms: { [`${workspace}/corpus/My notes.loom`]: notes },
+    })
+    const refused = await Effect.runPromise(
+      WorkspaceSource.pipe(
+        Effect.flatMap((source) => Effect.flip(source.open(workspace))),
+        Effect.provide(InMemorySource(address, held)),
+      ),
+    )
+    expect(refused).toBeInstanceOf(ReadError)
+    expect(refused.path).toBe(workspace)
+    expect(String(refused.cause)).toContain(`as \`${workspace}/corpus/My%20notes.loom\``)
+  })
+
   it('names a workspace one step beneath an address, and nothing else', () => {
     const rule = beneath(`${address}/`)
     expect(rule.workspaceOf(`${address}/42/corpus/book.loom`)).toEqual(
@@ -341,5 +419,13 @@ describe("the host's source", () => {
     expect(rule.workspaceOf(address)).toEqual(Option.none())
     expect(rule.workspaceOf(`${address}//book.loom`)).toEqual(Option.none())
     expect(rule.workspaceOf('memory:/booksellers/42')).toEqual(Option.none())
+  })
+
+  it('writes an address as an editor writes it', () => {
+    const rule = beneath('mem://Shelf/books/')
+    const loom = rule.locationOf('mem://Shelf/books/42/My chapter.loom')
+    expect(loom).toBe('mem://shelf/books/42/My%20chapter.loom')
+    expect(rule.workspaceOf(loom)).toEqual(Option.some('mem://shelf/books/42'))
+    expect(rule.addressOf(loom)).toBe(loom)
   })
 })

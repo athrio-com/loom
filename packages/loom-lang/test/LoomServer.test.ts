@@ -29,6 +29,7 @@ import type { TableOfContents } from '../src/weave/TableOfContentsBuilder'
 import { coreTypes, type Outline } from '../src/OutlineBuilder'
 import { classicTypeScript } from '../src/MachineTypeScript'
 import {
+  clearAndRefresh,
   closeOf,
   conceptsRequest,
   contentsRequest,
@@ -1590,6 +1591,27 @@ const editorThat = (declares: boolean) => {
   return { server, asked }
 }
 
+const editorShowing = (...open: ReadonlyArray<URI>) => {
+  const sent: Array<unknown> = []
+  const refreshes: Array<boolean> = []
+  const server = {
+    documents: { all: () => open.map((uri) => ({ uri: uri.toString() })) },
+    connection: {
+      sendDiagnostics: (published: unknown) => {
+        sent.push(published)
+        return Promise.resolve()
+      },
+    },
+    languageFeatures: {
+      requestRefresh: (clearing: boolean) => {
+        refreshes.push(clearing)
+        return Promise.resolve()
+      },
+    },
+  } as unknown as LanguageServer
+  return { server, sent, refreshes }
+}
+
 const overFolders = ManagedRuntime.make(
   LoomCompiler.layer.pipe(
     Layer.provideMerge(DocumentSource.layer),
@@ -1750,5 +1772,12 @@ describe('LoomServer — the pass piece by piece', () => {
     const unable = editorThat(false)
     refreshDecorations(unable.server)
     expect(unable.asked).toEqual([])
+  })
+
+  it('clears what the editor shows itself, and asks Volar for a refresh that clears nothing', () => {
+    const showing = editorShowing(mainUri)
+    clearAndRefresh(showing.server)
+    expect(showing.sent).toEqual([{ uri: mainUri.toString(), diagnostics: [] }])
+    expect(showing.refreshes).toEqual([false])
   })
 })

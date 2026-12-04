@@ -1,6 +1,18 @@
 import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
-import { Array, Effect, Exit, Layer, Option, Order, Ref, Scope } from 'effect'
+import {
+  Array,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Order,
+  Ref,
+  Schedule,
+  Scheduler,
+  Scope,
+  Stream,
+} from 'effect'
 import {
   mkdirSync,
   mkdtempSync,
@@ -20,8 +32,14 @@ import {
   createMessageConnection,
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
-import { reachedIn } from './browser/bundle'
-import { bundledForPage, declarationsOf, pageEntryBuilt, shippedName } from '../src/EntryBuild'
+import { loadedInPage, reachedIn } from './browser/bundle'
+import {
+  bundledForPage,
+  declarationsOf,
+  entriesShipped,
+  pageEntryBuilt,
+  shippedName,
+} from '../src/EntryBuild'
 import {
   InMemorySource,
   type Location,
@@ -31,7 +49,7 @@ import {
   type WorkspaceData,
 } from '../src/HostPage'
 import { servedBy } from './page-host/HostedServers'
-import { machineAnswers } from './page-host/machine'
+import { answersFrom, machineAnswers } from './page-host/machine'
 import {
   address,
   book,
@@ -121,7 +139,10 @@ const declared = await Effect.runPromise(
 
 const effectPackage = dirname(createRequire(import.meta.url).resolve('effect/package.json'))
 
-const hostProject = (files: Readonly<Record<string, string>>): string => {
+const hostProject = (
+  files: Readonly<Record<string, string>>,
+  dist: ReadonlyArray<readonly [string, string]>,
+): string => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'loom-host-types-')))
   const shipped = join(folder, 'node_modules', '@athrio', 'loom')
   mkdirSync(join(shipped, 'dist'), { recursive: true })
@@ -129,7 +150,7 @@ const hostProject = (files: Readonly<Record<string, string>>): string => {
     join(shipped, 'package.json'),
     readFileSync(join(root, 'packages', 'loom', 'package.json'), 'utf8'),
   )
-  declared.forEach(([name, text]) => writeFileSync(join(shipped, 'dist', name), text))
+  dist.forEach(([name, text]) => writeFileSync(join(shipped, 'dist', name), text))
   symlinkSync(effectPackage, join(folder, 'node_modules', 'effect'), 'dir')
   Object.entries(files).forEach(([name, text]) => writeFileSync(join(folder, name), text))
   return folder
@@ -204,7 +225,7 @@ const hosts: Readonly<Record<string, string>> = {
 const hostFaults = Effect.runSync(
   Effect.cached(
     Effect.acquireUseRelease(
-      Effect.sync(() => hostProject(hosts)),
+      Effect.sync(() => hostProject(hosts, declared)),
       (folder) =>
         Effect.sync(() => {
           const program = ts.createProgram(
@@ -268,8 +289,15 @@ describe("the entries' declarations", () => {
 
 const mermaid = readFileSync(join(root, 'corpus', '14-mermaid-diagrams', '01-mermaid.loom'), 'utf8')
 
-const hostWritten = bundledForPage([join(import.meta.dir, 'page-host', 'host.ts')], false, []).pipe(
-  Effect.flatMap((built) => Effect.promise(() => codeOf(built))),
+const hostCode = Effect.runSync(
+  Effect.cached(
+    bundledForPage([join(import.meta.dir, 'page-host', 'host.ts')], false, []).pipe(
+      Effect.flatMap((built) => Effect.promise(() => codeOf(built))),
+    ),
+  ),
+)
+
+const hostWritten = hostCode.pipe(
   Effect.map((code) => {
     const file = join(mkdtempSync(join(tmpdir(), 'loom-page-host-')), 'host.js')
     writeFileSync(file, code)
@@ -294,6 +322,11 @@ const reported = Effect.runSync(
 
 const machine = Effect.runSync(Effect.cached(Effect.promise(machineAnswers)))
 
+const holdsNothing = (answer: unknown): boolean =>
+  answer === null ||
+  (Array.isArray(answer) && answer.length === 0) ||
+  (typeof answer === 'object' && 'items' in answer && holdsNothing(answer.items))
+
 describe('the reference page host', () => {
   it.effect(
     'answers what the server on a machine answers',
@@ -311,7 +344,7 @@ describe('the reference page host', () => {
         Effect.map(({ answers }) =>
           expect(
             Object.entries(answers)
-              .filter(([, answer]) => answer === null || (Array.isArray(answer) && answer.length === 0))
+              .filter(([, answer]) => holdsNothing(answer))
               .map(([question]) => question),
           ).toEqual([]),
         ),
@@ -349,6 +382,139 @@ describe('the reference page host', () => {
   )
 })
 
+const browserGlobals = (scope: MessagePort): Readonly<Record<string, unknown>> => ({
+  addEventListener: scope.addEventListener.bind(scope),
+  removeEventListener: scope.removeEventListener.bind(scope),
+  console,
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  queueMicrotask,
+  structuredClone,
+  performance,
+  crypto,
+  URL,
+  URLSearchParams,
+  Event,
+  EventTarget,
+  MessageChannel,
+  MessageEvent,
+  MessagePort,
+  AbortController,
+  AbortSignal,
+  atob,
+  btoa,
+})
+
+const inBrowserGlobals = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      Effect.sync(() => new MessageChannel()),
+      (channel) =>
+        hostCode.pipe(
+          Effect.tap(() => Effect.sync(() => channel.port2.start())),
+          Effect.flatMap((code) => loadedInPage(code, browserGlobals(channel.port2))),
+          Effect.andThen(Effect.promise(() => scenario(servedBy(channel.port1, address), mermaid))),
+        ),
+      (channel) =>
+        Effect.sync(() => {
+          channel.port1.close()
+          channel.port2.close()
+        }),
+    ),
+  ),
+)
+
+describe('the reference page host where only the globals of a browser exist', () => {
+  it.effect(
+    'gives the report the Bun Worker gives',
+    () =>
+      Effect.all([inBrowserGlobals, reported]).pipe(
+        Effect.map(([there, inTheWorker]) => expect(there).toEqual(inTheWorker)),
+      ),
+    60_000,
+  )
+})
+
+describe('storage behind a server', () => {
+  it.effect(
+    'reaches it as relations read again',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.drift.before).toHaveLength(1)
+          expect(stored.drift.after).toEqual([])
+        }),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'reaches it as a chapter deleted, created and changed',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.deleted).not.toEqual([])
+          expect(stored.created).toEqual([])
+          expect(stored.changed).not.toEqual([])
+        }),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'reaches it as a configuration a workspace the editor added opens with',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.installed.before).toHaveLength(1)
+          expect(stored.installed.after).toEqual([])
+        }),
+      ),
+    60_000,
+  )
+})
+
+const machineRunner = lines(
+  "import { Effect } from 'effect'",
+  "import { MachineKit, serveOverStdio } from '@athrio/loom/host'",
+  '',
+  'Effect.runFork(',
+  '  serveOverStdio.pipe(Effect.andThen(Effect.never), Effect.scoped, Effect.provide(MachineKit)),',
+  ')',
+)
+
+const shippedAnswers = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      entriesShipped.pipe(
+        Effect.flatMap((files) =>
+          Effect.forEach(files, (file) =>
+            Effect.promise(() => new Response(file.contents).text()).pipe(
+              Effect.map((text) => [file.name, text] as const),
+            ),
+          ),
+        ),
+        Effect.map((dist) => hostProject({ 'serve.mjs': machineRunner }, dist)),
+      ),
+      (folder) => Effect.promise(() => answersFrom(['node', join(folder, 'serve.mjs')])),
+      (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true })),
+    ),
+  ),
+)
+
+describe("the machine's entry as the package ships it", () => {
+  it.effect(
+    'answers under Node what the server from source answers',
+    () =>
+      Effect.all([shippedAnswers, machine]).pipe(
+        Effect.map(([shipped, fromSource]) => expect(shipped).toEqual(fromSource)),
+      ),
+    60_000,
+  )
+})
+
 describe('two servers in one worker', () => {
   it.effect(
     "never show one server's unsaved edit to the other",
@@ -379,77 +545,102 @@ interface HeldHere {
   readonly port: MessagePort
   readonly scope: Scope.Closeable
   readonly connection: MessageConnection
-  readonly answered: string[]
+  readonly answered: Ref.Ref<ReadonlyArray<string>>
 }
 
-const servedHere = async (): Promise<HeldHere> => {
-  const channel = new MessageChannel()
-  const scope = await Effect.runPromise(Scope.make())
-  const held = await Effect.runPromise(
-    Ref.make<ReadonlyMap<Location, WorkspaceData>>(new Map(Object.entries(heldIn({ book })))),
+const servedHere: Effect.Effect<HeldHere, never, Scope.Scope> = Effect.gen(function* () {
+  const channel = yield* Effect.sync(() => new MessageChannel())
+  const scope = yield* Scope.make()
+  const held = yield* Ref.make<ReadonlyMap<Location, WorkspaceData>>(
+    new Map(Object.entries(heldIn({ book }))),
   )
-  await Effect.runPromise(
-    Layer.build(Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none)).pipe(
-      Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
-      Scope.provide(scope),
+  yield* Layer.build(Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none)).pipe(
+    Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
+    Scope.provide(scope),
+  )
+  const answered = yield* Ref.make<ReadonlyArray<string>>([])
+  yield* Stream.fromEventListener<MessageEvent<{ readonly id?: unknown }>>(channel.port1, 'message').pipe(
+    Stream.map((event) => event.data.id),
+    Stream.filter((id): id is string => typeof id === 'string'),
+    Stream.runForEach((id) => Ref.update(answered, (ids) => [...ids, id])),
+    Effect.forkScoped,
+  )
+  const connection = yield* Effect.sync(() =>
+    createMessageConnection(
+      new BrowserMessageReader(channel.port1),
+      new BrowserMessageWriter(channel.port1),
     ),
   )
-  const answered: string[] = []
-  channel.port1.addEventListener('message', (event) => {
-    if (typeof event.data.id === 'string') answered.push(event.data.id)
-  })
-  const connection = createMessageConnection(
-    new BrowserMessageReader(channel.port1),
-    new BrowserMessageWriter(channel.port1),
-  )
-  await greeted(connection, [folderOf('book')])
+  yield* Effect.promise(() => greeted(connection, [folderOf('book')]))
   return { port: channel.port2, scope, connection, answered }
-}
+})
 
 const delivered = (port: MessagePort, message: unknown): boolean =>
   port.dispatchEvent(new MessageEvent('message', { data: message }))
 
-const answeredAll = (answered: ReadonlyArray<string>, count: number, wait = 20_000): Promise<void> =>
-  answered.length >= count || wait <= 0
-    ? Promise.resolve()
-    : new Promise((resolve) => setTimeout(() => resolve(answeredAll(answered, count, wait - 50)), 50))
+const answeredAll = (answered: Ref.Ref<ReadonlyArray<string>>, count: number): Effect.Effect<void> =>
+  Ref.get(answered).pipe(
+    Effect.repeat({ until: (ids) => ids.length >= count, schedule: Schedule.spaced('50 millis') }),
+    Effect.timeoutOption('20 seconds'),
+    Effect.asVoid,
+  )
+
+const rejectionsHeard: Effect.Effect<Ref.Ref<ReadonlyArray<unknown>>, never, Scope.Scope> =
+  Ref.make<ReadonlyArray<unknown>>([]).pipe(
+    Effect.tap((rejected) => {
+      const heard = (reason: unknown): void =>
+        Effect.runSync(Ref.update(rejected, (all) => [...all, reason]))
+      return Effect.acquireRelease(
+        Effect.sync(() => process.on('unhandledRejection', heard)),
+        () => Effect.sync(() => process.off('unhandledRejection', heard)),
+      )
+    }),
+  )
 
 describe('a closed server', () => {
-  it('handles no message it had read but not yet handled', async () => {
-    const closing = await servedHere()
-    const staying = await servedHere()
-    const queued = Array.range(1, 20).map((n) => ({
-      jsonrpc: '2.0',
-      id: `queued-${n}`,
-      method: 'loom/contents',
-    }))
-    await Effect.runPromise(
-      Effect.sync(() =>
-        queued.forEach((message) => {
-          delivered(closing.port, message)
-          delivered(staying.port, message)
-        }),
-      ).pipe(Effect.andThen(Scope.close(closing.scope, Exit.void))),
-    )
-    await answeredAll(staying.answered, queued.length)
-    await Effect.runPromise(Scope.close(staying.scope, Exit.void))
-    expect(staying.answered).toHaveLength(queued.length)
-    expect(closing.answered).toEqual([])
-  }, 30_000)
+  it.effect(
+    'handles no message it had read but not yet handled',
+    () =>
+      Effect.gen(function* () {
+        const closing = yield* servedHere
+        const staying = yield* servedHere
+        const queued = Array.range(1, 20).map((n) => ({
+          jsonrpc: '2.0',
+          id: `queued-${n}`,
+          method: 'loom/contents',
+        }))
+        yield* Effect.sync(() =>
+          queued.forEach((message) => {
+            delivered(closing.port, message)
+            delivered(staying.port, message)
+          }),
+        ).pipe(
+          Effect.andThen(Scope.close(closing.scope, Exit.void)),
+          Effect.provideService(Scheduler.PreventSchedulerYield, true),
+        )
+        yield* answeredAll(staying.answered, queued.length)
+        yield* Scope.close(staying.scope, Exit.void)
+        expect(yield* Ref.get(staying.answered)).toHaveLength(queued.length)
+        expect(yield* Ref.get(closing.answered)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
 
-  it('leaves nothing to reject once it has closed', async () => {
-    const rejected: unknown[] = []
-    const heard = (reason: unknown): void => {
-      rejected.push(reason)
-    }
-    process.on('unhandledRejection', heard)
-    const closing = await servedHere()
-    const greeting = locationIn('book', 'corpus/greeting.loom')
-    await opened(closing.connection, greeting, book.looms['corpus/greeting.loom'])
-    await closing.connection.sendRequest('loom/contents')
-    await Effect.runPromise(Scope.close(closing.scope, Exit.void))
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    process.off('unhandledRejection', heard)
-    expect(rejected).toEqual([])
-  }, 30_000)
+  it.effect(
+    'leaves nothing to reject once it has closed',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere
+        const greeting = locationIn('book', 'corpus/greeting.loom')
+        yield* Effect.promise(() =>
+          opened(closing.connection, greeting, book.looms['corpus/greeting.loom']),
+        )
+        yield* Effect.promise(() => closing.connection.sendRequest('loom/contents'))
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
 })

@@ -3,8 +3,7 @@ import type { LanguageServicePlugin } from '@volar/language-service'
 import type {} from '@volar/typescript'
 import { Array, Effect, type Exit, type Fiber, Layer, Option } from 'effect'
 import type * as ts from 'typescript'
-import { join } from 'node:path'
-import { URI } from 'vscode-uri'
+import { URI, Utils } from 'vscode-uri'
 import { type Source } from '#ast/LoomCorpusAstBuilder'
 import { describe, lineOf } from '#ast/LoomFailure'
 import { DocumentSource, LoomCompiler } from './LoomCompiler'
@@ -148,7 +147,12 @@ const frameQueryOver = (
   symbols: (query) =>
     run.runSync(
       LoomCompiler.pipe(
-        Effect.flatMap((compiler) => compiler.symbols(join(workspace, 'workspace.loom'), query)),
+        Effect.flatMap((compiler) =>
+          compiler.symbols(
+            source.locationOf(Utils.joinPath(source.uriOf(workspace), 'workspace.loom')),
+            query,
+          ),
+        ),
       ),
     ),
   rename: (path, offset) =>

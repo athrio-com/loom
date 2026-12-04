@@ -5,10 +5,15 @@ import {
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
 import type { CarriedTropes, Location, WorkspaceData } from '../../src/HostPage'
-import { HostMessage, type HostReply } from './HostMessage'
+import { HostMessage } from './HostMessage'
+
+export interface HostThread {
+  readonly postMessage: (message: HostMessage, transfer: Array<MessagePort>) => void
+}
 
 export interface HostedServer {
   readonly connection: MessageConnection
+  readonly keep: (workspace: Location, data: WorkspaceData) => Promise<void>
   readonly close: () => Promise<void>
 }
 
@@ -18,22 +23,24 @@ export type Served = (
   tropes: CarriedTropes,
 ) => HostedServer
 
-const closed = (worker: Worker, id: string): Promise<void> =>
+const answered = (
+  thread: HostThread,
+  asked: (reply: MessagePort) => HostMessage,
+): Promise<void> =>
   new Promise((resolve) => {
-    const heard = (event: MessageEvent<HostReply>): void => {
-      if (event.data.id !== id) return
-      worker.removeEventListener('message', heard)
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
       resolve()
     }
-    worker.addEventListener('message', heard)
-    worker.postMessage(HostMessage.Close({ id }))
+    thread.postMessage(asked(channel.port2), [channel.port2])
   })
 
 export const servedBy =
-  (worker: Worker, address: string): Served =>
+  (thread: HostThread, address: string): Served =>
   (id, workspaces, tropes) => {
     const channel = new MessageChannel()
-    worker.postMessage(
+    thread.postMessage(
       HostMessage.Serve({ id, port: channel.port2, address, workspaces, tropes }),
       [channel.port2],
     )
@@ -43,8 +50,10 @@ export const servedBy =
     )
     return {
       connection,
+      keep: (workspace, data) =>
+        answered(thread, (reply) => HostMessage.Keep({ id, workspace, data, reply })),
       close: () =>
-        closed(worker, id).then(() => {
+        answered(thread, (reply) => HostMessage.Close({ id, reply })).then(() => {
           connection.dispose()
           channel.port1.close()
         }),

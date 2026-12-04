@@ -178,6 +178,8 @@ Two kinds of value outlive a call to `serve`, and neither holds data a server ow
 
 The second is the runtime a machine lends the language services it loads, as the chapter "The runtime the host lends" describes. It holds two modules, Effect and the service contract, and it is the same for every server.
 
+A program on a machine also changes its process, in two ways that outlive every server it runs. Neither holds data, and a page makes neither. The loader of a store's language packages gives the process a global `require`, which a package written for Node's own modules reaches for as it loads. The connection the machine kit makes hooks the process. It ends the process when the editor goes, and sends whatever the program writes to the console to the editor's log, as the section "The machine kit" describes. One process serves one editor, so neither change ever meets a second server.
+
 ## The machine kit
 
 A program on a machine hosts one server for one editor. Its kit provides all seven services from the machine itself:
@@ -212,28 +214,34 @@ export const MachineKit = Layer.mergeAll(
 
 ~
 
-An editor on a machine speaks to the server over standard input and output, or over the channel Node opens to a parent process. The function `connectionOverStdio` makes that connection, through Volar's `createConnection`.
+An editor on a machine speaks to the server over standard input and output, or over the channel Node opens to a parent process, and it names which on the server's command line, as `--stdio` or `--node-ipc`. The function `connectionFromCommandLine` makes the connection the command line names, through Volar's `createConnection`. It fails when the command line names none.
 
-The connection keeps the hooks the protocol's library gives a process. It ends the process when the editor exits, when the editor closes the server's input, and when the editor's own process dies. It also sends whatever the program writes to the console to the editor's log, so no stray line breaks the protocol. One process serves one editor, so these hooks never reach a second server.
+A host that starts Loom in a process of its own speaks to it over standard input and output, and may keep the process's other channels for itself. The channel Node opens to a parent process, for one, may carry the host's own messages. So the function `connectionOverStdio` makes a connection over standard input and output whatever the command line says. Volar's `createConnection` takes no streams, so this connection comes from the protocol's own library, with every feature the library proposes, as Volar's has.
 
-The effect `serveOnMachine` is the whole program on a machine. It serves over standard input and output with the machine kit, and keeps the server's scope open until the process ends. The `loom lsp` command runs it, and so does the entry the VS Code extension bundles, as the section "The run-on-import entry" of the chapter "The language server" describes.
+Either connection keeps the hooks the protocol's library gives a process. It ends the process when the editor exits, when the editor closes the server's input, and when the editor's own process dies. It also sends whatever the program writes to the console to the editor's log, so no stray line breaks the protocol. One process serves one editor, so these hooks never reach a second server.
+
+The effect `serveOnMachine` is the whole program on a machine. It serves over the connection its command line names, with the machine kit, and keeps the server's scope open until the process ends. The `loom lsp` command runs it, and so does the entry the VS Code extension bundles, as the section "The run-on-import entry" of the chapter "The language server" describes.
 
 =>
 
-export const connectionOverStdio = (): Connection => createConnection()
+export const connectionFromCommandLine = (): Connection => createConnection()
+
+export const connectionOverStdio = (): Connection =>
+  connectionOver(ProposedFeatures.all, process.stdin, process.stdout)
 
 export const serveOnMachine: Effect.Effect<never> = Effect.suspend(() =>
-  serve(connectionOverStdio()),
+  serve(connectionFromCommandLine()),
 ).pipe(Effect.andThen(Effect.never), Effect.scoped, Effect.provide(MachineKit))
 
 ## What the machine kit draws on
 
-Effect gives the layers and the effect. Volar's toolkit for Node gives the connection over standard input and output and the server that reads the disk. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
+Effect gives the layers and the effect. Volar's toolkit for Node gives the connection over the channel a command line names, and the server that reads the disk. The protocol's library for Node gives the connection over the streams it is handed, with the features it proposes. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
 
 =>
 
 import { Effect, Layer, Option } from 'effect'
 import { type Connection, createConnection, createServer } from '@volar/language-server/node'
+import { createConnection as connectionOver, ProposedFeatures } from 'vscode-languageserver/node'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { ServerFiles, type ServerFilesApi } from './HostServices'
 import { serve } from './LoomServer'
@@ -389,7 +397,7 @@ import type { Hosted } from './HostContract'
 
 ## What a host fills in
 
-A host fills in the shapes of the chapter "Where a workspace is kept". Its storage is a `HostStorage`, two effects that give a workspace's data and a loom's text. Its rule is a `LocationRule`, which names a location's workspace and crosses between a loom's location and its address. A workspace arrives as a `WorkspaceData` value: its configuration and its relations as plain data, and the text of every loom.
+A host fills in the shapes of the chapter "Where a workspace is kept". Its storage is a `HostStorage`, two effects that give a workspace's data and a loom's text. Its rule is a `LocationRule`, which names a location's workspace and crosses between a loom's location and its address. The host keys each loom by the location its rule gives for the loom's address, since that is the location an editor's address comes back as. The source refuses a workspace keyed any other way. A workspace arrives as a `WorkspaceData` value: its configuration and its relations as plain data, and the text of every loom.
 
 An effect of the storage fails with a `ReadError`, the failure Loom gives a read that could not finish. A host makes one from the path it could not read and the cause. The interface `ReadError` is the failure's shape, and the constructor of the same name is Loom's own, so the failure a host makes is the one Loom expects.
 
@@ -546,7 +554,7 @@ import { serve } from './LoomServer'
 
 ## The machine's entry
 
-The machine's entry adds the machine kit, each of its layers by name, and two effects. The effect `serveOverStdio` serves the editor at the other end of standard input and output, and needs the seven services and a scope. The effect `serveOnMachine` is the whole program that `loom lsp` runs.
+The machine's entry adds the machine kit, each of its layers by name, and two effects. The effect `serveOverStdio` serves the editor at the other end of standard input and output, and needs the seven services and a scope. It reads nothing of the command line, so a host may start its process however it likes. The effect `serveOnMachine` is the whole program that `loom lsp` runs.
 
 A host on a machine that keeps its workspaces away from the disk takes a few of the machine's layers beside a source of its own. The layers are `MachineTypeScript` for the compilers, `LanguageServicesFromStore` for the services a store installs, `TropeShelfFromStore` for the tropes it installs, and `MachineFiles` for Volar's own access to files.
 
@@ -859,15 +867,15 @@ describe('the hash on either platform', () => {
 
 Loom ships no worker of its own. A worker would have to decide how the texts of looms and the sessions of editors reach it, and that is the host's business. So Loom's tests carry a page host of their own, the reference page host, and prove the page's entry through it.
 
-The reference page host is a worker that keeps its workspaces in memory and serves one server for each port a page hands it. The tests run it in a Bun Worker, beside the server a machine runs over standard input and output, and the two servers must answer alike. The same host runs in real browsers too, as the section "The browsers' check" describes.
+The reference page host is a worker that keeps its workspaces in memory and serves one server for each port a page hands it. The tests run it in a Bun Worker, beside the server a machine runs over standard input and output, and the two servers must answer alike. They run it again where only the globals of a browser exist. The same host runs in real browsers too, as the section "The browsers' check" describes.
 
 ## What a page says to its host [test/page-host/HostMessage.ts]
 
-A page speaks to the reference host in two messages, the cases of `HostMessage`. The message `Serve` hands the host a port and asks it to serve an editor over that port. It carries the name the page gives the server, the address the workspaces sit beneath, the data of each workspace, and the tropes the page carries. The message `Close` names a server to end.
+A page speaks to the reference host in three messages, the cases of `HostMessage`. The message `Serve` hands the host a port and asks it to serve an editor over that port. It carries the name the page gives the server, the address the workspaces sit beneath, the data of each workspace, and the tropes the page carries. The message `Keep` changes the data the host keeps of one workspace for a server, as a save by another author would. The message `Close` names a server to end.
 
-The host answers a `Close` with `Closed`, the one case of `HostReply`, once the server has ended. The page then knows that nothing of the server runs on.
+A `Keep` and a `Close` each carry a port of their own, `reply`, and the host posts on it once it has done what the message asks. The page waits for that answer before it goes on. After a `Keep`, the page then tells the server that a file changed, and the server reads the data the host now keeps. After a `Close`, the page knows that nothing of the server runs on.
 
-A message crosses from one thread to another as a copy, which keeps every field of the case. The host tells the cases apart by their `_tag` field alone, so the copy serves as well as the original.
+A message crosses from one thread to another as a copy, which keeps every field of the case, and the ports it carries cross with it. The host tells the cases apart by their `_tag` field alone, so the copy serves as well as the original.
 
 =>
 
@@ -882,22 +890,22 @@ export type HostMessage = Data.TaggedEnum<{
     readonly workspaces: Readonly<Record<Location, WorkspaceData>>
     readonly tropes: CarriedTropes
   }
-  Close: { readonly id: string }
+  Keep: {
+    readonly id: string
+    readonly workspace: Location
+    readonly data: WorkspaceData
+    readonly reply: MessagePort
+  }
+  Close: { readonly id: string; readonly reply: MessagePort }
 }>
 
 export const HostMessage = Data.taggedEnum<HostMessage>()
 
-export type HostReply = Data.TaggedEnum<{
-  Closed: { readonly id: string }
-}>
-
-export const HostReply = Data.taggedEnum<HostReply>()
-
 ## The reference page host
 
-The effect `served` is one server. It keeps the workspaces of its `Serve` in a reference of their own, and reads them through the in-memory source, as the section "A source held in memory" of the chapter "Where a workspace is kept" describes. Beside that source it provides the page kit and the tropes the page carries. It serves the editor at the other end of the port, then waits for ever, so the server's scope stays open until something interrupts the server's fiber. Every server builds a source of its own, as the section "Nothing outlives a server" asks.
+The effect `served` is one server. It reads the workspaces of its `Serve` through the in-memory source, as the section "A source held in memory" of the chapter "Where a workspace is kept" describes, from `held`, a reference of the server's own. Beside that source it provides the page kit and the tropes the page carries. It serves the editor at the other end of the port, then waits for ever, so the server's scope stays open until something interrupts the server's fiber. Every server builds a source of its own, as the section "Nothing outlives a server" asks.
 
-The host keeps its servers in a `FiberMap`, Effect's map of running fibers, each under the name the page gives it. The effect `handled` answers one message. A `Serve` starts a server under its name. A `Close` removes the server's fiber from the map, which interrupts the fiber and waits for it to end, and then posts `Closed`. Interrupting the fiber closes the server's scope, so the server disposes its connection and its language services.
+The host keeps two maps of its servers, the `Servers`, each under the name the page gives a server. The map `running` is Effect's map of running fibers, a `FiberMap`. The map `kept` holds the reference each server's source reads. The effect `handled` answers one message. A `Serve` makes the server's reference, keeps it, and starts the server under its name. A `Keep` sets the data of one workspace in that reference, and the server's source reads it as it stands. A `Close` removes the server's fiber from its map, which interrupts the fiber and waits for it to end, and drops the server's reference. Interrupting the fiber closes the server's scope, so the server disposes its connection and its language services. A `Keep` and a `Close` each answer on their own port through `answered`, once they are done.
 
 The effect `hosting` hears the messages the page posts, one at a time and in order, through the `message` events of the worker's global scope. A worker has no process for a runtime to keep alive, so the host starts the effect with `Effect.runFork`, its runtime edge.
 
@@ -905,36 +913,60 @@ The effect `hosting` hears the messages the page posts, one at a time and in ord
 
 type Serve = Extract<HostMessage, { readonly _tag: 'Serve' }>
 
-const served = (serve: Serve): Effect.Effect<never> =>
-  Ref.make<ReadonlyMap<Location, WorkspaceData>>(new Map(Object.entries(serve.workspaces))).pipe(
-    Effect.flatMap((held) =>
-      serveOverPort(serve.port).pipe(
-        Effect.andThen(Effect.never),
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(
-            PageKit,
-            InMemorySource(serve.address, held),
-            TropeShelf.carried(serve.tropes),
-          ),
-        ),
-      ),
+type Held = Ref.Ref<ReadonlyMap<Location, WorkspaceData>>
+
+interface Servers {
+  readonly running: FiberMap.FiberMap<string>
+  readonly kept: Ref.Ref<ReadonlyMap<string, Held>>
+}
+
+const served = (serve: Serve, held: Held): Effect.Effect<never> =>
+  serveOverPort(serve.port).pipe(
+    Effect.andThen(Effect.never),
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(PageKit, InMemorySource(serve.address, held), TropeShelf.carried(serve.tropes)),
     ),
   )
 
-const handled = (servers: FiberMap.FiberMap<string>, message: HostMessage): Effect.Effect<void> =>
+const answered = (reply: MessagePort, id: string): Effect.Effect<void> =>
+  Effect.sync(() => reply.postMessage(id))
+
+const handled = (servers: Servers, message: HostMessage): Effect.Effect<void> =>
   HostMessage.$match(message, {
-    Serve: (serve) => FiberMap.run(servers, serve.id, served(serve)).pipe(Effect.asVoid),
-    Close: ({ id }) =>
-      FiberMap.remove(servers, id).pipe(
-        Effect.andThen(Effect.sync(() => globalThis.postMessage(HostReply.Closed({ id })))),
+    Serve: (serve) =>
+      Ref.make<ReadonlyMap<Location, WorkspaceData>>(new Map(Object.entries(serve.workspaces))).pipe(
+        Effect.tap((held) => Ref.update(servers.kept, (all) => new Map(all).set(serve.id, held))),
+        Effect.flatMap((held) => FiberMap.run(servers.running, serve.id, served(serve, held))),
+        Effect.asVoid,
+      ),
+    Keep: ({ id, workspace, data, reply }) =>
+      Ref.get(servers.kept).pipe(
+        Effect.flatMap((all) =>
+          Option.match(Option.fromNullishOr(all.get(id)), {
+            onNone: () => Effect.void,
+            onSome: (held) =>
+              Ref.update(held, (workspaces) => new Map(workspaces).set(workspace, data)),
+          }),
+        ),
+        Effect.andThen(answered(reply, id)),
+      ),
+    Close: ({ id, reply }) =>
+      FiberMap.remove(servers.running, id).pipe(
+        Effect.andThen(
+          Ref.update(servers.kept, (all) => new Map([...all].filter(([server]) => server !== id))),
+        ),
+        Effect.andThen(answered(reply, id)),
       ),
   })
 
-const hosting: Effect.Effect<void> = FiberMap.make<string>().pipe(
-  Effect.flatMap((servers) =>
+const hosting: Effect.Effect<void> = Effect.all([
+  FiberMap.make<string>(),
+  Ref.make<ReadonlyMap<string, Held>>(new Map()),
+]).pipe(
+  Effect.flatMap(([running, kept]) =>
     Stream.fromEventListener<MessageEvent<HostMessage>>(globalThis, 'message').pipe(
-      Stream.runForEach((event) => handled(servers, event.data)),
+      Stream.runForEach((event) => handled({ running, kept }, event.data)),
     ),
   ),
   Effect.scoped,
@@ -944,11 +976,11 @@ Effect.runFork(hosting)
 
 ## What the host draws on
 
-Effect gives the effects, the layer, the reference, the map of fibers and the stream of events. The page's entry gives what Loom provides a page: the in-memory source, the page kit, the shelf of tropes and the effect `serveOverPort`. The host's messages come from their own module.
+Effect gives the effects, the layer, the references, the map of fibers, `Option` and the stream of events. The page's entry gives what Loom provides a page: the in-memory source, the page kit, the shelf of tropes and the effect `serveOverPort`. The host's messages come from their own module.
 
 =>
 
-import { Effect, FiberMap, Layer, Ref, Stream } from 'effect'
+import { Effect, FiberMap, Layer, Option, Ref, Stream } from 'effect'
 import {
   InMemorySource,
   type Location,
@@ -957,7 +989,7 @@ import {
   TropeShelf,
   type WorkspaceData,
 } from '../../src/HostPage'
-import { HostMessage, HostReply } from './HostMessage'
+import { HostMessage } from './HostMessage'
 
 ## The host's module [test/page-host/host.ts]
 
@@ -969,16 +1001,21 @@ import { HostMessage, HostReply } from './HostMessage'
 
 ## The page's side of the host
 
-A page asks the host for its servers through the function `servedBy`, which takes the worker the host runs in and the address the workspaces sit beneath. It gives a function of the type `Served`, which asks the host for one server. That function opens a `MessageChannel`, two ports joined to each other. It hands one port to the host in a `Serve`, and makes the other the editor's end: a connection over which the editor speaks the protocol.
+A page asks the host for its servers through the function `servedBy`, which takes the thread the host runs in and the address the workspaces sit beneath. A `HostThread` is whatever a page posts the host's messages to, with the ports they carry: a worker, or one end of a `MessageChannel` whose other end the host hears. The function gives a function of the type `Served`, which asks the host for one server. That function opens a `MessageChannel`, two ports joined to each other. It hands one port to the host in a `Serve`, and makes the other the editor's end: a connection over which the editor speaks the protocol.
 
-A `HostedServer` holds that connection and the function `close`, which ends the server. The function posts a `Close`, waits for the host's `Closed`, then disposes the editor's connection and closes its port.
+A `HostedServer` holds that connection and two functions. The function `keep` changes the data the host keeps of one workspace for the server. The function `close` ends the server, then disposes the editor's connection and closes its port. Each asks the host through `answered`, which hands the host a port of its own to answer on, and waits for the answer.
 
 Bun's workers and a browser's give the same `Worker`, `MessageChannel` and message events, so the page's side runs unchanged in both.
 
 =>
 
+export interface HostThread {
+  readonly postMessage: (message: HostMessage, transfer: Array<MessagePort>) => void
+}
+
 export interface HostedServer {
   readonly connection: MessageConnection
+  readonly keep: (workspace: Location, data: WorkspaceData) => Promise<void>
   readonly close: () => Promise<void>
 }
 
@@ -988,22 +1025,24 @@ export type Served = (
   tropes: CarriedTropes,
 ) => HostedServer
 
-const closed = (worker: Worker, id: string): Promise<void> =>
+const answered = (
+  thread: HostThread,
+  asked: (reply: MessagePort) => HostMessage,
+): Promise<void> =>
   new Promise((resolve) => {
-    const heard = (event: MessageEvent<HostReply>): void => {
-      if (event.data.id !== id) return
-      worker.removeEventListener('message', heard)
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
       resolve()
     }
-    worker.addEventListener('message', heard)
-    worker.postMessage(HostMessage.Close({ id }))
+    thread.postMessage(asked(channel.port2), [channel.port2])
   })
 
 export const servedBy =
-  (worker: Worker, address: string): Served =>
+  (thread: HostThread, address: string): Served =>
   (id, workspaces, tropes) => {
     const channel = new MessageChannel()
-    worker.postMessage(
+    thread.postMessage(
       HostMessage.Serve({ id, port: channel.port2, address, workspaces, tropes }),
       [channel.port2],
     )
@@ -1013,8 +1052,10 @@ export const servedBy =
     )
     return {
       connection,
+      keep: (workspace, data) =>
+        answered(thread, (reply) => HostMessage.Keep({ id, workspace, data, reply })),
       close: () =>
-        closed(worker, id).then(() => {
+        answered(thread, (reply) => HostMessage.Close({ id, reply })).then(() => {
           connection.dispose()
           channel.port1.close()
         }),
@@ -1034,7 +1075,7 @@ import {
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
 import type { CarriedTropes, Location, WorkspaceData } from '../../src/HostPage'
-import { HostMessage, type HostReply } from './HostMessage'
+import { HostMessage } from './HostMessage'
 
 ## The page's side module [test/page-host/HostedServers.ts]
 
@@ -1048,7 +1089,7 @@ import { HostMessage, type HostReply } from './HostMessage'
 
 The workspace `book` holds two chapters. The first, `greeting`, composes a section the second writes, and links to that section from its prose, naming it through the chapter that holds it, as `Names, The name`. Its prose also links to a page on the web, as Markdown writes a link. The workspace `diagrams` installs the Mermaid trope, and its one chapter holds a box of the trope's `Mermaid` kind.
 
-A workspace is a `Kept` value: its configuration, and the text of each of its looms under the loom's path within the workspace. Every workspace a page keeps sits beneath one `address`. The function `heldIn` turns kept workspaces into the data the reference host keeps, each workspace beneath `address` under its own name. The function `locationIn` gives the location of one loom of a workspace.
+A workspace is a `Kept` value: its configuration, the text of each of its looms under the loom's path within the workspace, and the relations it keeps, if it keeps any. Every workspace a page keeps sits beneath one `address`, under its own name, as `workspaceIn` gives it. The function `locationIn` gives the location of one loom of a workspace. The function `dataOf` turns one kept workspace into the data the reference host keeps for it, and `heldIn` turns several into the data of each beneath `address`.
 
 =>
 
@@ -1114,6 +1155,7 @@ const cells = lines(
 export interface Kept {
   readonly manifest: unknown
   readonly looms: Readonly<Record<string, string>>
+  readonly relations?: ReadonlyArray<unknown>
 }
 
 export const book: Kept = {
@@ -1128,31 +1170,33 @@ const diagrams: Kept = {
 
 export const address = 'memory:/workspaces'
 
+export const workspaceIn = (workspace: string): Location => `${address}/${workspace}`
+
 export const locationIn = (workspace: string, path: string): Location =>
-  `${address}/${workspace}/${path}`
+  `${workspaceIn(workspace)}/${path}`
+
+const dataOf = (workspace: string, { manifest, looms, relations }: Kept): WorkspaceData => ({
+  manifest,
+  looms: Object.fromEntries(
+    Object.entries(looms).map(([path, text]) => [locationIn(workspace, path), text]),
+  ),
+  relations: relations ?? [],
+})
 
 export const heldIn = (
   kept: Readonly<Record<string, Kept>>,
 ): Readonly<Record<Location, WorkspaceData>> =>
   Object.fromEntries(
-    Object.entries(kept).map(([workspace, { manifest, looms }]) => [
-      `${address}/${workspace}`,
-      {
-        manifest,
-        looms: Object.fromEntries(
-          Object.entries(looms).map(([path, text]) => [locationIn(workspace, path), text]),
-        ),
-      },
-    ]),
+    Object.entries(kept).map(([workspace, each]) => [workspaceIn(workspace), dataOf(workspace, each)]),
   )
 
 ## The questions an editor asks
 
-The function `greeted` greets a server with the workspaces it is handed, each a `Folder` with its address and its name, the way an editor does. It answers every request the server sends back with nothing. The function `folderOf` gives the folder of a workspace beneath `address`, and the function `opened` tells a server that the editor opened a loom.
+The function `greeted` greets a server with the workspaces it is handed, each a `Folder` with its address and its name, the way an editor does. It declares what an editor declares: that it keeps workspace folders, and that it watches the files a server asks it to. Volar listens for changed files only from an editor that watches them. The function answers every request the server sends back with nothing. The function `folderOf` gives the folder of a workspace beneath `address`, and the function `opened` tells a server that the editor opened a loom.
 
-The function `answersOf` opens the first chapter and asks the questions an editor asks about it: its problems, the place where a name in its code is defined, the explanation of the key a heading carries in braces, what may follow `::[` in its code, its outline, the books of the workspace, and the edit that retitles it. Its answers are an `Answers` value.
+The function `answersOf` opens the first chapter and asks the questions an editor asks about it: its problems, the place where a name in its code is defined, the explanation of the key a heading carries in braces, what those braces may hold, its outline, the books of the workspace, and the edit that retitles it. Its answers are an `Answers` value.
 
-The function `problemsIn` asks for the problems of a loom, and `errorsIn` keeps the errors among them. The function `linksIn` gives the targets of the links a loom holds.
+The function `problemsIn` asks for the problems of a loom, and `errorsIn` keeps the errors among them. The function `boxFaultsOf` keeps the faults of a box, and `driftIn` keeps the warnings that a reference drifted from what an author approved. The function `linksIn` gives the targets of the links a loom holds.
 
 =>
 
@@ -1162,7 +1206,7 @@ export interface Folder {
 }
 
 export const folderOf = (workspace: string): Folder => ({
-  uri: `${address}/${workspace}`,
+  uri: workspaceIn(workspace),
   name: workspace,
 })
 
@@ -1176,7 +1220,9 @@ export const greeted = async (
     processId: null,
     rootUri: null,
     workspaceFolders: folders,
-    capabilities: { workspace: { workspaceFolders: true } },
+    capabilities: {
+      workspace: { workspaceFolders: true, didChangeWatchedFiles: { dynamicRegistration: true } },
+    },
   })
   await connection.sendNotification('initialized', {})
 }
@@ -1198,7 +1244,7 @@ export const answersOf = async (connection: MessageConnection, uri: string) => {
     }),
     completion: await connection.sendRequest('textDocument/completion', {
       textDocument: { uri },
-      position: { line: 16, character: 3 },
+      position: { line: 20, character: 15 },
     }),
     outline: await connection.sendRequest('loom/outline', { uri }),
     books: await connection.sendRequest('loom/contents'),
@@ -1227,6 +1273,19 @@ const errorsIn = (connection: MessageConnection, uri: string): Promise<ReadonlyA
     problems.filter(({ severity }) => severity === 1).map(({ message }) => message),
   )
 
+const messagesIn = (
+  connection: MessageConnection,
+  uri: string,
+  kept: (message: string) => boolean,
+): Promise<ReadonlyArray<string>> =>
+  problemsIn(connection, uri).then((problems) => problems.map(({ message }) => message).filter(kept))
+
+const boxFaultsOf = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  messagesIn(connection, uri, (message) => message.startsWith('A box takes no'))
+
+const driftIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  messagesIn(connection, uri, (message) => message.includes('has changed since'))
+
 const linksIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
   connection
     .sendRequest<ReadonlyArray<{ readonly target?: string }>>('textDocument/documentLink', {
@@ -1241,6 +1300,7 @@ The function `scenario` puts every question a page host must answer to the serve
 - One server, `asked`, gives its `Answers`, then the targets of the first chapter's links.
 - Two servers judge the box of the `diagrams` workspace, one carrying the looms of the Mermaid trope and one carrying none. The function `boxFaultsIn` gives the faults a server finds in the box.
 - Two servers serve the `book` workspace side by side. The `edited` server holds an edit of the second chapter that was never saved, which renames the section the first chapter composes. It gives the errors it then finds in the first chapter. The `unedited` server gives where it stands, its books and the errors of the first chapter, as `standingOf` reads them. It gives them once while the edited server holds its edit, and once after the edited server has closed.
+- One server, `stored`, follows what storage does behind its back, as `storedBy` reads it. The host keeps each change through the server's `keep`. The page then tells the server of it as an editor would, through `fileChanged`, with the number the protocol gives a file created, changed or deleted, as `fileChange` names them. The `book` workspace opens with an approval of the first chapter's link whose fingerprint no longer matches, `staleApproval`, so the link has drifted. Storage then drops the approval and reports its relations changed. Next it deletes the second chapter, creates it again, and changes it, renaming the section the first chapter composes, and the server gives the errors of the first chapter after each. Last, the editor adds the `diagrams` workspace as a folder, which opens with no trope installed, and storage then installs the Mermaid trope in its configuration. The server gives the faults of the box before the trope is installed and after.
 
 The scenario takes the text of the Mermaid trope's loom from its caller, since a page reads no file except through the server that sent the page.
 
@@ -1263,11 +1323,35 @@ export interface Report {
     readonly before: Standing
     readonly after: Standing
   }
+  readonly stored: Stored
 }
+
+interface Stored {
+  readonly drift: { readonly before: ReadonlyArray<string>; readonly after: ReadonlyArray<string> }
+  readonly deleted: ReadonlyArray<string>
+  readonly created: ReadonlyArray<string>
+  readonly changed: ReadonlyArray<string>
+  readonly installed: {
+    readonly before: ReadonlyArray<string>
+    readonly after: ReadonlyArray<string>
+  }
+}
+
+export const reportParts: ReadonlyArray<keyof Report> = [
+  'answers',
+  'links',
+  'boxFaults',
+  'apart',
+  'stored',
+]
 
 const greetingIn = locationIn('book', 'corpus/greeting.loom')
 
 const namesIn = locationIn('book', 'corpus/names.loom')
+
+const cellsIn = locationIn('diagrams', 'corpus/cells.loom')
+
+const renamed = names.replace('## The name', '## Another name')
 
 const standingOf = async (connection: MessageConnection): Promise<Standing> => ({
   books: await connection.sendRequest('loom/contents'),
@@ -1280,14 +1364,69 @@ const boxFaultsIn = async (
   tropes: CarriedTropes,
 ): Promise<ReadonlyArray<string>> => {
   const server = serve(id, heldIn({ diagrams }), tropes)
-  const uri = locationIn('diagrams', 'corpus/cells.loom')
   await greeted(server.connection, [folderOf('diagrams')])
-  await opened(server.connection, uri, cells)
-  const problems = await problemsIn(server.connection, uri)
+  await opened(server.connection, cellsIn, cells)
+  const faults = await boxFaultsOf(server.connection, cellsIn)
   await server.close()
-  return problems
-    .map(({ message }) => message)
-    .filter((message) => message.startsWith('A box takes no'))
+  return faults
+}
+
+const fileChange = { created: 1, changed: 2, deleted: 3 } as const
+
+const fileChanged = (connection: MessageConnection, uri: string, type: number): Promise<void> =>
+  connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri, type }] })
+
+const staleApproval = {
+  loom: greetingIn,
+  section: 'Greeting',
+  kind: 'link',
+  to: 'Names, The name',
+  fingerprint: 'stale',
+}
+
+const storedBy = async (serve: Served, mermaid: string): Promise<Stored> => {
+  const server = serve(
+    'stored',
+    heldIn({
+      book: { ...book, relations: [staleApproval] },
+      diagrams: { ...diagrams, manifest: { corpus: 'corpus' } },
+    }),
+    { mermaid: { '01-mermaid.loom': mermaid } },
+  )
+  const { connection } = server
+  const keptAndTold = async (workspace: string, kept: Kept, file: string, type: number) => {
+    await server.keep(workspaceIn(workspace), dataOf(workspace, kept))
+    await fileChanged(connection, file, type)
+  }
+  await greeted(connection, [folderOf('book')])
+  await opened(connection, greetingIn, greeting)
+  const driftBefore = await driftIn(connection, greetingIn)
+  await keptAndTold('book', book, `${workspaceIn('book')}/.loom/relations.lock`, fileChange.changed)
+  const driftAfter = await driftIn(connection, greetingIn)
+  const greetingAlone = { ...book, looms: { 'corpus/greeting.loom': greeting } }
+  await keptAndTold('book', greetingAlone, namesIn, fileChange.deleted)
+  const deleted = await errorsIn(connection, greetingIn)
+  await keptAndTold('book', book, namesIn, fileChange.created)
+  const created = await errorsIn(connection, greetingIn)
+  const namesRenamed = { ...book, looms: { ...book.looms, 'corpus/names.loom': renamed } }
+  await keptAndTold('book', namesRenamed, namesIn, fileChange.changed)
+  const changed = await errorsIn(connection, greetingIn)
+  await connection.sendNotification('workspace/didChangeWorkspaceFolders', {
+    event: { added: [folderOf('diagrams')], removed: [] },
+  })
+  await opened(connection, cellsIn, cells)
+  const installedBefore = await boxFaultsOf(connection, cellsIn)
+  const configuration = `${workspaceIn('diagrams')}/.loom/config.yaml`
+  await keptAndTold('diagrams', diagrams, configuration, fileChange.changed)
+  const installedAfter = await boxFaultsOf(connection, cellsIn)
+  await server.close()
+  return {
+    drift: { before: driftBefore, after: driftAfter },
+    deleted,
+    created,
+    changed,
+    installed: { before: installedBefore, after: installedAfter },
+  }
 }
 
 export const scenario = async (serve: Served, mermaid: string): Promise<Report> => {
@@ -1307,18 +1446,20 @@ export const scenario = async (serve: Served, mermaid: string): Promise<Report> 
   await opened(edited.connection, namesIn, names)
   await edited.connection.sendNotification('textDocument/didChange', {
     textDocument: { uri: namesIn, version: 2 },
-    contentChanges: [{ text: names.replace('## The name', '## Another name') }],
+    contentChanges: [{ text: renamed }],
   })
   const editedErrors = await errorsIn(edited.connection, greetingIn)
   const before = await standingOf(unedited.connection)
   await edited.close()
   const after = await standingOf(unedited.connection)
   await unedited.close()
+  const stored = await storedBy(serve, mermaid)
   return {
     answers,
     links,
     boxFaults: { carried, bare },
     apart: { edited: editedErrors, before, after },
+    stored,
   }
 }
 
@@ -1347,7 +1488,7 @@ import type { Served } from './HostedServers'
 
 ## What the machine answers
 
-The function `machineAnswers` puts the questions of `answersOf` to the server on a machine. It writes the `book` workspace into a fresh folder through `keptOnDisk`, and starts the server from Loom's source over standard input and output, as `loom lsp` starts it. It greets the server with the workspace's folder, and asks.
+The function `answersFrom` puts the questions of `answersOf` to a server on a machine, which a command starts. It writes the `book` workspace into a fresh folder through `keptOnDisk`, starts the server in that folder, greets it with the workspace's folder, and asks. Whatever the server writes to its error stream reaches the test's own. The function `machineAnswers` starts the server from Loom's source over standard input and output, as `loom lsp` starts it.
 
 The server on a machine names each loom by the address of its file, and the reference host names it by its location in memory. So `keptInMemory` writes each answer as the reference host would name the same loom: wherever the folder appears, by its address or by its path, `address` takes its place. The address of a piece of embedded code carries the loom's address encoded twice, through `twiceEncoded`, and there `address` takes the folder's place encoded the same way. Every other part of an answer must match as it stands.
 
@@ -1375,13 +1516,13 @@ const keptInMemory = (answers: Answers, folder: string): Answers =>
       .replaceAll(folder, address),
   )
 
-export const machineAnswers = async (): Promise<Answers> => {
+export const answersFrom = async (
+  command: readonly [string, ...ReadonlyArray<string>],
+): Promise<Answers> => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'loom-machine-')))
   keptOnDisk(folder, 'book', book)
-  const child = spawn(process.execPath, [serverEntry, '--stdio'], {
-    cwd: folder,
-    stdio: ['pipe', 'pipe', 'ignore'],
-  })
+  const [program, ...args] = command
+  const child = spawn(program, args, { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] })
   const connection = createMessageConnection(
     new StreamMessageReader(child.stdout),
     new StreamMessageWriter(child.stdin),
@@ -1396,6 +1537,9 @@ export const machineAnswers = async (): Promise<Answers> => {
     rmSync(folder, { recursive: true, force: true })
   }
 }
+
+export const machineAnswers = (): Promise<Answers> =>
+  answersFrom([process.execPath, serverEntry, '--stdio'])
 
 ## What the machine's answers draw on
 
@@ -1509,7 +1653,7 @@ describe('the page a host serves', () => {
 
 A host's type checker knows Loom only through the declarations the package ships, so the next cases check those declarations as a host would. They import nothing but Effect and one another.
 
-The function `hostProject` builds a folder laid out as a host's project. It installs the package as `@athrio/loom`, with its manifest and the three declarations, puts Effect beside it, and writes the host's own files. The function `faultsIn` gives the faults TypeScript finds in one file of a program. The effect `hostFaults` checks every host's file once, the first time a case asks, and gives the faults of each file under its name.
+The function `hostProject` builds a folder laid out as a host's project. It installs the package as `@athrio/loom`, with its manifest and the files of its `dist` folder it is handed, puts Effect beside it, and writes the host's own files. These cases hand it the three declarations. The function `faultsIn` gives the faults TypeScript finds in one file of a program. The effect `hostFaults` checks every host's file once, the first time a case asks, and gives the faults of each file under its name.
 
 Three files stand for hosts. The host in a page serves a port over a storage of its own, and the host on a machine serves standard input and output with the machine kit. Both check clean. The third host forgets its source, and its checker refuses it, naming the services it lacks. Without the third, the first two would go on passing on the day the checker stopped finding Effect, since a checker reads every type it cannot find as one that fits anything.
 
@@ -1525,7 +1669,10 @@ const declared = await Effect.runPromise(
 
 const effectPackage = dirname(createRequire(import.meta.url).resolve('effect/package.json'))
 
-const hostProject = (files: Readonly<Record<string, string>>): string => {
+const hostProject = (
+  files: Readonly<Record<string, string>>,
+  dist: ReadonlyArray<readonly [string, string]>,
+): string => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'loom-host-types-')))
   const shipped = join(folder, 'node_modules', '@athrio', 'loom')
   mkdirSync(join(shipped, 'dist'), { recursive: true })
@@ -1533,7 +1680,7 @@ const hostProject = (files: Readonly<Record<string, string>>): string => {
     join(shipped, 'package.json'),
     readFileSync(join(root, 'packages', 'loom', 'package.json'), 'utf8'),
   )
-  declared.forEach(([name, text]) => writeFileSync(join(shipped, 'dist', name), text))
+  dist.forEach(([name, text]) => writeFileSync(join(shipped, 'dist', name), text))
   symlinkSync(effectPackage, join(folder, 'node_modules', 'effect'), 'dir')
   Object.entries(files).forEach(([name, text]) => writeFileSync(join(folder, name), text))
   return folder
@@ -1608,7 +1755,7 @@ const hosts: Readonly<Record<string, string>> = {
 const hostFaults = Effect.runSync(
   Effect.cached(
     Effect.acquireUseRelease(
-      Effect.sync(() => hostProject(hosts)),
+      Effect.sync(() => hostProject(hosts, declared)),
       (folder) =>
         Effect.sync(() => {
           const program = ts.createProgram(
@@ -1672,9 +1819,9 @@ describe("the entries' declarations", () => {
 
 ## The reference host answers what the machine answers
 
-The next cases run the scenario once, in a Bun Worker, over the bundle of the reference host built for a browser with Effect inside, as `hostWritten` writes it to a file of a fresh folder. The effect `reported` runs the scenario the first time a case asks for its report, keeps the report for every case after, and removes the folder. The effect `machine` does the same for the machine's answers.
+The next cases run the scenario once, in a Bun Worker, over the bundle of the reference host built for a browser with Effect inside. The effect `hostCode` builds that bundle once, and `hostWritten` writes it to a file of a fresh folder. The effect `reported` runs the scenario the first time a case asks for its report, keeps the report for every case after, and removes the folder. The effect `machine` does the same for the machine's answers.
 
-The reference host answers what the server on a machine answers. Every answer holds something, since two servers that both answer nothing agree as well as two that answer rightly. Neither workspace activates a language, so the reference host warns that nothing checks the chapter's TypeScript, as the machine does.
+The reference host answers what the server on a machine answers. Every answer holds something, since two servers that both answer nothing agree as well as two that answer rightly. An answer that holds nothing is no answer at all, an empty list, or a record whose list of items is empty, as an empty list of problems or of completions is. The function `holdsNothing` tells such an answer. Neither workspace activates a language, so the reference host warns that nothing checks the chapter's TypeScript, as the machine does.
 
 The prose language runs a Markdown service. A page whose Markdown service failed to load would find no link, and say nothing of it, so a case expects the page on the web among the first chapter's links. The server on a machine runs here from Loom's source under Bun, which cannot hand the Markdown service the module it asks for, so the case asks only the reference host.
 
@@ -1684,8 +1831,15 @@ A box of a kind the host carries is no fault. A box of a trope the host does not
 
 const mermaid = readFileSync(join(root, 'corpus', '14-mermaid-diagrams', '01-mermaid.loom'), 'utf8')
 
-const hostWritten = bundledForPage([join(import.meta.dir, 'page-host', 'host.ts')], false, []).pipe(
-  Effect.flatMap((built) => Effect.promise(() => codeOf(built))),
+const hostCode = Effect.runSync(
+  Effect.cached(
+    bundledForPage([join(import.meta.dir, 'page-host', 'host.ts')], false, []).pipe(
+      Effect.flatMap((built) => Effect.promise(() => codeOf(built))),
+    ),
+  ),
+)
+
+const hostWritten = hostCode.pipe(
   Effect.map((code) => {
     const file = join(mkdtempSync(join(tmpdir(), 'loom-page-host-')), 'host.js')
     writeFileSync(file, code)
@@ -1710,6 +1864,11 @@ const reported = Effect.runSync(
 
 const machine = Effect.runSync(Effect.cached(Effect.promise(machineAnswers)))
 
+const holdsNothing = (answer: unknown): boolean =>
+  answer === null ||
+  (Array.isArray(answer) && answer.length === 0) ||
+  (typeof answer === 'object' && 'items' in answer && holdsNothing(answer.items))
+
 describe('the reference page host', () => {
   it.effect(
     'answers what the server on a machine answers',
@@ -1727,7 +1886,7 @@ describe('the reference page host', () => {
         Effect.map(({ answers }) =>
           expect(
             Object.entries(answers)
-              .filter(([, answer]) => answer === null || (Array.isArray(answer) && answer.length === 0))
+              .filter(([, answer]) => holdsNothing(answer))
               .map(([question]) => question),
           ).toEqual([]),
         ),
@@ -1761,6 +1920,157 @@ describe('the reference page host', () => {
   it.effect(
     'judges a box of a trope the host does not carry',
     () => reported.pipe(Effect.map(({ boxFaults }) => expect(boxFaults.bare).toHaveLength(1))),
+    60_000,
+  )
+})
+
+## Where only a browser's globals exist
+
+A Bun Worker holds every global of Node. A host that read `process` or `Buffer` as it served would pass every case above, and fail in a browser. So the next case loads the same bundle of the reference host where only the globals of a browser exist, through the function `loadedInPage` of the chapter "Reading a loom in a page". The function `browserGlobals` lists the globals a browser's worker gives. The worker's own scope is one end of a `MessageChannel`, whose `message` events the host hears, and the page's side posts to the other end. The effect `inBrowserGlobals` runs the scenario there, and its report must be the one the Bun Worker gives.
+
+=>
+
+const browserGlobals = (scope: MessagePort): Readonly<Record<string, unknown>> => ({
+  addEventListener: scope.addEventListener.bind(scope),
+  removeEventListener: scope.removeEventListener.bind(scope),
+  console,
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  queueMicrotask,
+  structuredClone,
+  performance,
+  crypto,
+  URL,
+  URLSearchParams,
+  Event,
+  EventTarget,
+  MessageChannel,
+  MessageEvent,
+  MessagePort,
+  AbortController,
+  AbortSignal,
+  atob,
+  btoa,
+})
+
+const inBrowserGlobals = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      Effect.sync(() => new MessageChannel()),
+      (channel) =>
+        hostCode.pipe(
+          Effect.tap(() => Effect.sync(() => channel.port2.start())),
+          Effect.flatMap((code) => loadedInPage(code, browserGlobals(channel.port2))),
+          Effect.andThen(Effect.promise(() => scenario(servedBy(channel.port1, address), mermaid))),
+        ),
+      (channel) =>
+        Effect.sync(() => {
+          channel.port1.close()
+          channel.port2.close()
+        }),
+    ),
+  ),
+)
+
+describe('the reference page host where only the globals of a browser exist', () => {
+  it.effect(
+    'gives the report the Bun Worker gives',
+    () =>
+      Effect.all([inBrowserGlobals, reported]).pipe(
+        Effect.map(([there, inTheWorker]) => expect(there).toEqual(inTheWorker)),
+      ),
+    60_000,
+  )
+})
+
+## What storage does behind a server
+
+The scenario's server `stored` proves that a change the host keeps reaches a server once the editor reports it. The first chapter's link opens drifted, and once storage drops the approval and reports the relations changed, the link drifts no more. The second chapter deleted leaves the first chapter with an error, the chapter created again clears it, and the chapter changed brings an error back. The workspace the editor adds opens with no trope installed, so its box is a fault, and once storage installs the trope in the workspace's configuration, the box stands.
+
+=>
+
+describe('storage behind a server', () => {
+  it.effect(
+    'reaches it as relations read again',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.drift.before).toHaveLength(1)
+          expect(stored.drift.after).toEqual([])
+        }),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'reaches it as a chapter deleted, created and changed',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.deleted).not.toEqual([])
+          expect(stored.created).toEqual([])
+          expect(stored.changed).not.toEqual([])
+        }),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'reaches it as a configuration a workspace the editor added opens with',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.installed.before).toHaveLength(1)
+          expect(stored.installed.after).toEqual([])
+        }),
+      ),
+    60_000,
+  )
+})
+
+## The machine's entry as the package ships it
+
+The cases above build the page's entry, and check the declarations of both entries. A host on a machine loads the machine's entry, `host.js`, which none of them loads. A bundle can fail where its sources run. A module written for CommonJS may `require` what an ES module cannot reach, and a module that finds its files through its own address, `import.meta.url`, finds them somewhere else once it is bundled. So the next case installs every file the package ships for its hosts in a host's project, as `entriesShipped` gives them, through `hostProject`. The host's one file of its own, `serve.mjs`, holds `machineRunner`, which serves standard input and output with the machine kit. The case starts it under Node through `answersFrom`, with nothing on its command line, and expects the answers the server from Loom's source gives. The effect `shippedAnswers` runs it the first time the case asks.
+
+=>
+
+const machineRunner = lines(
+  "import { Effect } from 'effect'",
+  "import { MachineKit, serveOverStdio } from '@athrio/loom/host'",
+  '',
+  'Effect.runFork(',
+  '  serveOverStdio.pipe(Effect.andThen(Effect.never), Effect.scoped, Effect.provide(MachineKit)),',
+  ')',
+)
+
+const shippedAnswers = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      entriesShipped.pipe(
+        Effect.flatMap((files) =>
+          Effect.forEach(files, (file) =>
+            Effect.promise(() => new Response(file.contents).text()).pipe(
+              Effect.map((text) => [file.name, text] as const),
+            ),
+          ),
+        ),
+        Effect.map((dist) => hostProject({ 'serve.mjs': machineRunner }, dist)),
+      ),
+      (folder) => Effect.promise(() => answersFrom(['node', join(folder, 'serve.mjs')])),
+      (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true })),
+    ),
+  ),
+)
+
+describe("the machine's entry as the package ships it", () => {
+  it.effect(
+    'answers under Node what the server from source answers',
+    () =>
+      Effect.all([shippedAnswers, machine]).pipe(
+        Effect.map(([shipped, fromSource]) => expect(shipped).toEqual(fromSource)),
+      ),
     60_000,
   )
 })
@@ -1803,11 +2113,11 @@ A server reads each message as it arrives and puts it in a queue, which it works
 
 The last case proves it in its own thread, which hosts two servers as a worker would. Only there can a case hand a server its messages all in one turn, so they all sit in the queue when the scope closes.
 
-The function `servedHere` starts a server over a port of its own, inside a scope the case holds. A layer that an effect is provided with lives only as long as the effect, and the effect `serveOverPort` ends as soon as the server listens. So the function builds the host's layers into the server's scope, where they live as long as the server does. It greets the server, and notes the name of every answer that comes back. A message dispatched to the server's port through `delivered` reaches the server at once. The function `answeredAll` waits until a server has given a number of answers.
+The effect `servedHere` starts a server over a port of its own, inside a scope of the server's own, which the case closes. A layer that an effect is provided with lives only as long as the effect, and the effect `serveOverPort` ends as soon as the server listens. So the effect builds the host's layers into the server's scope, where they live as long as the server does. It greets the server, and notes the name of every answer that comes back in `answered`. The listener that notes them lasts as long as the case, not the server, so an answer a server gave after its scope closed would be noted too. A message dispatched to the server's port through `delivered` reaches the server at once. The effect `answeredAll` waits until a server has given a number of answers.
 
-The case hands both servers the same twenty requests, and in the same turn closes the first server's scope. The second server answers all twenty, so the requests are ones a server answers. The first answers none.
+The case hands both servers the same twenty requests, and closes the first server's scope in the same turn. Effect's `PreventSchedulerYield` is set while it does, so its fiber cannot pause between the two. The second server answers all twenty, so the requests are ones a server answers. The first answers none.
 
-A closed server leaves nothing behind to fail, either. Volar pushes a loom's problems to an editor a quarter of a second after the loom opens, and waits on the server for the loom's language service to do it. The second case opens a loom, waits for the answer to a request sent after it, so the server has handled the opening, and closes the server inside that quarter of a second. It listens for a rejection that nothing handles, and expects none half a second later, when Volar's push has come and gone.
+A closed server leaves nothing behind to fail, either. Volar pushes a loom's problems to an editor a quarter of a second after the loom opens, and waits on the server for the loom's language service to do it. The second case opens a loom, waits for the answer to a request sent after it, so the server has handled the opening, and closes the server inside that quarter of a second. It notes every rejection that nothing handles through `rejectionsHeard`, and expects none half a second later, when Volar's push has come and gone.
 
 =>
 
@@ -1815,92 +2125,129 @@ interface HeldHere {
   readonly port: MessagePort
   readonly scope: Scope.Closeable
   readonly connection: MessageConnection
-  readonly answered: string[]
+  readonly answered: Ref.Ref<ReadonlyArray<string>>
 }
 
-const servedHere = async (): Promise<HeldHere> => {
-  const channel = new MessageChannel()
-  const scope = await Effect.runPromise(Scope.make())
-  const held = await Effect.runPromise(
-    Ref.make<ReadonlyMap<Location, WorkspaceData>>(new Map(Object.entries(heldIn({ book })))),
+const servedHere: Effect.Effect<HeldHere, never, Scope.Scope> = Effect.gen(function* () {
+  const channel = yield* Effect.sync(() => new MessageChannel())
+  const scope = yield* Scope.make()
+  const held = yield* Ref.make<ReadonlyMap<Location, WorkspaceData>>(
+    new Map(Object.entries(heldIn({ book }))),
   )
-  await Effect.runPromise(
-    Layer.build(Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none)).pipe(
-      Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
-      Scope.provide(scope),
+  yield* Layer.build(Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none)).pipe(
+    Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
+    Scope.provide(scope),
+  )
+  const answered = yield* Ref.make<ReadonlyArray<string>>([])
+  yield* Stream.fromEventListener<MessageEvent<{ readonly id?: unknown }>>(channel.port1, 'message').pipe(
+    Stream.map((event) => event.data.id),
+    Stream.filter((id): id is string => typeof id === 'string'),
+    Stream.runForEach((id) => Ref.update(answered, (ids) => [...ids, id])),
+    Effect.forkScoped,
+  )
+  const connection = yield* Effect.sync(() =>
+    createMessageConnection(
+      new BrowserMessageReader(channel.port1),
+      new BrowserMessageWriter(channel.port1),
     ),
   )
-  const answered: string[] = []
-  channel.port1.addEventListener('message', (event) => {
-    if (typeof event.data.id === 'string') answered.push(event.data.id)
-  })
-  const connection = createMessageConnection(
-    new BrowserMessageReader(channel.port1),
-    new BrowserMessageWriter(channel.port1),
-  )
-  await greeted(connection, [folderOf('book')])
+  yield* Effect.promise(() => greeted(connection, [folderOf('book')]))
   return { port: channel.port2, scope, connection, answered }
-}
+})
 
 const delivered = (port: MessagePort, message: unknown): boolean =>
   port.dispatchEvent(new MessageEvent('message', { data: message }))
 
-const answeredAll = (answered: ReadonlyArray<string>, count: number, wait = 20_000): Promise<void> =>
-  answered.length >= count || wait <= 0
-    ? Promise.resolve()
-    : new Promise((resolve) => setTimeout(() => resolve(answeredAll(answered, count, wait - 50)), 50))
+const answeredAll = (answered: Ref.Ref<ReadonlyArray<string>>, count: number): Effect.Effect<void> =>
+  Ref.get(answered).pipe(
+    Effect.repeat({ until: (ids) => ids.length >= count, schedule: Schedule.spaced('50 millis') }),
+    Effect.timeoutOption('20 seconds'),
+    Effect.asVoid,
+  )
+
+const rejectionsHeard: Effect.Effect<Ref.Ref<ReadonlyArray<unknown>>, never, Scope.Scope> =
+  Ref.make<ReadonlyArray<unknown>>([]).pipe(
+    Effect.tap((rejected) => {
+      const heard = (reason: unknown): void =>
+        Effect.runSync(Ref.update(rejected, (all) => [...all, reason]))
+      return Effect.acquireRelease(
+        Effect.sync(() => process.on('unhandledRejection', heard)),
+        () => Effect.sync(() => process.off('unhandledRejection', heard)),
+      )
+    }),
+  )
 
 describe('a closed server', () => {
-  it('handles no message it had read but not yet handled', async () => {
-    const closing = await servedHere()
-    const staying = await servedHere()
-    const queued = Array.range(1, 20).map((n) => ({
-      jsonrpc: '2.0',
-      id: `queued-${n}`,
-      method: 'loom/contents',
-    }))
-    await Effect.runPromise(
-      Effect.sync(() =>
-        queued.forEach((message) => {
-          delivered(closing.port, message)
-          delivered(staying.port, message)
-        }),
-      ).pipe(Effect.andThen(Scope.close(closing.scope, Exit.void))),
-    )
-    await answeredAll(staying.answered, queued.length)
-    await Effect.runPromise(Scope.close(staying.scope, Exit.void))
-    expect(staying.answered).toHaveLength(queued.length)
-    expect(closing.answered).toEqual([])
-  }, 30_000)
+  it.effect(
+    'handles no message it had read but not yet handled',
+    () =>
+      Effect.gen(function* () {
+        const closing = yield* servedHere
+        const staying = yield* servedHere
+        const queued = Array.range(1, 20).map((n) => ({
+          jsonrpc: '2.0',
+          id: `queued-${n}`,
+          method: 'loom/contents',
+        }))
+        yield* Effect.sync(() =>
+          queued.forEach((message) => {
+            delivered(closing.port, message)
+            delivered(staying.port, message)
+          }),
+        ).pipe(
+          Effect.andThen(Scope.close(closing.scope, Exit.void)),
+          Effect.provideService(Scheduler.PreventSchedulerYield, true),
+        )
+        yield* answeredAll(staying.answered, queued.length)
+        yield* Scope.close(staying.scope, Exit.void)
+        expect(yield* Ref.get(staying.answered)).toHaveLength(queued.length)
+        expect(yield* Ref.get(closing.answered)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
 
-  it('leaves nothing to reject once it has closed', async () => {
-    const rejected: unknown[] = []
-    const heard = (reason: unknown): void => {
-      rejected.push(reason)
-    }
-    process.on('unhandledRejection', heard)
-    const closing = await servedHere()
-    const greeting = locationIn('book', 'corpus/greeting.loom')
-    await opened(closing.connection, greeting, book.looms['corpus/greeting.loom'])
-    await closing.connection.sendRequest('loom/contents')
-    await Effect.runPromise(Scope.close(closing.scope, Exit.void))
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    process.off('unhandledRejection', heard)
-    expect(rejected).toEqual([])
-  }, 30_000)
+  it.effect(
+    'leaves nothing to reject once it has closed',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere
+        const greeting = locationIn('book', 'corpus/greeting.loom')
+        yield* Effect.promise(() =>
+          opened(closing.connection, greeting, book.looms['corpus/greeting.loom']),
+        )
+        yield* Effect.promise(() => closing.connection.sendRequest('loom/contents'))
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
 })
 
 ## What the suite draws on
 
-Bun gives the cases, and `effectify` gives a case whose body is an effect. Effect gives the effects, the layers, the scopes and the reference, with `Array`, `Option` and `Order` to read the answers. Node gives the files, the folder for temporary files, its paths and the resolution of a package, and TypeScript checks a host's code. The protocol's library for a browser gives the editor's end of a port.
+Bun gives the cases, and `effectify` gives a case whose body is an effect. Effect gives the effects, the layers, the scopes, the references, the streams, the schedule an effect repeats on and the scheduler's switch against pausing, with `Array`, `Option` and `Order` to read the answers. Node gives the files, the folder for temporary files, its paths and the resolution of a package, and TypeScript checks a host's code. The protocol's library for a browser gives the editor's end of a port.
 
-From this package come the bundle's reading, the building of the entries, and the page's entry itself. The reference host's own modules give the page's side, the machine's answers, the workspaces and the questions.
+From this package come the bundle's reading and loading, the building of the entries and the files they ship, and the page's entry itself. The reference host's own modules give the page's side, the machine's answers from Loom's source and from any command, the workspaces and the questions.
 
 =>
 
 import { describe, expect, it as it_ } from 'bun:test'
 import { effectify } from '@athrio/effect-test'
-import { Array, Effect, Exit, Layer, Option, Order, Ref, Scope } from 'effect'
+import {
+  Array,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Order,
+  Ref,
+  Schedule,
+  Scheduler,
+  Scope,
+  Stream,
+} from 'effect'
 import {
   mkdirSync,
   mkdtempSync,
@@ -1920,8 +2267,14 @@ import {
   createMessageConnection,
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
-import { reachedIn } from './browser/bundle'
-import { bundledForPage, declarationsOf, pageEntryBuilt, shippedName } from '../src/EntryBuild'
+import { loadedInPage, reachedIn } from './browser/bundle'
+import {
+  bundledForPage,
+  declarationsOf,
+  entriesShipped,
+  pageEntryBuilt,
+  shippedName,
+} from '../src/EntryBuild'
 import {
   InMemorySource,
   type Location,
@@ -1931,7 +2284,7 @@ import {
   type WorkspaceData,
 } from '../src/HostPage'
 import { servedBy } from './page-host/HostedServers'
-import { machineAnswers } from './page-host/machine'
+import { answersFrom, machineAnswers } from './page-host/machine'
 import {
   address,
   book,
@@ -1962,6 +2315,12 @@ const root = resolve(import.meta.dir, '../../..')
 
 ::[The reference host answers what the machine answers]
 
+::[Where only a browser's globals exist]
+
+::[What storage does behind a server]
+
+::[The machine's entry as the package ships it]
+
 ::[Two servers in one worker share nothing]
 
 ::[A closed server handles nothing it had queued]
@@ -1972,7 +2331,7 @@ The suite runs the reference host in Bun, where the globals of Node still exist.
 
 The program builds two bundles for a browser, with Effect inside: the host's and the page's, which the next section writes. It runs the scenario in a Bun Worker over the host's bundle, for its own report. Then it serves the page, the two bundles and the Mermaid trope's loom, prints the page's address, and waits for a report.
 
-Any browser that opens the address runs the check, such as Chromium, or Firefox started headless with a profile of its own. When the page posts its report, the program decodes it as a record, names the parts of it that differ from its own report through `differing`, and answers the page with the verdict. A page whose scenario failed posts the failure instead. The program then ends, and it fails with `ReportsDiffer` unless the two reports are the same. It fails with a timeout when no browser reports within two minutes.
+Any browser that opens the address runs the check, such as Chromium, or Firefox started headless with a profile of its own. When the page posts its report, the program decodes it as a record. It names the parts that differ from its own report through `differing`, which reads every part the scenario's `reportParts` lists, and answers the page with the verdict. A page whose scenario failed posts the failure instead. The program then stops its server, letting the answer to the page finish first, and ends. It fails with `ReportsDiffer` unless the two reports are the same. It fails with a timeout when no browser reports within two minutes.
 
 =>
 
@@ -2004,9 +2363,7 @@ const bundleOf = (module: string): Effect.Effect<string, EntryNotBuilt> =>
 const PostedReport = Schema.Record(Schema.String, Schema.Unknown)
 
 const differing = (theirs: Readonly<Record<string, unknown>>, ours: Report): ReadonlyArray<string> =>
-  (['answers', 'links', 'boxFaults', 'apart'] as const).filter(
-    (part) => !Bun.deepEquals(theirs[part], ours[part]),
-  )
+  reportParts.filter((part) => !Bun.deepEquals(theirs[part], ours[part]))
 
 const verdictOf = ({ agent, parts }: Posted): string =>
   Array.match(parts, {
@@ -2070,7 +2427,7 @@ const checking = Effect.gen(function* () {
         },
       }),
     ),
-    (server) => Effect.sync(() => server.stop(true)),
+    (server) => Effect.promise(() => server.stop()),
   )
   yield* Console.log(`browsers' check: open ${server.url} in a browser`)
   const posting = yield* Deferred.await(posted).pipe(Effect.timeout('2 minutes'))
@@ -2096,7 +2453,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bundledForPage, type EntryNotBuilt } from '../../src/EntryBuild'
 import { servedBy } from './HostedServers'
-import { address, lines, type Report, scenario } from './scenario'
+import { address, lines, type Report, reportParts, scenario } from './scenario'
 
 ## The check's module [test/page-host/check.ts]
 

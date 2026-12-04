@@ -40,7 +40,6 @@ import {
   type IScriptSnapshot,
   type LanguageService,
 } from '@volar/language-service'
-import { dirname } from 'node:path'
 import { URI } from 'vscode-uri'
 import {
   type EditAnswer,
@@ -83,6 +82,9 @@ import {
 } from './HostServices'
 
 const lineFor = (failure: LoomFailure): string => lineOf(describe(failure))
+
+const failureIgnored = (asked: unknown): void =>
+  void Promise.resolve(asked).catch(() => undefined)
 
 const serverLogger = Logger.make((logged: Logger.Options<unknown>) =>
   Logger.defaultLogger.log(
@@ -193,19 +195,30 @@ const heldText = (uri: URI): Effect.Effect<Option.Option<string>, never, Workspa
     Effect.flatMap(([source, documents]) => Effect.option(documents.read(source.locationOf(uri)))),
   )
 
+interface Asked {
+  readonly uri: URI
+  readonly loom: boolean
+  readonly saved: boolean
+}
+
+const askedOf = (uri: URI): Effect.Effect<Asked, never, WorkspaceSource> =>
+  WorkspaceSource.pipe(
+    Effect.map((source) => ({ uri, loom: isLoom(uri), saved: Option.isSome(source.savedAt) })),
+  )
+
 const snapshotBy = Match.fn(
   (
     _within: {
       readonly onDisk: (uri: URI) => Option.Option<IScriptSnapshot>
       readonly inMemory: (uri: URI) => Option.Option<IScriptSnapshot>
     },
-    uri: URI,
-  ) => uri,
+    asked: Asked,
+  ) => asked,
 ).pipe(
   Match.withReturnType<Option.Option<IScriptSnapshot>>(),
-  Match.when((loom) => !isLoom(loom), () => Option.none<IScriptSnapshot>()),
-  Match.when((loom) => loom.scheme === 'file', (matched, { onDisk }) => onDisk(matched)),
-  Match.orElse((matched, { inMemory }) => inMemory(matched)),
+  Match.when({ loom: false }, () => Option.none<IScriptSnapshot>()),
+  Match.when({ saved: true }, ({ uri }, { onDisk }) => onDisk(uri)),
+  Match.orElse(({ uri }, { inMemory }) => inMemory(uri)),
 )
 
 const savedTime = (
@@ -214,7 +227,10 @@ const savedTime = (
   WorkspaceSource.pipe(
     Effect.map((source) => {
       const loom = source.locationOf(uri)
-      return Option.map(source.savedAt(loom), (modified) => [loom, modified] as const)
+      return Option.map(
+        Option.flatMap(source.savedAt, (savedAt) => savedAt(loom)),
+        (modified) => [loom, modified] as const,
+      )
     }),
   )
 
@@ -257,8 +273,7 @@ const savedLooms = (run: ServerRun<Projecting>): ((uri: URI) => Option.Option<IS
           }),
         ),
     )
-  return (uri) =>
-    snapshotBy({ onDisk, inMemory }, uri)
+  return (uri) => snapshotBy({ onDisk, inMemory }, run.runSync(askedOf(uri)))
 }
 
 export const workspaceProject = (
@@ -274,7 +289,7 @@ export const workspaceProject = (
   setup: (server) => {
     watchConfigs(run, server, home, services, projects, places, reprojecting, edited)
     watchLooms(run, server, home, projects, places, reprojecting, edited)
-    watchRelations(server)
+    watchRelations(run, server, reprojecting)
   },
   getLanguageService: (uri) =>
     run.runPromise(
@@ -311,26 +326,21 @@ export const workspaceProject = (
     ),
 })
 
-const reconfiguredWorkspaces = (
+const workspacesAbove = (
   source: WorkspaceSource['Service'],
+  ending: string,
   changes: ReadonlyArray<FileEvent>,
 ): ReadonlyArray<string> =>
   Array.dedupe(
     changes
-      .filter((change) => change.uri.endsWith('/.loom/config.yaml'))
-      .map((change) => dirname(dirname(source.locationOf(URI.parse(change.uri))))),
+      .filter((change) => change.uri.endsWith(ending))
+      .map((change) => source.locationOf(URI.parse(change.uri.slice(0, -ending.length)))),
   )
 
-const reloadProject = (
-  projects: Cache.Cache<string, LanguageServerProject>,
-  workspace: string,
-): Effect.Effect<void> =>
-  Cache.getSuccess(projects, workspace).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.void,
-        onSome: (project) => Effect.sync(() => project.reload()),
-      }),
+const disposeProject = (project: LanguageServerProject): Effect.Effect<void> =>
+  Effect.promise(async () => (await project.getExistingLanguageServices()) ?? []).pipe(
+    Effect.flatMap((services) =>
+      Effect.sync(() => services.forEach((service) => service.dispose())),
     ),
   )
 
@@ -339,7 +349,8 @@ const forgetWorkspace = (
   projects: Cache.Cache<string, LanguageServerProject>,
   workspace: string,
 ): Effect.Effect<void> =>
-  reloadProject(projects, workspace).pipe(
+  Cache.getSuccess(projects, workspace).pipe(
+    Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: disposeProject })),
     Effect.andThen(Cache.invalidate(projects, workspace)),
     Effect.andThen(Cache.invalidate(services, workspace)),
   )
@@ -375,6 +386,15 @@ const closeWorkspace = (
     Effect.andThen(forgetWorkspace(services, projects, workspace)),
   )
 
+export const clearAndRefresh = (server: LanguageServer): void => {
+  server.documents
+    .all()
+    .forEach((document) =>
+      failureIgnored(server.connection.sendDiagnostics({ uri: document.uri, diagnostics: [] })),
+    )
+  refreshEverything(server)
+}
+
 const reconfigure = (
   server: LanguageServer,
   services: Cache.Cache<string, ReadonlyArray<LanguageServicePlugin>>,
@@ -392,7 +412,7 @@ const reconfigure = (
             Effect.andThen(closeWorkspace(services, projects, places, workspace)),
           ),
         { discard: true },
-      ).pipe(Effect.andThen(Effect.sync(() => void server.languageFeatures.requestRefresh(true))))
+      ).pipe(Effect.andThen(Effect.sync(() => clearAndRefresh(server))))
 
 const isCompilerSetting = (uri: string): boolean =>
   /\/(tsconfig|jsconfig|package)\.json$/.test(uri) && !uri.includes('/node_modules/')
@@ -408,6 +428,19 @@ const retypedWorkspaces = (
       .map((change) => workspaceFor(source, home, URI.parse(change.uri))),
   )
 
+const reloadProject = (
+  projects: Cache.Cache<string, LanguageServerProject>,
+  workspace: string,
+): Effect.Effect<void> =>
+  Cache.getSuccess(projects, workspace).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (project) => Effect.sync(() => project.reload()),
+      }),
+    ),
+  )
+
 const retype = (
   server: LanguageServer,
   projects: Cache.Cache<string, LanguageServerProject>,
@@ -417,7 +450,7 @@ const retype = (
     ? Effect.void
     : Effect.forEach(workspaces, (workspace) => reloadProject(projects, workspace), {
         discard: true,
-      }).pipe(Effect.andThen(Effect.sync(() => void server.languageFeatures.requestRefresh(true))))
+      }).pipe(Effect.andThen(Effect.sync(() => clearAndRefresh(server))))
 
 const watchConfigs = (
   run: ServerRun<Projecting>,
@@ -429,12 +462,14 @@ const watchConfigs = (
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
-  void server.fileWatcher.watchFiles([
-    '**/.loom/config.yaml',
-    '**/tsconfig.json',
-    '**/jsconfig.json',
-    '**/package.json',
-  ])
+  failureIgnored(
+    server.fileWatcher.watchFiles([
+      '**/.loom/config.yaml',
+      '**/tsconfig.json',
+      '**/jsconfig.json',
+      '**/package.json',
+    ]),
+  )
   server.fileWatcher.onDidChangeWatchedFiles(
     ({ changes }) =>
       void run.runFork(
@@ -447,7 +482,7 @@ const watchConfigs = (
                 projects,
                 places,
                 edited,
-                reconfiguredWorkspaces(source, changes),
+                workspacesAbove(source, '/.loom/config.yaml', changes),
               ).pipe(
                 Effect.andThen(retype(server, projects, retypedWorkspaces(source, home, changes))),
               ),
@@ -597,17 +632,14 @@ const reprojectWorkspace = (
   )
 
 const refreshEverything = (server: LanguageServer): void =>
-  void server.languageFeatures.requestRefresh(false)
-
-const refusalIgnored = (asked: void | Promise<void>): void =>
-  void Promise.resolve(asked).catch(() => undefined)
+  failureIgnored(server.languageFeatures.requestRefresh(false))
 
 export const refreshDecorations = (server: LanguageServer): void => {
   const supported = server.initializeParams.capabilities.workspace
   if (supported?.semanticTokens?.refreshSupport === true)
-    refusalIgnored(server.connection.languages.semanticTokens.refresh())
+    failureIgnored(server.connection.languages.semanticTokens.refresh())
   if (supported?.inlayHint?.refreshSupport === true)
-    refusalIgnored(server.connection.languages.inlayHint.refresh())
+    failureIgnored(server.connection.languages.inlayHint.refresh())
 }
 
 const reproject = (
@@ -690,7 +722,7 @@ const watchLooms = (
   reprojecting: Semaphore.Semaphore,
   edited: Ref.Ref<ReadonlySet<string>>,
 ): void => {
-  void server.fileWatcher.watchFiles(['**/*.loom'])
+  failureIgnored(server.fileWatcher.watchFiles(['**/*.loom']))
   const seen = run.runSync(Ref.make<ReadonlyMap<string, string>>(new Map()))
   server.documents.onDidChangeContent(({ document }) => {
     run.runSync(recordEdit(edited, URI.parse(document.uri)))
@@ -735,13 +767,50 @@ const watchLooms = (
   })
 }
 
-const isRelations = (change: FileEvent): boolean => change.uri.endsWith('/.loom/relations.lock')
+const rereadRelations = (
+  server: LanguageServer,
+  reprojecting: Semaphore.Semaphore,
+  workspaces: ReadonlyArray<string>,
+): Effect.Effect<void, never, WorkspaceSource> =>
+  workspaces.length === 0
+    ? Effect.void
+    : reprojecting
+        .withPermits(1)(
+          WorkspaceSource.pipe(
+            Effect.flatMap((source) =>
+              Effect.forEach(
+                workspaces,
+                (workspace) =>
+                  source
+                    .rereadRelations(workspace)
+                    .pipe(Effect.catchCause(told('opening', workspace))),
+                { discard: true },
+              ),
+            ),
+          ),
+        )
+        .pipe(Effect.andThen(Effect.sync(() => clearAndRefresh(server))))
 
-const watchRelations = (server: LanguageServer): void => {
-  void server.fileWatcher.watchFiles(['**/.loom/relations.lock'])
-  server.fileWatcher.onDidChangeWatchedFiles(({ changes }) => {
-    if (changes.some(isRelations)) void server.languageFeatures.requestRefresh(true)
-  })
+const watchRelations = (
+  run: ServerRun<Projecting>,
+  server: LanguageServer,
+  reprojecting: Semaphore.Semaphore,
+): void => {
+  failureIgnored(server.fileWatcher.watchFiles(['**/.loom/relations.lock']))
+  server.fileWatcher.onDidChangeWatchedFiles(
+    ({ changes }) =>
+      void run.runFork(
+        WorkspaceSource.pipe(
+          Effect.flatMap((source) =>
+            rereadRelations(
+              server,
+              reprojecting,
+              workspacesAbove(source, '/.loom/relations.lock', changes),
+            ),
+          ),
+        ),
+      ),
+  )
 }
 
 const openSource = (
@@ -1127,14 +1196,7 @@ const disposeProjects = (held: Held): Effect.Effect<void> =>
         onSome: (projects) => Cache.values(projects),
       }),
     ),
-    Effect.flatMap((all) =>
-      Effect.forEach(all, (project) =>
-        Effect.promise(async () => (await project.getExistingLanguageServices()) ?? []),
-      ),
-    ),
-    Effect.flatMap((services) =>
-      Effect.sync(() => services.flat().forEach((service) => service.dispose())),
-    ),
+    Effect.flatMap((all) => Effect.forEach(all, disposeProject, { discard: true })),
   )
 
 const promiseOver =
@@ -1144,9 +1206,8 @@ const promiseOver =
       runFork(effect).addObserver(
         Exit.match({
           onSuccess: resolve,
-          onFailure: (cause) => {
-            if (!Cause.hasInterruptsOnly(cause)) reject(Cause.squash(cause))
-          },
+          onFailure: (cause) =>
+            Cause.hasInterruptsOnly(cause) ? undefined : reject(Cause.squash(cause)),
         }),
       ),
     )

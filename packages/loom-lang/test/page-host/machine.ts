@@ -33,13 +33,13 @@ const keptInMemory = (answers: Answers, folder: string): Answers =>
       .replaceAll(folder, address),
   )
 
-export const machineAnswers = async (): Promise<Answers> => {
+export const answersFrom = async (
+  command: readonly [string, ...ReadonlyArray<string>],
+): Promise<Answers> => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'loom-machine-')))
   keptOnDisk(folder, 'book', book)
-  const child = spawn(process.execPath, [serverEntry, '--stdio'], {
-    cwd: folder,
-    stdio: ['pipe', 'pipe', 'ignore'],
-  })
+  const [program, ...args] = command
+  const child = spawn(program, args, { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] })
   const connection = createMessageConnection(
     new StreamMessageReader(child.stdout),
     new StreamMessageWriter(child.stdin),
@@ -54,3 +54,6 @@ export const machineAnswers = async (): Promise<Answers> => {
     rmSync(folder, { recursive: true, force: true })
   }
 }
+
+export const machineAnswers = (): Promise<Answers> =>
+  answersFrom([process.execPath, serverEntry, '--stdio'])

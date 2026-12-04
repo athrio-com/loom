@@ -96,8 +96,9 @@ describe('FileSystemSource — a workspace kept in a folder', () => {
     expect(s.uriOf('memory:/a.loom').scheme).toBe('memory')
     expect(s.workspaceOf('memory:/a.loom')).toEqual(Option.none())
     expect(s.workspaceOf('untitled:Untitled-1')).toEqual(Option.none())
-    expect(s.savedAt('memory:/a.loom')).toEqual(Option.none())
-    expect(s.savedAt(book)).toEqual(Option.some(statSync(book).mtimeMs))
+    const savedAt = (loom: string) => Option.flatMap(s.savedAt, (read) => read(loom))
+    expect(savedAt('memory:/a.loom')).toEqual(Option.none())
+    expect(savedAt(book)).toEqual(Option.some(statSync(book).mtimeMs))
   })
 
   it('lets DocumentSource answer a held loom from memory and any other from disk', async () => {

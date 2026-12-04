@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bundledForPage, type EntryNotBuilt } from '../../src/EntryBuild'
 import { servedBy } from './HostedServers'
-import { address, lines, type Report, scenario } from './scenario'
+import { address, lines, type Report, reportParts, scenario } from './scenario'
 
 const here = import.meta.dir
 
@@ -35,9 +35,7 @@ const bundleOf = (module: string): Effect.Effect<string, EntryNotBuilt> =>
 const PostedReport = Schema.Record(Schema.String, Schema.Unknown)
 
 const differing = (theirs: Readonly<Record<string, unknown>>, ours: Report): ReadonlyArray<string> =>
-  (['answers', 'links', 'boxFaults', 'apart'] as const).filter(
-    (part) => !Bun.deepEquals(theirs[part], ours[part]),
-  )
+  reportParts.filter((part) => !Bun.deepEquals(theirs[part], ours[part]))
 
 const verdictOf = ({ agent, parts }: Posted): string =>
   Array.match(parts, {
@@ -101,7 +99,7 @@ const checking = Effect.gen(function* () {
         },
       }),
     ),
-    (server) => Effect.sync(() => server.stop(true)),
+    (server) => Effect.promise(() => server.stop()),
   )
   yield* Console.log(`browsers' check: open ${server.url} in a browser`)
   const posting = yield* Deferred.await(posted).pipe(Effect.timeout('2 minutes'))

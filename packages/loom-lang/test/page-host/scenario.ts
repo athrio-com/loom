@@ -65,6 +65,7 @@ const cells = lines(
 export interface Kept {
   readonly manifest: unknown
   readonly looms: Readonly<Record<string, string>>
+  readonly relations?: ReadonlyArray<unknown>
 }
 
 export const book: Kept = {
@@ -79,22 +80,24 @@ const diagrams: Kept = {
 
 export const address = 'memory:/workspaces'
 
+export const workspaceIn = (workspace: string): Location => `${address}/${workspace}`
+
 export const locationIn = (workspace: string, path: string): Location =>
-  `${address}/${workspace}/${path}`
+  `${workspaceIn(workspace)}/${path}`
+
+const dataOf = (workspace: string, { manifest, looms, relations }: Kept): WorkspaceData => ({
+  manifest,
+  looms: Object.fromEntries(
+    Object.entries(looms).map(([path, text]) => [locationIn(workspace, path), text]),
+  ),
+  relations: relations ?? [],
+})
 
 export const heldIn = (
   kept: Readonly<Record<string, Kept>>,
 ): Readonly<Record<Location, WorkspaceData>> =>
   Object.fromEntries(
-    Object.entries(kept).map(([workspace, { manifest, looms }]) => [
-      `${address}/${workspace}`,
-      {
-        manifest,
-        looms: Object.fromEntries(
-          Object.entries(looms).map(([path, text]) => [locationIn(workspace, path), text]),
-        ),
-      },
-    ]),
+    Object.entries(kept).map(([workspace, each]) => [workspaceIn(workspace), dataOf(workspace, each)]),
   )
 
 export interface Folder {
@@ -103,7 +106,7 @@ export interface Folder {
 }
 
 export const folderOf = (workspace: string): Folder => ({
-  uri: `${address}/${workspace}`,
+  uri: workspaceIn(workspace),
   name: workspace,
 })
 
@@ -117,7 +120,9 @@ export const greeted = async (
     processId: null,
     rootUri: null,
     workspaceFolders: folders,
-    capabilities: { workspace: { workspaceFolders: true } },
+    capabilities: {
+      workspace: { workspaceFolders: true, didChangeWatchedFiles: { dynamicRegistration: true } },
+    },
   })
   await connection.sendNotification('initialized', {})
 }
@@ -139,7 +144,7 @@ export const answersOf = async (connection: MessageConnection, uri: string) => {
     }),
     completion: await connection.sendRequest('textDocument/completion', {
       textDocument: { uri },
-      position: { line: 16, character: 3 },
+      position: { line: 20, character: 15 },
     }),
     outline: await connection.sendRequest('loom/outline', { uri }),
     books: await connection.sendRequest('loom/contents'),
@@ -168,6 +173,19 @@ const errorsIn = (connection: MessageConnection, uri: string): Promise<ReadonlyA
     problems.filter(({ severity }) => severity === 1).map(({ message }) => message),
   )
 
+const messagesIn = (
+  connection: MessageConnection,
+  uri: string,
+  kept: (message: string) => boolean,
+): Promise<ReadonlyArray<string>> =>
+  problemsIn(connection, uri).then((problems) => problems.map(({ message }) => message).filter(kept))
+
+const boxFaultsOf = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  messagesIn(connection, uri, (message) => message.startsWith('A box takes no'))
+
+const driftIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  messagesIn(connection, uri, (message) => message.includes('has changed since'))
+
 const linksIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
   connection
     .sendRequest<ReadonlyArray<{ readonly target?: string }>>('textDocument/documentLink', {
@@ -192,11 +210,35 @@ export interface Report {
     readonly before: Standing
     readonly after: Standing
   }
+  readonly stored: Stored
 }
+
+interface Stored {
+  readonly drift: { readonly before: ReadonlyArray<string>; readonly after: ReadonlyArray<string> }
+  readonly deleted: ReadonlyArray<string>
+  readonly created: ReadonlyArray<string>
+  readonly changed: ReadonlyArray<string>
+  readonly installed: {
+    readonly before: ReadonlyArray<string>
+    readonly after: ReadonlyArray<string>
+  }
+}
+
+export const reportParts: ReadonlyArray<keyof Report> = [
+  'answers',
+  'links',
+  'boxFaults',
+  'apart',
+  'stored',
+]
 
 const greetingIn = locationIn('book', 'corpus/greeting.loom')
 
 const namesIn = locationIn('book', 'corpus/names.loom')
+
+const cellsIn = locationIn('diagrams', 'corpus/cells.loom')
+
+const renamed = names.replace('## The name', '## Another name')
 
 const standingOf = async (connection: MessageConnection): Promise<Standing> => ({
   books: await connection.sendRequest('loom/contents'),
@@ -209,14 +251,69 @@ const boxFaultsIn = async (
   tropes: CarriedTropes,
 ): Promise<ReadonlyArray<string>> => {
   const server = serve(id, heldIn({ diagrams }), tropes)
-  const uri = locationIn('diagrams', 'corpus/cells.loom')
   await greeted(server.connection, [folderOf('diagrams')])
-  await opened(server.connection, uri, cells)
-  const problems = await problemsIn(server.connection, uri)
+  await opened(server.connection, cellsIn, cells)
+  const faults = await boxFaultsOf(server.connection, cellsIn)
   await server.close()
-  return problems
-    .map(({ message }) => message)
-    .filter((message) => message.startsWith('A box takes no'))
+  return faults
+}
+
+const fileChange = { created: 1, changed: 2, deleted: 3 } as const
+
+const fileChanged = (connection: MessageConnection, uri: string, type: number): Promise<void> =>
+  connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri, type }] })
+
+const staleApproval = {
+  loom: greetingIn,
+  section: 'Greeting',
+  kind: 'link',
+  to: 'Names, The name',
+  fingerprint: 'stale',
+}
+
+const storedBy = async (serve: Served, mermaid: string): Promise<Stored> => {
+  const server = serve(
+    'stored',
+    heldIn({
+      book: { ...book, relations: [staleApproval] },
+      diagrams: { ...diagrams, manifest: { corpus: 'corpus' } },
+    }),
+    { mermaid: { '01-mermaid.loom': mermaid } },
+  )
+  const { connection } = server
+  const keptAndTold = async (workspace: string, kept: Kept, file: string, type: number) => {
+    await server.keep(workspaceIn(workspace), dataOf(workspace, kept))
+    await fileChanged(connection, file, type)
+  }
+  await greeted(connection, [folderOf('book')])
+  await opened(connection, greetingIn, greeting)
+  const driftBefore = await driftIn(connection, greetingIn)
+  await keptAndTold('book', book, `${workspaceIn('book')}/.loom/relations.lock`, fileChange.changed)
+  const driftAfter = await driftIn(connection, greetingIn)
+  const greetingAlone = { ...book, looms: { 'corpus/greeting.loom': greeting } }
+  await keptAndTold('book', greetingAlone, namesIn, fileChange.deleted)
+  const deleted = await errorsIn(connection, greetingIn)
+  await keptAndTold('book', book, namesIn, fileChange.created)
+  const created = await errorsIn(connection, greetingIn)
+  const namesRenamed = { ...book, looms: { ...book.looms, 'corpus/names.loom': renamed } }
+  await keptAndTold('book', namesRenamed, namesIn, fileChange.changed)
+  const changed = await errorsIn(connection, greetingIn)
+  await connection.sendNotification('workspace/didChangeWorkspaceFolders', {
+    event: { added: [folderOf('diagrams')], removed: [] },
+  })
+  await opened(connection, cellsIn, cells)
+  const installedBefore = await boxFaultsOf(connection, cellsIn)
+  const configuration = `${workspaceIn('diagrams')}/.loom/config.yaml`
+  await keptAndTold('diagrams', diagrams, configuration, fileChange.changed)
+  const installedAfter = await boxFaultsOf(connection, cellsIn)
+  await server.close()
+  return {
+    drift: { before: driftBefore, after: driftAfter },
+    deleted,
+    created,
+    changed,
+    installed: { before: installedBefore, after: installedAfter },
+  }
 }
 
 export const scenario = async (serve: Served, mermaid: string): Promise<Report> => {
@@ -236,17 +333,19 @@ export const scenario = async (serve: Served, mermaid: string): Promise<Report> 
   await opened(edited.connection, namesIn, names)
   await edited.connection.sendNotification('textDocument/didChange', {
     textDocument: { uri: namesIn, version: 2 },
-    contentChanges: [{ text: names.replace('## The name', '## Another name') }],
+    contentChanges: [{ text: renamed }],
   })
   const editedErrors = await errorsIn(edited.connection, greetingIn)
   const before = await standingOf(unedited.connection)
   await edited.close()
   const after = await standingOf(unedited.connection)
   await unedited.close()
+  const stored = await storedBy(serve, mermaid)
   return {
     answers,
     links,
     boxFaults: { carried, bare },
     apart: { edited: editedErrors, before, after },
+    stored,
   }
 }

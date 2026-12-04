@@ -22,13 +22,15 @@ The `WorkspaceSource` service is how Loom reaches a workspace. It names each loo
 
 The first two fetch text. The `open` method hands over a whole `Workspace` value, which holds the settings, the text of every loom, and the relations kept for them. The `read` method hands over one loom's text again after that loom changes. Both may wait on a network, and both fail with the existing `ReadError`.
 
-The other six answer at once. The `corpusOf` method lists the looms that share a loom's corpus, the looms the compiler builds together with it. The `workspaceOf` method names the workspace a loom belongs to, and names none for a loom outside every workspace, so each caller decides what such a loom belongs to. The `savedAt` method gives the moment a loom was last saved, as a number of milliseconds, where the storage keeps such a moment. A file on a disk keeps the time it was last written, and a loom a host hands over keeps none. The language server reads it to see a save that no editor reported, as the chapter "The language server" describes. The `placesOf` method says where the sinks of a set of looms land. It gives a `PlaceOf`, a function from one of those looms and a sink to the path the compiler records for the file the sink names. A source is asked once for the whole set, so it can work out what the looms share once, and each sink is then placed without asking again. The `locationOf` and `uriOf` methods cross between a location and a uniform resource identifier, or URI, the address that the Language Server Protocol uses.
+The other six answer at once. The `corpusOf` method lists the looms that share a loom's corpus, the looms the compiler builds together with it. The `workspaceOf` method names the workspace a loom belongs to, and names none for a loom outside every workspace, so each caller decides what such a loom belongs to. The `savedAt` field holds a function that reads the moment a loom was last saved, as a number of milliseconds. Only a source over storage that keeps such moments holds one. A file on a disk keeps the time it was last written, so the file-system source holds such a function. A host's storage keeps no such moment, so a host's source holds none. The language server reads the moment to see a save that no editor reported. Over a source that holds no such function, the server answers each loom from the text the source handed over, as the chapter "The language server" describes. The `placesOf` method says where the sinks of a set of looms land. It gives a `PlaceOf`, a function from one of those looms and a sink to the path the compiler records for the file the sink names. A source is asked once for the whole set, so it can work out what the looms share once, and each sink is then placed without asking again. The `locationOf` and `uriOf` methods cross between a location and a uniform resource identifier, or URI, the address that the Language Server Protocol uses.
 
 A workspace gains and loses looms while the language server runs. An author writes a new chapter, or deletes an old one, and the editor reports it. The `relist` method tells the source that storage now holds a loom, or holds it no longer. A source that keeps a list of each workspace's looms adds the loom to the list of its workspace or drops it, so the list follows storage one loom at a time and the workspace is never fetched whole again. A source that reads its list afresh each time it is asked keeps nothing to change, and does nothing.
 
 The `close` method forgets what a source keeps of a workspace: its list of looms, its relations, and its manifest. The server closes a workspace when the editor removes its folder, and when its configuration changes, so the next request opens it afresh. A source that keeps nothing of a workspace does nothing.
 
 Two more methods keep what a workspace holds of its relations: the fingerprint an author approved for each relation, and the names the relation goes by as its labels, as the chapters "Fingerprints on relations" and "Kept by content, labelled by name" describe. The `keptRelationsOf` method hands over what is kept for the workspace a loom belongs to, and gives nothing when the workspace keeps nothing. The `keepRelations` method keeps what it is handed in place of what was kept before. It fails with the error `RelationsNotKept` when the workspace cannot take them, and with the error `StorageTakesNoWrite` when the workspace is kept where nothing can be written. Neither error writes words of its own, since the chapter "The failure catalog" words both. The `relationsFileOf` method gives the file that would keep the relations it is handed, and that file's text, as a `KeptFile`. An editor writes the file itself through it, as an edit the author sees and can undo. The method gives nothing for a workspace that keeps its relations in no file.
+
+Storage may change a workspace's relations while the server runs, as when an author approves a reference from a terminal, or another author's approval arrives. The `rereadRelations` method tells the source so. A source that keeps the relations a workspace opened with reads them again from storage, and fails with a `ReadError` when storage cannot hand them over. A source that reads the relations afresh each time it is asked keeps nothing to change, and does nothing.
 
 A `Location` is a string, the type the corpus model names a loom by, as the chapter "The multi-file AST" describes.
 
@@ -62,7 +64,7 @@ export interface WorkspaceSourceApi {
   readonly read: (loom: Location) => Effect.Effect<string, ReadError>
   readonly corpusOf: (loom: Location) => Effect.Effect<ReadonlyArray<Location>>
   readonly workspaceOf: (loom: Location) => Option.Option<Location>
-  readonly savedAt: (loom: Location) => Option.Option<number>
+  readonly savedAt: Option.Option<(loom: Location) => Option.Option<number>>
   readonly placesOf: (looms: ReadonlyArray<Location>) => Effect.Effect<PlaceOf>
   readonly locationOf: (uri: URI) => Location
   readonly uriOf: (loom: Location) => URI
@@ -77,6 +79,7 @@ export interface WorkspaceSourceApi {
     loom: Location,
     relations: ReadonlyArray<KeptRelation>,
   ) => Option.Option<KeptFile>
+  readonly rereadRelations: (workspace: Location) => Effect.Effect<void, ReadError>
 }
 
 ~
@@ -299,7 +302,7 @@ const uriOfLocation = (loom: Location): URI => (isAbsolute(loom) ? URI.file(loom
 
 ~
 
-The layer gathers the answers, and holds the answers it keeps in two `Ref` cells of its own. The `workspaceOf` method climbs from a loom's folder, or from a folder it is handed, through the `findWorkspace` function, the climb the configuration makes. It names none when no folder above holds a configuration. The function `folderOf` tells a folder from a loom on the disk. A location that is no absolute path, such as `untitled:Untitled-1` for a loom the editor has never saved, lies in no folder, so it belongs to no workspace either. The relations of a loom in no workspace go to its own folder, which `relationsHome` names. The `savedAt` method gives the time the disk shows for a loom's file, through `timeOf`, and none for a location that is no absolute path. The `relist` method does nothing. A loom written to a folder or deleted from it changes the folder's time, so the next walk sees that the reading no longer stands and lists the folder afresh. The `close` method does nothing either, since every answer the layer keeps checks the disk before it is given again. The layer provides the `LoomConfig` service it reads, as every Loom layer provides its own.
+The layer gathers the answers, and holds the answers it keeps in two `Ref` cells of its own. The `workspaceOf` method climbs from a loom's folder, or from a folder it is handed, through the `findWorkspace` function, the climb the configuration makes. It names none when no folder above holds a configuration. The function `folderOf` tells a folder from a loom on the disk. A location that is no absolute path, such as `untitled:Untitled-1` for a loom the editor has never saved, lies in no folder, so it belongs to no workspace either. The relations of a loom in no workspace go to its own folder, which `relationsHome` names. The `savedAt` function gives the time the disk shows for a loom's file, through `timeOf`, and none for a location that is no absolute path. The `relist` method does nothing. A loom written to a folder or deleted from it changes the folder's time, so the next walk sees that the reading no longer stands and lists the folder afresh. The `close` method does nothing either, since every answer the layer keeps checks the disk before it is given again. The `rereadRelations` method does nothing too, since the relations come from their file each time they are asked for. The layer provides the `LoomConfig` service it reads, as every Loom layer provides its own.
 
 =>
 
@@ -354,7 +357,7 @@ export const FileSystemSource = Layer.effect(
       corpusOf: (loom) =>
         config.resolve(loom).pipe(Effect.flatMap((resolved) => corpusWalk(kept, resolved, loom))),
       workspaceOf,
-      savedAt: (loom) => (isAbsolute(loom) ? timeOf(loom) : Option.none()),
+      savedAt: Option.some((loom) => (isAbsolute(loom) ? timeOf(loom) : Option.none())),
       placesOf: (looms) =>
         packageRoots(config, looms).pipe(
           Effect.map(
@@ -374,6 +377,7 @@ export const FileSystemSource = Layer.effect(
       keptRelationsOf: (loom) => relationsIn(relationsHome(loom)),
       keepRelations: (loom, relations) => keepIn(relationsHome(loom), relations),
       relationsFileOf: (loom, relations) => Option.some(keptFile(relationsHome(loom), relations)),
+      rereadRelations: () => Effect.void,
     }
     return source
   }),
@@ -457,6 +461,8 @@ The data may come from anywhere, such as a message from another process or a row
 
 Every other method of a source must answer at once, so none of them can ask the host. The host decides them by a rule instead, a `LocationRule`. Its `workspaceOf` method names the workspace a location belongs to, or none. Its `locationOf` and `addressOf` methods cross between a loom's location and its address, the text of the URI an editor names the loom by. Volar's synchronous hooks ask all three, so a rule answers from the location alone. A rule deals only in text, and the source turns an address into a URI and back, so a host needs no URI class of its own.
 
+An editor writes each address in one form. It writes a space as `%20`. It writes a letter beyond ASCII, the 128 characters that take one byte each, as the bytes that encode it. Each byte becomes a `%` and two hexadecimal digits, so `é` becomes `%C3%A9`. It writes the authority of an address, the part after `//`, in lower case. The server takes a loom's location from the address the editor names the loom by. So a host keys each loom by the location its rule gives for the loom's address, and keys each relation's loom the same way. The server never finds a loom keyed any other way. So the source refuses to open a workspace that keys one, as the next sections describe.
+
 =>
 
 export interface WorkspaceData {
@@ -484,9 +490,11 @@ export interface LocationRule {
 
 ~
 
-Most hosts name their looms by address, beneath one address of their own, and the rule `beneath` serves them. One storage address names a set of workspaces, and each workspace sits exactly one path step beneath it. So storage at `memory:/books` keeps the workspace `42` at `memory:/books/42`, and the loom `memory:/books/42/corpus/book.loom` belongs to that workspace. A loom's path may run through folders on the way, and it ends in `.loom`, since Volar's language lookup and the `isLoom` function both read that ending. A location outside the storage belongs to no workspace. The rule keeps an address whole as its location, and gives a location back as the address it was.
+Most hosts name their looms by address, beneath one address of their own, and the rule `beneath` serves them. One storage address names a set of workspaces, and each workspace sits exactly one path step beneath it. So storage at `memory:/books` keeps the workspace `42` at `memory:/books/42`, and the loom `memory:/books/42/corpus/book.loom` belongs to that workspace. A loom's path may run through folders on the way, and it ends in `.loom`, since Volar's language lookup and the `isLoom` function both read that ending. A location outside the storage belongs to no workspace.
 
-The function `firstStepBeneath` finds the step a location takes beneath the storage. The rule drops a trailing slash from the storage address before it applies, so `memory:/books/` keeps the same workspaces.
+The function `canonical` writes an address in the form an editor's address takes when it reaches the server. It reads the address with the `URI` class of the `vscode-uri` package and writes it out again. The server reads every address it receives through the same class. The rule keeps that form as the address's location. So `memory:/books/42/My chapter.loom` becomes `memory:/books/42/My%20chapter.loom`, and the authority `Shelf` of `mem://Shelf/books` becomes `shelf`. A location already has that form, so the rule gives a location back as its own address.
+
+The function `firstStepBeneath` finds the step a location takes beneath the storage. The rule writes the storage address in the same form, and drops a trailing slash from it, so `memory:/books/` keeps the same workspaces.
 
 =>
 
@@ -498,12 +506,14 @@ const firstStepBeneath = (storage: string, location: Location): Option.Option<st
       )
     : Option.none()
 
+const canonical = (address: string): Location => URI.parse(address).toString()
+
 export const beneath = (address: string): LocationRule => {
-  const storage = address.replace(/\/+$/, '')
+  const storage = canonical(address).replace(/\/+$/, '')
   return {
     workspaceOf: (location) =>
       Option.map(firstStepBeneath(storage, location), (step) => `${storage}/${step}`),
-    locationOf: (address) => address,
+    locationOf: canonical,
     addressOf: (loom) => loom,
   }
 }
@@ -552,11 +562,15 @@ export class OpenedWorkspaces extends Context.Service<OpenedWorkspaces>()('Opene
 
 The source keys a record by the workspace the rule names, and a location in no workspace keys a record of its own, as `recordOf` decides. The function `workspaceOfData` decodes what the host hands over into a `Workspace` value, keyed by the location the source asked for.
 
-The `open` method asks the host for one workspace, decodes it, and keeps its record. It leaves the other workspaces as they were. The `read` method asks the host for one loom. The `corpusOf` method lists the looms of a loom's workspace, since each workspace holds one corpus. It lists none for a workspace the source has not opened. The `keptRelationsOf` method hands over the relations of a loom's workspace. The source keeps nothing of its own, so the `keepRelations` method fails with the error `StorageTakesNoWrite` naming that workspace. The `close` method forgets the workspace's record.
+The functions `locationThrough` and `uriThrough` cross between a location and a URI through the rule. The function `locationThrough` takes the location the rule gives for the text of a URI. The function `uriThrough` parses the address the rule gives for a location. A loom keeps its name through an editor when the location of its URI is the loom's own location again. The function `misnamedIn` lists every loom of a workspace that does not keep its name, among the keys of its looms and the looms of its relations. The function `namedWhole` hands an opened workspace on when it names no such loom. Otherwise it fails with a `ReadError` for the workspace, which tells the host how to key each misnamed loom instead.
+
+The `open` method asks the host for one workspace through `fetched`, which decodes the workspace and checks its names. The method then keeps the workspace's record. It leaves the other workspaces as they were. The `read` method asks the host for one loom. The `corpusOf` method lists the looms of a loom's workspace, since each workspace holds one corpus. It lists none for a workspace the source has not opened. The `keptRelationsOf` method hands over the relations of a loom's workspace. The source keeps nothing of its own, so the `keepRelations` method fails with the error `StorageTakesNoWrite` naming that workspace. The `close` method forgets the workspace's record.
 
 The `relist` method adds a loom to the list of its workspace, or drops it from that list, through `relisted`. A loom already listed keeps its place, so the corpus keeps its order. A workspace the source has not opened keeps no list, so the method leaves it alone, and its list arrives whole when it opens.
 
-The `placesOf` method places every sink at the sink itself, so a sink stays relative to its workspace. The `savedAt` method gives no moment for any loom, since the host gives none. The rule answers `workspaceOf`, and the `locationOf` and `uriOf` methods cross through the rule's text, parsing the address the rule gives into a URI.
+The `rereadRelations` method asks the host again for a workspace the source keeps, through `fetched`. It keeps the relations that arrive in the workspace's record, and leaves the list of looms and the manifest as they were. A workspace the source has not opened keeps no record, so the method asks the host nothing for it. Its relations arrive whole when it opens.
+
+The `placesOf` method places every sink at the sink itself, so a sink stays relative to its workspace. The source holds no `savedAt` function, since the host keeps no moment of saving. The rule answers `workspaceOf`, and the `locationOf` and `uriOf` methods cross through `locationThrough` and `uriThrough`.
 
 =>
 
@@ -583,6 +597,29 @@ const workspaceOfData = (location: Location, data: WorkspaceData): Effect.Effect
     ),
   )
 
+const locationThrough = (rule: LocationRule, uri: URI): Location => rule.locationOf(uri.toString())
+
+const uriThrough = (rule: LocationRule, loom: Location): URI => URI.parse(rule.addressOf(loom))
+
+const misnamedIn = (rule: LocationRule, opened: Workspace): ReadonlyArray<Location> =>
+  Array.dedupe([...opened.looms.keys(), ...opened.relations.map((relation) => relation.loom)]).filter(
+    (loom) => locationThrough(rule, uriThrough(rule, loom)) !== loom,
+  )
+
+const namedWhole = (rule: LocationRule, opened: Workspace): Effect.Effect<Workspace, ReadError> =>
+  Array.match(misnamedIn(rule, opened), {
+    onEmpty: () => Effect.succeed(opened),
+    onNonEmpty: (misnamed) =>
+      Effect.fail(
+        new ReadError({
+          path: opened.location,
+          cause: `Key each loom by the location an editor's address for it gives: ${misnamed
+            .map((loom) => `key \`${loom}\` as \`${locationThrough(rule, uriThrough(rule, loom))}\``)
+            .join(', ')}.`,
+        }),
+      ),
+  })
+
 const openedSource = (
   storage: HostStorage,
   rule: LocationRule,
@@ -593,10 +630,14 @@ const openedSource = (
       const workspaces = yield* OpenedWorkspaces
       const keptOf = (loom: Location): Effect.Effect<Option.Option<OpenedWorkspace>> =>
         workspaces.keptOf(recordOf(rule, loom))
+      const fetched = (workspace: Location): Effect.Effect<Workspace, ReadError> =>
+        storage.open(workspace).pipe(
+          Effect.flatMap((data) => workspaceOfData(workspace, data)),
+          Effect.flatMap((opened) => namedWhole(rule, opened)),
+        )
       const source: WorkspaceSourceApi = {
         open: (workspace) =>
-          storage.open(workspace).pipe(
-            Effect.flatMap((data) => workspaceOfData(workspace, data)),
+          fetched(workspace).pipe(
             Effect.tap((opened) =>
               workspaces.keep(recordOf(rule, workspace), {
                 looms: Array.fromIterable(opened.looms.keys()),
@@ -616,10 +657,10 @@ const openedSource = (
             ),
           ),
         workspaceOf: rule.workspaceOf,
-        savedAt: () => Option.none(),
+        savedAt: Option.none(),
         placesOf: () => Effect.succeed((_loom, sink) => sink),
-        locationOf: (uri) => rule.locationOf(uri.toString()),
-        uriOf: (loom) => URI.parse(rule.addressOf(loom)),
+        locationOf: (uri) => locationThrough(rule, uri),
+        uriOf: (loom) => uriThrough(rule, loom),
         relist: (loom, held) =>
           workspaces.update(recordOf(rule, loom), (kept) => ({
             ...kept,
@@ -638,6 +679,23 @@ const openedSource = (
         keepRelations: (loom) =>
           Effect.fail(new StorageTakesNoWrite({ workspace: recordOf(rule, loom) })),
         relationsFileOf: () => Option.none(),
+        rereadRelations: (workspace) =>
+          keptOf(workspace).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.void,
+                onSome: () =>
+                  fetched(workspace).pipe(
+                    Effect.flatMap((opened) =>
+                      workspaces.update(recordOf(rule, workspace), (kept) => ({
+                        ...kept,
+                        relations: opened.relations,
+                      })),
+                    ),
+                  ),
+              }),
+            ),
+          ),
       }
       return source
     }),
@@ -744,7 +802,7 @@ The compiler compares locations and keys its maps by them, and it never takes on
 
 The file-system source uses absolute paths as locations.
 
-The `LoomLanguagePlugin`, `LoomServer`, and `LoomLanguage` modules cross between URIs and locations only through the `locationOf` and `uriOf` methods, never through `uri.fsPath`, `URI.file`, or `fileURLToPath`. This avoids a trap as well. The `fsPath` property ignores a URI's scheme, so `memory:/a.loom` and `file:///a.loom` both come out as `/a.loom`. The `LoomLanguage` service reaches the two methods through the `FrameQuery` capability, because its package cannot depend on the compiler's. The two rules about folders that the server needs belong to the source too: the lookup of a nested workspace, through `workspaceOf`, and the moment a loom was saved, through `savedAt`. The server reads one thing of a URI itself, its scheme, to tell a loom it may read again from a disk from a loom it answers from the text it holds.
+The `LoomLanguagePlugin`, `LoomServer`, and `LoomLanguage` modules cross between URIs and locations only through the `locationOf` and `uriOf` methods, never through `uri.fsPath`, `URI.file`, or `fileURLToPath`. This avoids a trap as well. The `fsPath` property ignores a URI's scheme, so `memory:/a.loom` and `file:///a.loom` both come out as `/a.loom`. The `LoomLanguage` service reaches the two methods through the `FrameQuery` capability, because its package cannot depend on the compiler's. The two rules about folders that the server needs belong to the source too: the lookup of a nested workspace, through `workspaceOf`, and the moment a loom was saved, through `savedAt`. The server reads one thing of a URI itself. It reads the ending that names a workspace's configuration or its relations, and takes that ending off to find the workspace's own address.
 
 The compiler, the corpus model, and every service that keys or compares looms name a loom by a `Location`. Code that works only on the file system and takes a path apart keeps the `Path` type of the chapter "The looms in a project": the walk of the `loomsIn` function, the tangler, the formatter's listing of a folder, the weaver's output folder, and this source's own reads and placement of sinks.
 
@@ -769,6 +827,8 @@ The handler fetches each changed loom through the source's `read` method, hands 
 A loom reported created or deleted also changes its workspace's list of looms. After the fetch, the handler calls the source's `relist` method. The loom is listed when storage answered with its text, and leaves the list when storage did not. So the next composition lists a new chapter, and drops a deleted one, without fetching the workspace again.
 
 The server recognises a change to the settings by the ending of its URI, `/.loom/config.yaml`. It rebuilds the workspace's looms, reloads its services, and closes the workspace through the source's `close` method. A host's source then forgets the manifest the workspace opened with, so the next request fetches the workspace and its new manifest afresh. A workspace folder the editor removes is closed the same way.
+
+The server recognises a change to a workspace's relations by the ending `/.loom/relations.lock`, the file a folder keeps them in. A host reports a change to the relations it keeps as a change to that file beneath the workspace's address. The server then calls the source's `rereadRelations` method, and a host's source asks the host for the workspace's relations again. The folder's source reads the file each time the compiler asks, so it does nothing.
 
 The server never saves a loom. Rename and formatting return edits, and the editor applies them and saves. An editor working over a host's storage saves through the host, then sends the notification.
 
@@ -906,8 +966,9 @@ describe('FileSystemSource — a workspace kept in a folder', () => {
     expect(s.uriOf('memory:/a.loom').scheme).toBe('memory')
     expect(s.workspaceOf('memory:/a.loom')).toEqual(Option.none())
     expect(s.workspaceOf('untitled:Untitled-1')).toEqual(Option.none())
-    expect(s.savedAt('memory:/a.loom')).toEqual(Option.none())
-    expect(s.savedAt(book)).toEqual(Option.some(statSync(book).mtimeMs))
+    const savedAt = (loom: string) => Option.flatMap(s.savedAt, (read) => read(loom))
+    expect(savedAt('memory:/a.loom')).toEqual(Option.none())
+    expect(savedAt(book)).toEqual(Option.some(statSync(book).mtimeMs))
   })
 
   it('lets DocumentSource answer a held loom from memory and any other from disk', async () => {
@@ -1133,9 +1194,9 @@ import { FileSystemSettings } from './FileSystemSettings'
 
 Every source answers the same questions, whatever keeps its looms. So the cases of this section run twice, once over the folder source and once over the source held in memory, and expect the same answers from both.
 
-A case writes its workspaces through a `Storage`, a fixture that hides where they are kept. A `Kept` value describes one workspace: its name, its primary language, and its looms, each a path within the workspace and its text. The fixture builds the source's layer, names a workspace and a loom by their names, and names `outside`, a place in no workspace. It also changes what storage holds, as an author would: `write` adds a loom or changes its text, `remove` deletes one, and `configure` gives a workspace another primary language.
+A case writes its workspaces through a `Storage`, a fixture that hides where they are kept. A `Kept` value describes one workspace: its name, its primary language, and its looms, each a path within the workspace and its text. The fixture builds the source's layer, names a workspace and a loom by their names, and names `outside`, a place in no workspace. It also changes what storage holds, as an author would: `write` adds a loom or changes its text, `remove` deletes one, `configure` gives a workspace another primary language, and `relate` keeps a workspace's relations.
 
-The function `folders` keeps the workspaces in a temporary folder, one folder for each, with a `.loom/config.yaml` file that `manifestText` writes. The function `inMemory` keeps each workspace's data in a reference to a map, beneath the address `memory:/books`, and reads them through `InMemorySource`.
+The function `folders` keeps the workspaces in a temporary folder, one folder for each. Each folder holds a `.loom/config.yaml` file that `manifestText` writes. It keeps its relations in the file `.loom/relations.lock`, where each relation names its loom by the loom's path within the workspace. The function `inMemory` keeps each workspace's data in a reference to a map, beneath the address `memory:/books`, and reads them through `InMemorySource`. It keys each workspace and each loom as a host must, by the location the rule `beneath` gives its address.
 
 =>
 
@@ -1153,6 +1214,7 @@ interface Storage {
   readonly write: (name: string, path: string, text: string) => void
   readonly remove: (name: string, path: string) => void
   readonly configure: (name: string, primary: string) => void
+  readonly relate: (name: string, relations: ReadonlyArray<KeptRelation>) => void
 }
 
 const manifestOf = (primary: string): WorkspaceManifest => ({ corpus: 'corpus', primary })
@@ -1181,14 +1243,29 @@ const folders = (kept: ReadonlyArray<Kept>): Storage => {
     write,
     remove: (name, path) => rmSync(loom(name, path)),
     configure,
+    relate: (name, relations) => {
+      mkdirSync(join(workspace(name), '.loom'), { recursive: true })
+      writeFileSync(
+        join(workspace(name), '.loom', 'relations.lock'),
+        JSON.stringify({
+          version: 1,
+          relations: relations.map((relation) => ({
+            ...relation,
+            loom: relative(workspace(name), relation.loom),
+          })),
+        }),
+      )
+    },
   }
 }
 
 const address = 'memory:/books'
 
 const inMemory = (kept: ReadonlyArray<Kept>): Storage => {
-  const workspace = (name: string): Location => `${address}/${name}`
-  const loom = (name: string, path: string): Location => `${workspace(name)}/${path}`
+  const rule = beneath(address)
+  const workspace = (name: string): Location => rule.locationOf(`${address}/${name}`)
+  const loom = (name: string, path: string): Location =>
+    rule.locationOf(`${address}/${name}/${path}`)
   const held = Effect.runSync(
     Ref.make<ReadonlyMap<Location, WorkspaceData>>(
       new Map(
@@ -1226,12 +1303,15 @@ const inMemory = (kept: ReadonlyArray<Kept>): Storage => {
         ),
       })),
     configure: (name, primary) => change(name, (was) => ({ ...was, manifest: manifestOf(primary) })),
+    relate: (name, relations) => change(name, (was) => ({ ...was, relations })),
   }
 }
 
 ~
 
 The cases keep two workspaces. The workspace `first` names TypeScript as its primary language and holds two looms, `greeting.loom` and `hello.loom`. The workspace `second` names Python and holds one loom of prose, `notes.loom`. A loom quoted in this loom's code would be read as part of this loom, so the `lines` helper writes each loom as a list of its lines. The function `two` describes both workspaces, and `within` runs a case's effect over a source.
+
+A third workspace, `third`, holds two looms whose names an editor writes another way: `My chapter (draft).loom`, with spaces and brackets, and `café.loom`, with a letter beyond ASCII. The value `named` describes it.
 
 =>
 
@@ -1255,6 +1335,15 @@ const two: ReadonlyArray<Kept> = [
   { name: 'second', primary: 'python', looms: [['corpus/notes.loom', notes]] },
 ]
 
+const named: Kept = {
+  name: 'third',
+  primary: 'typescript',
+  looms: [
+    ['corpus/My chapter (draft).loom', greeting],
+    ['corpus/café.loom', program],
+  ],
+}
+
 const within = <A, E>(
   storage: Storage,
   effect: Effect.Effect<A, E, WorkspaceSource | WorkspaceSettings>,
@@ -1262,9 +1351,9 @@ const within = <A, E>(
 
 ~
 
-The cases follow what a source must answer. Opening a workspace hands over its manifest and the text of every loom. A loom reads back its own text, and once its workspace is open its corpus holds the looms of that workspace alone. Each loom names its own workspace, and a place in no workspace names none. A location turns into an address and back without losing anything. Each loom takes the settings of its own workspace's manifest.
+The cases follow what a source must answer. Opening a workspace hands over its manifest and the text of every loom. A loom reads back its own text, and once its workspace is open its corpus holds the looms of that workspace alone. Each loom names its own workspace, and a place in no workspace names none. A location turns into an address and back without losing anything, even for a loom whose name an editor writes another way. The address goes out as the text an editor sends, and the location that comes back keeps the loom's text and its corpus. Each loom takes the settings of its own workspace's manifest.
 
-A loom that arrives joins its workspace's corpus once the source hears of it through `relist`, and a loom that leaves drops out the same way, while the other workspace's corpus stays as it was. A workspace closed and opened again reads the manifest storage holds now. The function `everySource` registers the cases for one kind of storage, and the cases run over both.
+A loom that arrives joins its workspace's corpus once the source hears of it through `relist`, and a loom that leaves drops out the same way, while the other workspace's corpus stays as it was. A workspace closed and opened again reads the manifest storage holds now. Relations that storage keeps after the workspace opened reach the source once it hears of them through `rereadRelations`. The function `everySource` registers the cases for one kind of storage, and the cases run over both.
 
 =>
 
@@ -1322,13 +1411,25 @@ const everySource = (kind: string, storageOf: (kept: ReadonlyArray<Kept>) => Sto
     })
 
     it('turns a location into an address and back without losing anything', async () => {
-      const storage = storageOf(two)
-      const hello = storage.loom('first', 'corpus/hello.loom')
+      const storage = storageOf([...two, named])
+      const looms = [
+        storage.loom('first', 'corpus/hello.loom'),
+        storage.loom('third', 'corpus/My chapter (draft).loom'),
+        storage.loom('third', 'corpus/café.loom'),
+      ]
+      const [, draft, cafe] = looms
       await within(
         storage,
-        WorkspaceSource.pipe(
-          Effect.map((source) => expect(source.locationOf(source.uriOf(hello))).toBe(hello)),
-        ),
+        Effect.gen(function* () {
+          const source = yield* WorkspaceSource
+          yield* source.open(storage.workspace('third'))
+          const returned = looms.map((loom) =>
+            source.locationOf(URI.parse(source.uriOf(loom).toString())),
+          )
+          expect(returned).toEqual(looms)
+          expect([...(yield* source.corpusOf(draft))].sort()).toEqual([draft, cafe].sort())
+          expect(yield* source.read(cafe)).toBe(program)
+        }),
       )
     })
 
@@ -1388,6 +1489,25 @@ const everySource = (kind: string, storageOf: (kept: ReadonlyArray<Kept>) => Sto
         }),
       )
     })
+
+    it('reads the relations storage keeps now, once told they changed', async () => {
+      const storage = storageOf(two)
+      const notesLoom = storage.loom('second', 'corpus/notes.loom')
+      const kept = [
+        { loom: notesLoom, section: 'Notes', kind: 'link', to: 'Saying hello', fingerprint: 'approved' },
+      ]
+      await within(
+        storage,
+        Effect.gen(function* () {
+          const source = yield* WorkspaceSource
+          yield* source.open(storage.workspace('second'))
+          expect(yield* source.keptRelationsOf(notesLoom)).toEqual([])
+          storage.relate('second', kept)
+          yield* source.rereadRelations(storage.workspace('second'))
+          expect(yield* source.keptRelationsOf(notesLoom)).toEqual(kept)
+        }),
+      )
+    })
   })
 
 everySource('folders', folders)
@@ -1398,9 +1518,9 @@ everySource('in memory', inMemory)
 
 A few answers belong to the host's source alone, because it keeps a record of each workspace it opened instead of asking a disk. The function `counting` wraps a host's storage so a case can count how often the source asks for each workspace. The function `heldIn` holds one workspace's data in a reference, for the storage in memory to read.
 
-Before a workspace opens, its looms list no corpus. Asking for a workspace's manifest a second time asks the host nothing, so the host hands over each workspace once. A closed workspace keeps nothing: its looms list no corpus and take Loom's default settings until it opens again, and opening it again asks the host once more. A write is refused with `StorageTakesNoWrite`, which names the workspace of the loom it was for. No loom has a saved moment, and every sink stays where it is. Data whose configuration does not fit the schema, such as a width of no columns at all, fails the opening with a `ReadError` for the workspace.
+Before a workspace opens, its looms list no corpus, and news that its relations changed asks the host nothing. Asking for a workspace's manifest a second time asks the host nothing too, so the host hands over each workspace once. A closed workspace keeps nothing: its looms list no corpus and take Loom's default settings until it opens again, and opening it again asks the host once more. A write is refused with `StorageTakesNoWrite`, which names the workspace of the loom it was for. The source holds no reader of saved moments, and every sink stays where it is. Data whose configuration does not fit the schema, such as a width of no columns at all, fails the opening with a `ReadError` for the workspace. So does a loom keyed by its address as a person writes it, `My notes.loom`, and the failure names the key the host should use instead, `My%20notes.loom`.
 
-The rule `beneath` names a workspace one step beneath its address, with a trailing slash on the address or without. The address itself, a step left empty, and an address that only begins like the storage's name no workspace.
+The rule `beneath` names a workspace one step beneath its address, with a trailing slash on the address or without. The address itself, a step left empty, and an address that only begins like the storage's name no workspace. The rule writes an address as an editor does, so a host that names its storage `mem://Shelf/books` and a loom `My chapter.loom` gets the location an editor's address comes back as, and the workspace of that location.
 
 =>
 
@@ -1428,6 +1548,8 @@ describe("the host's source", () => {
         const source = yield* WorkspaceSource
         const settings = yield* WorkspaceSettings
         expect(yield* source.corpusOf(notesLoom)).toEqual([])
+        yield* source.rereadRelations(workspace)
+        expect(yield* Ref.get(asked)).toEqual([])
         yield* settings.manifest(workspace)
         yield* settings.manifest(workspace)
         expect(yield* Ref.get(asked)).toEqual([workspace])
@@ -1451,7 +1573,7 @@ describe("the host's source", () => {
         const refused = yield* Effect.flip(source.keepRelations(notesLoom, []))
         expect(refused).toBeInstanceOf(StorageTakesNoWrite)
         expect(refused.workspace).toBe(memory.workspace('second'))
-        expect(source.savedAt(notesLoom)).toEqual(Option.none())
+        expect(source.savedAt).toEqual(Option.none())
         expect((yield* source.placesOf([notesLoom]))(notesLoom, 'src/notes.ts')).toBe(
           'src/notes.ts',
         )
@@ -1475,6 +1597,23 @@ describe("the host's source", () => {
     expect(refused.path).toBe(workspace)
   })
 
+  it('refuses a loom keyed otherwise than an editor names it', async () => {
+    const workspace = `${address}/misnamed`
+    const held = heldIn(workspace, {
+      manifest: manifestOf('python'),
+      looms: { [`${workspace}/corpus/My notes.loom`]: notes },
+    })
+    const refused = await Effect.runPromise(
+      WorkspaceSource.pipe(
+        Effect.flatMap((source) => Effect.flip(source.open(workspace))),
+        Effect.provide(InMemorySource(address, held)),
+      ),
+    )
+    expect(refused).toBeInstanceOf(ReadError)
+    expect(refused.path).toBe(workspace)
+    expect(String(refused.cause)).toContain(`as \`${workspace}/corpus/My%20notes.loom\``)
+  })
+
   it('names a workspace one step beneath an address, and nothing else', () => {
     const rule = beneath(`${address}/`)
     expect(rule.workspaceOf(`${address}/42/corpus/book.loom`)).toEqual(
@@ -1485,11 +1624,19 @@ describe("the host's source", () => {
     expect(rule.workspaceOf(`${address}//book.loom`)).toEqual(Option.none())
     expect(rule.workspaceOf('memory:/booksellers/42')).toEqual(Option.none())
   })
+
+  it('writes an address as an editor writes it', () => {
+    const rule = beneath('mem://Shelf/books/')
+    const loom = rule.locationOf('mem://Shelf/books/42/My chapter.loom')
+    expect(loom).toBe('mem://shelf/books/42/My%20chapter.loom')
+    expect(rule.workspaceOf(loom)).toEqual(Option.some('mem://shelf/books/42'))
+    expect(rule.addressOf(loom)).toBe(loom)
+  })
 })
 
 ## What the source cases draw on
 
-The cases draw on Bun's test runner, and on Node to keep the folders. Effect builds the layers, runs each case, and holds the in-memory workspaces in a `Ref`. The manifest's module gives the `WorkspaceManifest` type and `manifestText`, which writes a manifest as a file holds it. The folder source and its settings come from their modules, and the contract gives the host's source, its storage in memory, the rule `beneath`, the `WorkspaceData` and the `HostStorage` it reads, and the refusal `StorageTakesNoWrite`. The settings' service comes from its own module, the corpus model names a loom by a `Location`, and the reading of a loom gives the `ReadError` a misfit fails with.
+The cases draw on Bun's test runner, and on Node to keep the folders. Effect builds the layers, runs each case, and holds the in-memory workspaces in a `Ref`. The `URI` class parses an address as an editor sends it, and the relations' module gives the shape of a kept relation. The manifest's module gives the `WorkspaceManifest` type and `manifestText`, which writes a manifest as a file holds it. The folder source and its settings come from their modules, and the contract gives the host's source, its storage in memory, the rule `beneath`, the `WorkspaceData` and the `HostStorage` it reads, and the refusal `StorageTakesNoWrite`. The settings' service comes from its own module, the corpus model names a loom by a `Location`, and the reading of a loom gives the `ReadError` a misfit fails with.
 
 =>
 
@@ -1497,9 +1644,11 @@ import { describe, expect, it } from 'bun:test'
 import { Effect, Layer, Option, Ref } from 'effect'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
+import { URI } from 'vscode-uri'
 import { manifestText, type WorkspaceManifest } from '@athrio/loom-config/WorkspaceManifest'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
+import { type KeptRelation } from '../src/ast/Relations'
 import { FileSystemSettings } from '../src/FileSystemSettings'
 import { FileSystemSource } from '../src/FileSystemSource'
 import {

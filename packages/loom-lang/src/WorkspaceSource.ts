@@ -41,7 +41,7 @@ export interface WorkspaceSourceApi {
   readonly read: (loom: Location) => Effect.Effect<string, ReadError>
   readonly corpusOf: (loom: Location) => Effect.Effect<ReadonlyArray<Location>>
   readonly workspaceOf: (loom: Location) => Option.Option<Location>
-  readonly savedAt: (loom: Location) => Option.Option<number>
+  readonly savedAt: Option.Option<(loom: Location) => Option.Option<number>>
   readonly placesOf: (looms: ReadonlyArray<Location>) => Effect.Effect<PlaceOf>
   readonly locationOf: (uri: URI) => Location
   readonly uriOf: (loom: Location) => URI
@@ -56,6 +56,7 @@ export interface WorkspaceSourceApi {
     loom: Location,
     relations: ReadonlyArray<KeptRelation>,
   ) => Option.Option<KeptFile>
+  readonly rereadRelations: (workspace: Location) => Effect.Effect<void, ReadError>
 }
 
 export class WorkspaceSource extends Context.Service<WorkspaceSource>()('WorkspaceSource', {
@@ -95,12 +96,14 @@ const firstStepBeneath = (storage: string, location: Location): Option.Option<st
       )
     : Option.none()
 
+const canonical = (address: string): Location => URI.parse(address).toString()
+
 export const beneath = (address: string): LocationRule => {
-  const storage = address.replace(/\/+$/, '')
+  const storage = canonical(address).replace(/\/+$/, '')
   return {
     workspaceOf: (location) =>
       Option.map(firstStepBeneath(storage, location), (step) => `${storage}/${step}`),
-    locationOf: (address) => address,
+    locationOf: canonical,
     addressOf: (loom) => loom,
   }
 }
@@ -160,6 +163,29 @@ const workspaceOfData = (location: Location, data: WorkspaceData): Effect.Effect
     ),
   )
 
+const locationThrough = (rule: LocationRule, uri: URI): Location => rule.locationOf(uri.toString())
+
+const uriThrough = (rule: LocationRule, loom: Location): URI => URI.parse(rule.addressOf(loom))
+
+const misnamedIn = (rule: LocationRule, opened: Workspace): ReadonlyArray<Location> =>
+  Array.dedupe([...opened.looms.keys(), ...opened.relations.map((relation) => relation.loom)]).filter(
+    (loom) => locationThrough(rule, uriThrough(rule, loom)) !== loom,
+  )
+
+const namedWhole = (rule: LocationRule, opened: Workspace): Effect.Effect<Workspace, ReadError> =>
+  Array.match(misnamedIn(rule, opened), {
+    onEmpty: () => Effect.succeed(opened),
+    onNonEmpty: (misnamed) =>
+      Effect.fail(
+        new ReadError({
+          path: opened.location,
+          cause: `Key each loom by the location an editor's address for it gives: ${misnamed
+            .map((loom) => `key \`${loom}\` as \`${locationThrough(rule, uriThrough(rule, loom))}\``)
+            .join(', ')}.`,
+        }),
+      ),
+  })
+
 const openedSource = (
   storage: HostStorage,
   rule: LocationRule,
@@ -170,10 +196,14 @@ const openedSource = (
       const workspaces = yield* OpenedWorkspaces
       const keptOf = (loom: Location): Effect.Effect<Option.Option<OpenedWorkspace>> =>
         workspaces.keptOf(recordOf(rule, loom))
+      const fetched = (workspace: Location): Effect.Effect<Workspace, ReadError> =>
+        storage.open(workspace).pipe(
+          Effect.flatMap((data) => workspaceOfData(workspace, data)),
+          Effect.flatMap((opened) => namedWhole(rule, opened)),
+        )
       const source: WorkspaceSourceApi = {
         open: (workspace) =>
-          storage.open(workspace).pipe(
-            Effect.flatMap((data) => workspaceOfData(workspace, data)),
+          fetched(workspace).pipe(
             Effect.tap((opened) =>
               workspaces.keep(recordOf(rule, workspace), {
                 looms: Array.fromIterable(opened.looms.keys()),
@@ -193,10 +223,10 @@ const openedSource = (
             ),
           ),
         workspaceOf: rule.workspaceOf,
-        savedAt: () => Option.none(),
+        savedAt: Option.none(),
         placesOf: () => Effect.succeed((_loom, sink) => sink),
-        locationOf: (uri) => rule.locationOf(uri.toString()),
-        uriOf: (loom) => URI.parse(rule.addressOf(loom)),
+        locationOf: (uri) => locationThrough(rule, uri),
+        uriOf: (loom) => uriThrough(rule, loom),
         relist: (loom, held) =>
           workspaces.update(recordOf(rule, loom), (kept) => ({
             ...kept,
@@ -215,6 +245,23 @@ const openedSource = (
         keepRelations: (loom) =>
           Effect.fail(new StorageTakesNoWrite({ workspace: recordOf(rule, loom) })),
         relationsFileOf: () => Option.none(),
+        rereadRelations: (workspace) =>
+          keptOf(workspace).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.void,
+                onSome: () =>
+                  fetched(workspace).pipe(
+                    Effect.flatMap((opened) =>
+                      workspaces.update(recordOf(rule, workspace), (kept) => ({
+                        ...kept,
+                        relations: opened.relations,
+                      })),
+                    ),
+                  ),
+              }),
+            ),
+          ),
       }
       return source
     }),
