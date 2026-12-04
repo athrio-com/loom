@@ -59,11 +59,9 @@ export interface WorkspaceSourceApi {
   readonly rereadRelations: (workspace: Location) => Effect.Effect<void, ReadError>
 }
 
-export class WorkspaceSource extends Context.Service<WorkspaceSource>()('WorkspaceSource', {
-  make: Effect.die('WorkspaceSource must be provided by a host') as Effect.Effect<WorkspaceSourceApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-}
+export class WorkspaceSource extends Context.Service<WorkspaceSource, WorkspaceSourceApi>()(
+  'WorkspaceSource',
+) {}
 
 export interface WorkspaceData {
   readonly manifest?: unknown

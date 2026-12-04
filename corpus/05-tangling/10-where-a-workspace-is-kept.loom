@@ -84,15 +84,13 @@ export interface WorkspaceSourceApi {
 
 ~
 
-`WorkspaceSource` takes the shape of the `FrameQuery` and `Composition` capabilities in Part VII's chapter "The service contract". Its own layer dies, because only a host can say where looms are kept.
+`WorkspaceSource` is a service a host provides, like the `FrameQuery` and `Composition` capabilities in Part VII's chapter "The service contract". It declares its shape alone, because only a host can say where looms are kept. Each source carries a layer of its own, as the sections below describe, and the service itself carries none. A layer of the service's own could only fail once the server had started. Without one, a host that provides no source fails to compile where it runs the server.
 
 =>
 
-export class WorkspaceSource extends Context.Service<WorkspaceSource>()('WorkspaceSource', {
-  make: Effect.die('WorkspaceSource must be provided by a host') as Effect.Effect<WorkspaceSourceApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-}
+export class WorkspaceSource extends Context.Service<WorkspaceSource, WorkspaceSourceApi>()(
+  'WorkspaceSource',
+) {}
 
 ~
 

@@ -47,7 +47,7 @@ The `TypeScriptCompilers` service builds the capability. Its `sdkFor` method tak
 
 The `none` layer provides no compiler. The capability it gives refuses both kinds with the failure `TypeScriptNotProvided`, which the chapter "The failure catalog" words. A host that provides no compiler usually loads no TypeScript service either, so nothing asks. A TypeScript service that asks anyway reports the refusal in the catalog's words, through `inWords`.
 
-The service's own layer dies, as the `WorkspaceSource` service's layer does, because only a host can say which compilers it has.
+The service declares its shape alone, as the `WorkspaceSource` service does, because only a host can say which compilers it has.
 
 =>
 
@@ -68,14 +68,10 @@ const noCompilers: TypescriptSdkApi = {
   },
 }
 
-export class TypeScriptCompilers extends Context.Service<TypeScriptCompilers>()(
-  'TypeScriptCompilers',
-  {
-    make: Effect.die('TypeScriptCompilers must be provided by a host') as Effect.Effect<TypeScriptCompilersApi>,
-  },
-) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class TypeScriptCompilers extends Context.Service<
+  TypeScriptCompilers,
+  TypeScriptCompilersApi
+>()('TypeScriptCompilers') {
   static readonly none = Layer.succeed(this, { sdkFor: () => Effect.succeed(noCompilers) })
 }
 
@@ -85,7 +81,7 @@ A workspace's manifest names the languages its looms use, and a language service
 
 A program on a machine loads the rest from the workspace's store, through the `LanguageServicesFromStore` layer of that chapter. The `builtIn` layer gives the two built-in services alone, so it loads nothing and runs anywhere. A workspace that activates another language, such as TypeScript, then has its sections warned as unserved, as a workspace is when its store holds no service for a language it activates.
 
-The service's own layer dies, since only a host knows where its services come from.
+The service declares its shape alone, since only a host knows where its services come from.
 
 =>
 
@@ -93,11 +89,9 @@ export interface LanguageServicesApi {
   readonly servicesOf: ServicesOf
 }
 
-export class LanguageServices extends Context.Service<LanguageServices>()('LanguageServices', {
-  make: Effect.die('LanguageServices must be provided by a host') as Effect.Effect<LanguageServicesApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class LanguageServices extends Context.Service<LanguageServices, LanguageServicesApi>()(
+  'LanguageServices',
+) {
   static readonly builtIn = Layer.succeed(this, {
     servicesOf: () => Effect.succeed([LoomLanguage, ProseLanguage]),
   })
@@ -109,7 +103,7 @@ The server reaches two things that no source gives it. The first is a file a lan
 
 The second is the folder the server serves when an editor names no folder at all. A program on a machine serves the folder it runs in. A page runs in no folder, so a server in a page has nothing to fall back to.
 
-The `ServerFiles` service decides both. Its `serverOver` method builds Volar's server over a connection. Its `fallbackFolder` names the folder to serve when the editor names none, or nothing.
+The `ServerFiles` service decides both. Its `serverOver` method builds Volar's server over a connection. Its `fallbackFolder` names the folder to serve when the editor names none, or nothing. The service declares its shape alone, as the `WorkspaceSource` service does, since only a host knows what its server may reach.
 
 The `none` layer gives neither. It builds Volar's server with no file system at all, through Volar's `createServerBase`, so the server never reads a file and never fetches an address. Volar's server then needs only a way to run a callback after the current one, and a timer gives that. The layer names no fallback folder, so an editor that names no folder is refused as it connects, with the failure `NoWorkspaceNamed` of the chapter "The language server".
 
@@ -120,11 +114,7 @@ export interface ServerFilesApi {
   readonly fallbackFolder: Option.Option<Location>
 }
 
-export class ServerFiles extends Context.Service<ServerFiles>()('ServerFiles', {
-  make: Effect.die('ServerFiles must be provided by a host') as Effect.Effect<ServerFilesApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class ServerFiles extends Context.Service<ServerFiles, ServerFilesApi>()('ServerFiles') {
   static readonly none = Layer.succeed(this, {
     serverOver: (connection) =>
       createServerBase(connection, {

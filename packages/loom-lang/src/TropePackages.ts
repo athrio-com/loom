@@ -128,11 +128,7 @@ const carriedShelf = (carried: CarriedTropes): TropeShelfApi => ({
   },
 })
 
-export class TropeShelf extends Context.Service<TropeShelf>()('TropeShelf', {
-  make: Effect.die('TropeShelf must be provided by a host') as Effect.Effect<TropeShelfApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class TropeShelf extends Context.Service<TropeShelf, TropeShelfApi>()('TropeShelf') {
   static readonly none = Layer.succeed(this, {
     installed: () => ({ key: '', looms: Effect.succeed(new Map()) }),
   })

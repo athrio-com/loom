@@ -38,14 +38,10 @@ const noCompilers: TypescriptSdkApi = {
   },
 }
 
-export class TypeScriptCompilers extends Context.Service<TypeScriptCompilers>()(
-  'TypeScriptCompilers',
-  {
-    make: Effect.die('TypeScriptCompilers must be provided by a host') as Effect.Effect<TypeScriptCompilersApi>,
-  },
-) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class TypeScriptCompilers extends Context.Service<
+  TypeScriptCompilers,
+  TypeScriptCompilersApi
+>()('TypeScriptCompilers') {
   static readonly none = Layer.succeed(this, { sdkFor: () => Effect.succeed(noCompilers) })
 }
 
@@ -53,11 +49,9 @@ export interface LanguageServicesApi {
   readonly servicesOf: ServicesOf
 }
 
-export class LanguageServices extends Context.Service<LanguageServices>()('LanguageServices', {
-  make: Effect.die('LanguageServices must be provided by a host') as Effect.Effect<LanguageServicesApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class LanguageServices extends Context.Service<LanguageServices, LanguageServicesApi>()(
+  'LanguageServices',
+) {
   static readonly builtIn = Layer.succeed(this, {
     servicesOf: () => Effect.succeed([LoomLanguage, ProseLanguage]),
   })
@@ -68,11 +62,7 @@ export interface ServerFilesApi {
   readonly fallbackFolder: Option.Option<Location>
 }
 
-export class ServerFiles extends Context.Service<ServerFiles>()('ServerFiles', {
-  make: Effect.die('ServerFiles must be provided by a host') as Effect.Effect<ServerFilesApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class ServerFiles extends Context.Service<ServerFiles, ServerFilesApi>()('ServerFiles') {
   static readonly none = Layer.succeed(this, {
     serverOver: (connection) =>
       createServerBase(connection, {

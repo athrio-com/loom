@@ -20,11 +20,9 @@ export interface LoomDiskCacheApi {
   readonly keep: (saved: Source, settings: BuildSettings, built: Built) => Effect.Effect<void>
 }
 
-export class LoomDiskCache extends Context.Service<LoomDiskCache>()('LoomDiskCache', {
-  make: Effect.die('LoomDiskCache must be provided by an environment') as Effect.Effect<LoomDiskCacheApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class LoomDiskCache extends Context.Service<LoomDiskCache, LoomDiskCacheApi>()(
+  'LoomDiskCache',
+) {
   static readonly none = Layer.succeed(this, {
     recalled: () => Effect.succeed(Option.none<Built>()),
     keep: () => Effect.void,

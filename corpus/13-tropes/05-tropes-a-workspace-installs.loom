@@ -129,7 +129,7 @@ export class TropePackages extends Context.Service<TropePackages>()('TropePackag
 
 ## The shelf a host provides
 
-A host provides the `TropeShelf` service, as the chapter "What a host provides" describes. The service's own layer dies, because only a host knows where its tropes are kept.
+A host provides the `TropeShelf` service, as the chapter "What a host provides" describes. The service declares its shape alone, because only a host knows where its tropes are kept.
 
 Loom gives a host two shelves that read no disk. The `none` layer holds no trope, so every box of a kind no book declares stays a fault. The `carried` layer holds the tropes a host carries in memory, such as an application that ships the package of Loom's tropes inside its own build. A host hands it `CarriedTropes`: the looms of each trope by name, under the trope's id. The shelf gives only the tropes the workspace installs, each loom under the location `trope:<id>/<name>`, and its key names those tropes. The store's layer of the next section reads them from a disk instead.
 
@@ -157,11 +157,7 @@ const carriedShelf = (carried: CarriedTropes): TropeShelfApi => ({
   },
 })
 
-export class TropeShelf extends Context.Service<TropeShelf>()('TropeShelf', {
-  make: Effect.die('TropeShelf must be provided by a host') as Effect.Effect<TropeShelfApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class TropeShelf extends Context.Service<TropeShelf, TropeShelfApi>()('TropeShelf') {
   static readonly none = Layer.succeed(this, {
     installed: () => ({ key: '', looms: Effect.succeed(new Map()) }),
   })
