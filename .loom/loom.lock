@@ -141,6 +141,7 @@
     "packages/loom-lang/test/page-host/HostedServers.ts",
     "packages/loom-lang/test/page-host/check.ts",
     "packages/loom-lang/test/page-host/host.ts",
+    "packages/loom-lang/test/page-host/machine-host.ts",
     "packages/loom-lang/test/page-host/machine.ts",
     "packages/loom-lang/test/page-host/page.ts",
     "packages/loom-lang/test/page-host/scenario.ts",

@@ -210,17 +210,47 @@ A host that starts Loom in a process of its own speaks to it over standard input
 
 Each function makes its connection with the options the server hands it. The options end the connection when the server ends, as the section "The program" of the chapter "The language server" describes. Volar's own `createConnection` takes neither options nor streams. So both connections come from the protocol's own library, with every feature the library proposes, as Volar's has.
 
-Either connection keeps the hooks the protocol's library gives a process. It ends the process when the editor exits, when the editor closes the server's input, and when the editor's own process dies. It also sends whatever the program writes to the console to the editor's log, so no stray line breaks the protocol. One process serves one editor, so these hooks never reach a second server.
+Either connection keeps the hooks the protocol's library gives a process. It ends the process when the editor exits, and when the editor's own process dies, if the editor names that process. A connection over standard input also ends the process when the editor closes that input. One process serves one editor, so these hooks never reach a second server.
+
+A program on a machine writes to its console over standard output and standard error. Standard output may carry the protocol, and a line written there breaks it. The protocol's library sends the console to the editor's log only when it reads `--stdio` from the command line itself. Even then it leaves some ways of writing, such as `console.info`, on standard output. So each function gives the process a console of its own, through `withConsoleSent`, whatever the channel.
+
+The function `consoleOver` builds that console with Node's `Console`, over two streams that end in the editor's log. The function `editorLog` of the chapter "The language server" writes to that log. Node's console writes each call as one piece of text, so `linesTo` sends each piece as one line, without its last line break. What the console would write to standard output arrives as plain lines of the log, and what it would write to standard error arrives as errors. Node writes a warning and a piece of information to those same two streams, so the console sends them straight to the log instead, each with its own type. Node's own `format` gives their words, as it does for Node's console. The function `withConsoleSent` copies the methods of that console onto the process's own, so code that already holds the process's console writes to the editor's log as well.
+
+=>
+
+const linesTo = (send: (line: string) => void): Writable =>
+  new Writable({
+    write: (text: Buffer, _encoding, written) => {
+      send(text.toString().replace(/\n$/, ''))
+      written()
+    },
+  })
+
+const consoleOver = (connection: Connection): Console => {
+  const log = editorLog(connection)
+  return {
+    ...new Console({ stdout: linesTo(log(MessageType.Log)), stderr: linesTo(log(MessageType.Error)) }),
+    info: (...said: ReadonlyArray<unknown>) => log(MessageType.Info)(format(...said)),
+    warn: (...said: ReadonlyArray<unknown>) => log(MessageType.Warning)(format(...said)),
+  }
+}
+
+const withConsoleSent = (connection: Connection): Connection => {
+  Object.assign(console, consoleOver(connection))
+  return connection
+}
+
+~
 
 The effect `serveOnMachine` is the whole program on a machine. It serves over the connection its command line names, with the machine kit, and keeps the server's scope open until the process ends. The `loom lsp` command runs it, and so does the entry the VS Code extension bundles, as the section "The run-on-import entry" of the chapter "The language server" describes.
 
 =>
 
 export const connectionFromCommandLine = (options: ConnectionOptions): Connection =>
-  connectionOver(ProposedFeatures.all, options)
+  withConsoleSent(connectionOver(ProposedFeatures.all, options))
 
 export const connectionOverStdio = (options: ConnectionOptions): Connection =>
-  connectionOver(ProposedFeatures.all, process.stdin, process.stdout, options)
+  withConsoleSent(connectionOver(ProposedFeatures.all, process.stdin, process.stdout, options))
 
 export const serveOnMachine: Effect.Effect<never> = serve(connectionFromCommandLine).pipe(
   Effect.andThen(Effect.never),
@@ -230,16 +260,23 @@ export const serveOnMachine: Effect.Effect<never> = serve(connectionFromCommandL
 
 ## What the machine kit draws on
 
-Effect gives the layers and the effect. Volar's toolkit for Node gives the server that reads the disk, and the types of a connection and of its options. The protocol's library for Node makes both connections, with the features it proposes. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
+Effect gives the layers and the effect. Node gives the class of a console, a stream that hands on what it is written, and the `format` its console writes words with. Volar's toolkit for Node gives the server that reads the disk, and the types of a connection and of its options. The protocol's library for Node makes both connections, with the features it proposes, and names the types of a line of the editor's log. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server and the editor's log it writes to, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
 
 =>
 
 import { Effect, Layer, Option } from 'effect'
+import { Console } from 'node:console'
+import { Writable } from 'node:stream'
+import { format } from 'node:util'
 import { type Connection, type ConnectionOptions, createServer } from '@volar/language-server/node'
-import { createConnection as connectionOver, ProposedFeatures } from 'vscode-languageserver/node'
+import {
+  createConnection as connectionOver,
+  MessageType,
+  ProposedFeatures,
+} from 'vscode-languageserver/node'
 import { LoomConfig } from '@athrio/loom-config/LoomConfig'
 import { ServerFiles, type ServerFilesApi } from './HostServices'
-import { serve } from './LoomServer'
+import { editorLog, serve } from './LoomServer'
 import { FileSystemEnvironment } from './FileSystemSource'
 import { TropeShelfFromStore } from './TropeShelfFromStore'
 import { MachineTypeScript } from './MachineTypeScript'
@@ -259,7 +296,7 @@ A browser page hosts its servers in a worker, a thread of the page's own, which 
 
 A page has no machine behind it, so four of the seven services have nothing to read. The `PageKit` layer provides those four: the `builtIn` language services, no TypeScript compilers, no files, and the build cache that keeps nothing, `LoomDiskCache.none`. The page's host provides the other three itself. It provides a source and its settings over the workspaces it keeps, as the section "A source over a host's storage" of the chapter "Where a workspace is kept" describes. It provides the tropes it carries, through the `carried` layer of the `TropeShelf` service.
 
-An editor in a page speaks to its server over a `MessagePort`, one end of a channel between two threads of a page. The function `connectionOverPort` makes the connection over such a port, through the reader and the writer the protocol's library gives a browser, with the options the server hands it. It adds no hook of any kind. So a worker may host one server for each port, and close each server apart from the rest.
+An editor in a page speaks to its server over a `MessagePort`, one end of a channel between two threads of a page. The function `connectionOverPort` makes the connection over such a port, through the reader and the writer the protocol's library gives a browser, with the options the server hands it. It adds no hook of any kind. So a worker may host one server for each port, and close each server apart from the rest. The worker keeps its console, since that console belongs to none of the servers it hosts. Whatever a server logs still reaches its own editor's log, over its own connection.
 
 =>
 
@@ -1492,7 +1529,7 @@ import type { Served } from './HostedServers'
 
 ## What the machine answers
 
-The function `answersFrom` puts the questions of `answersOf` to a server on a machine, which a command starts. It writes the `book` workspace into a fresh folder through `keptOnDisk`, starts the server in that folder, greets it with the workspace's folder, and asks. Whatever the server writes to its error stream reaches the test's own. The function `machineAnswers` starts the server from Loom's source over standard input and output, as `loom lsp` starts it.
+The function `answersFrom` puts the questions of `answersOf` to a server on a machine, which a command starts. It writes the `book` workspace into a fresh folder through `keptOnDisk`, starts the server in that folder, greets it with the workspace's folder, and asks. Whatever the server writes to its error stream reaches the test's own. The command `lspCommand` starts the server from Loom's source over standard input and output, as `loom lsp` starts it, and the function `machineAnswers` asks that server.
 
 The server on a machine names each loom by the address of its file, and the reference host names it by its location in memory. So `keptInMemory` writes each answer as the reference host would name the same loom: wherever the folder appears, by its address or by its path, `address` takes its place. The address of a piece of embedded code carries the loom's address encoded twice, through `twiceEncoded`, and there `address` takes the folder's place encoded the same way. Every other part of an answer must match as it stands.
 
@@ -1542,19 +1579,149 @@ export const answersFrom = async (
   }
 }
 
-export const machineAnswers = (): Promise<Answers> =>
-  answersFrom([process.execPath, serverEntry, '--stdio'])
+export const lspCommand: readonly [string, ...ReadonlyArray<string>] = [
+  process.execPath,
+  serverEntry,
+  '--stdio',
+]
 
-## What the machine's answers draw on
+export const machineAnswers = (): Promise<Answers> => answersFrom(lspCommand)
 
-Node gives the child process, the files, the folder for temporary files, and the conversion between a path and its address. The protocol's library for Node gives the connection over a process's input and output, and the `yaml` package writes the configuration. The questions and the workspace come from their module.
+## What a machine writes to its editor
+
+A server on a machine speaks to its editor over standard output. The editor reads every byte there as part of a message, so a line that anything else writes there breaks the stream. The editor then loses the messages after that line. The function `heardFrom` starts a server the way `answersFrom` does, and records what the server writes, so a case can tell whether the stream holds messages alone.
+
+The function writes `rubyBook` into a fresh folder through `keptOnDisk`. That workspace is the `book` workspace with Ruby activated and its package never installed, so the server warns as it loads the workspace's languages. The function starts the server with the command it is handed, and greets it through `greeted`. It then waits, through `logsHeard`, until the editor's log holds every line in `wanted`, as `heardAll` tells, or until fifteen seconds pass. The function gives what it heard as a `Heard` value.
+
+The editor's end of the connection reads the server's output through `recordedInto`, which keeps a copy of every byte in `stream`. The protocol frames each message with a header that gives the message's length in bytes. The function `framesIn` reads the copy as such frames. It gives the messages when every byte belongs to one, and nothing when a byte belongs to none. It finds each header itself, and `framedFrom` reads the message after it, through `messageIn`, then the frames that follow. The copy may end partway through a message that is still arriving. The function `arriving` tells the start of such a frame from a stray line, so `framesIn` leaves that message out and does not fail.
+
+The function `logsIn` keeps the messages that carry a line for the editor's log, each a `LogLine` with its type and its words. The function `logsSoFar` reads those lines from the copy as it stands. The command `stdioHostCommand` starts the host that the section "A host that writes to its console" gives.
 
 =>
 
+const machineHost = fileURLToPath(new URL('./machine-host.ts', import.meta.url))
+
+export const stdioHostCommand: readonly [string, ...ReadonlyArray<string>] = [
+  process.execPath,
+  machineHost,
+]
+
+const rubyBook: Kept = { ...book, manifest: { corpus: 'corpus', languages: { ruby: {} } } }
+
+const recordedInto = (stream: Ref.Ref<Buffer>): Transform =>
+  new Transform({
+    transform: (chunk: Buffer, _encoding, passed) => {
+      Effect.runSync(Ref.update(stream, (bytes) => Buffer.concat([bytes, chunk])))
+      passed(null, chunk)
+    },
+  })
+
+const header = /^Content-Length: (\d+)\r\n\r\n/
+
+const arriving = (text: string): boolean =>
+  'Content-Length: '.startsWith(text) || /^Content-Length: \d+(\r(\n\r?)?)?$/.test(text)
+
+const messageIn = Option.liftThrowable((body: string): unknown => JSON.parse(body))
+
+export const framesIn = (stream: Buffer): Option.Option<ReadonlyArray<unknown>> =>
+  Option.match(Option.fromNullishOr(header.exec(stream.toString('latin1'))), {
+    onNone: () => (arriving(stream.toString('latin1')) ? Option.some([]) : Option.none()),
+    onSome: ([head, length]) => framedFrom(stream, head.length, head.length + Number(length)),
+  })
+
+const framedFrom = (
+  stream: Buffer,
+  start: number,
+  end: number,
+): Option.Option<ReadonlyArray<unknown>> =>
+  stream.length < end
+    ? Option.some([])
+    : Option.flatMap(messageIn(stream.subarray(start, end).toString()), (message) =>
+        Option.map(framesIn(stream.subarray(end)), (rest) => [message, ...rest]),
+      )
+
+const LogLineSchema = Schema.Struct({ type: Schema.Number, message: Schema.String })
+
+export type LogLine = typeof LogLineSchema.Type
+
+const logMessageOf = Schema.decodeUnknownOption(
+  Schema.Struct({ method: Schema.Literal('window/logMessage'), params: LogLineSchema }),
+)
+
+const logsIn = (messages: ReadonlyArray<unknown>): ReadonlyArray<LogLine> =>
+  Array.getSomes(messages.map((message) => logMessageOf(message))).map(({ params }) => params)
+
+const heardAll =
+  (wanted: ReadonlyArray<LogLine>) =>
+  (logs: ReadonlyArray<LogLine>): boolean =>
+    wanted.every((line) =>
+      logs.some((log) => log.type === line.type && log.message === line.message),
+    )
+
+const logsSoFar = (stream: Ref.Ref<Buffer>): Effect.Effect<ReadonlyArray<LogLine>> =>
+  Ref.get(stream).pipe(
+    Effect.map((bytes) => Option.match(framesIn(bytes), { onNone: () => [], onSome: logsIn })),
+  )
+
+const logsHeard = (
+  stream: Ref.Ref<Buffer>,
+  wanted: ReadonlyArray<LogLine>,
+): Effect.Effect<ReadonlyArray<LogLine>> =>
+  logsSoFar(stream).pipe(
+    Effect.repeat({ until: heardAll(wanted), schedule: Schedule.spaced('50 millis') }),
+    Effect.timeoutOption('15 seconds'),
+    Effect.andThen(logsSoFar(stream)),
+  )
+
+export interface Heard {
+  readonly parsed: boolean
+  readonly logs: ReadonlyArray<LogLine>
+}
+
+export const heardFrom = (
+  command: readonly [string, ...ReadonlyArray<string>],
+  wanted: ReadonlyArray<LogLine>,
+): Effect.Effect<Heard, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const folder = yield* Effect.acquireRelease(
+      Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), 'loom-machine-')))),
+      (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true })),
+    )
+    yield* Effect.sync(() => keptOnDisk(folder, 'book', rubyBook))
+    const [program, ...args] = command
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() => spawn(program, args, { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] })),
+      (child) => Effect.sync(() => child.kill()),
+    )
+    const stream = yield* Ref.make<Buffer>(Buffer.alloc(0))
+    const connection = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        createMessageConnection(
+          new StreamMessageReader(child.stdout.pipe(recordedInto(stream))),
+          new StreamMessageWriter(child.stdin),
+        ),
+      ),
+      (connection) => Effect.sync(() => connection.dispose()),
+    )
+    yield* Effect.promise(() =>
+      greeted(connection, [{ uri: pathToFileURL(join(folder, 'book')).href, name: 'book' }]),
+    ).pipe(Effect.timeoutOption('15 seconds'))
+    const logs = yield* logsHeard(stream, wanted)
+    return { parsed: Option.isSome(framesIn(yield* Ref.get(stream))), logs }
+  })
+
+## What the machine's module draws on
+
+Node gives the child process, the files, the folder for temporary files, the conversion between a path and its address, and a stream that passes bytes on as it reads them. Effect gives the effects, the references, the scopes, the schedule a wait repeats on, `Option` and `Array`, and the schema that reads a line of the editor's log. The protocol's library for Node gives the connection over a process's input and output, and the `yaml` package writes the configuration. The questions and the workspace come from their module.
+
+=>
+
+import { Array, Effect, Option, Ref, Schedule, Schema, type Scope } from 'effect'
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { Transform } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   createMessageConnection,
@@ -1568,9 +1735,31 @@ import { address, type Answers, answersOf, book, greeted, type Kept } from './sc
 
 =>
 
-::[What the machine's answers draw on]
+::[What the machine's module draws on]
 
 ::[What the machine answers]
+
+::[What a machine writes to its editor]
+
+## A host that writes to its console
+
+A host that starts Loom in a process of its own runs a program of its own there. The module `machine-host.ts` is such a program, run from Loom's source. It serves standard input and output through `serveOverStdio`, with the machine kit. Once the server listens, the program writes a line to its console, as any program a host runs may.
+
+## The machine host's module [test/page-host/machine-host.ts]
+
+=>
+
+import { Console, Effect } from 'effect'
+import { MachineKit, serveOverStdio } from '../../src/Host'
+
+Effect.runFork(
+  serveOverStdio.pipe(
+    Effect.andThen(Console.log('The host has started its server')),
+    Effect.andThen(Effect.never),
+    Effect.scoped,
+    Effect.provide(MachineKit),
+  ),
+)
 
 ## The page's entry leans on nothing of Node
 
@@ -2079,6 +2268,51 @@ describe("the machine's entry as the package ships it", () => {
   )
 })
 
+## Standard output carries the protocol alone
+
+A server on a machine keeps standard output for the protocol. Whatever the server logs goes to the editor's log, as the section "Telling a failure" of the chapter "The language server" describes. Whatever the program writes to its console goes there too, as the section "The machine kit" describes. The cases start a server through `heardFrom`, in a workspace the server warns about.
+
+The first case starts the host that writes to its console, through `stdioHostCommand`. The second starts the server over its command line's `--stdio`, through `lspCommand`. Each expects a stream that parses as messages alone. Each expects the server's warning, `warned`, in the editor's log as a warning. The first also expects the host's own line, `hostSaid`, there as a plain line of the log.
+
+=>
+
+const warned: LogLine = {
+  type: MessageType.Warning,
+  message:
+    'The language ruby is activated, and @athrio/loom-service-ruby is not installed. Run `loom update ruby` to install it.',
+}
+
+const hostSaid: LogLine = { type: MessageType.Log, message: 'The host has started its server' }
+
+describe('a server on a machine', () => {
+  it.effect(
+    'writes nothing but messages to a host that serves standard input and output',
+    () =>
+      heardFrom(stdioHostCommand, [warned, hostSaid]).pipe(
+        Effect.map(({ parsed, logs }) => {
+          expect(parsed).toBe(true)
+          expect(logs).toContainEqual(warned)
+          expect(logs).toContainEqual(hostSaid)
+        }),
+        Effect.scoped,
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'writes nothing but messages over the standard output its command line names',
+    () =>
+      heardFrom(lspCommand, [warned]).pipe(
+        Effect.map(({ parsed, logs }) => {
+          expect(parsed).toBe(true)
+          expect(logs).toContainEqual(warned)
+        }),
+        Effect.scoped,
+      ),
+    60_000,
+  )
+})
+
 ## Two servers in one worker share nothing
 
 The scenario's last two servers share the worker and the workspace, and nothing else. The edited server finds an error in the first chapter, since its anchor names a section that the edited server's copy of the second chapter no longer holds. The unedited server finds none, since the edit never reached it. When the edited server closes, the unedited one stands as it stood: the same books, and the same errors.
@@ -2289,9 +2523,9 @@ describe('a closed server', () => {
 
 ## What the suite draws on
 
-Bun gives the cases, and `effectify` gives a case whose body is an effect. Effect gives the effects, the layers, the scopes, the references, the deferred value a case waits on, the streams, the schedule an effect repeats on and the scheduler's switch against pausing, with `Array`, `Option` and `Order` to read the answers. Node gives the files, the folder for temporary files, its paths and the resolution of a package, and TypeScript checks a host's code. The protocol's library for a browser gives the editor's end of a port, and the server's library gives the shape of what an editor declares about its workspace.
+Bun gives the cases, and `effectify` gives a case whose body is an effect. Effect gives the effects, the layers, the scopes, the references, the deferred value a case waits on, the streams, the schedule an effect repeats on and the scheduler's switch against pausing, with `Array`, `Option` and `Order` to read the answers. Node gives the files, the folder for temporary files, its paths and the resolution of a package, and TypeScript checks a host's code. The protocol's library for a browser gives the editor's end of a port. The server's library gives the shape of what an editor declares about its workspace, and its build for Node names the types a line of the editor's log may have.
 
-From this package come the bundle's reading and loading, the building of the entries and the files they ship, and the page's entry itself. The reference host's own modules give the page's side, the machine's answers from Loom's source and from any command, the workspaces and the questions.
+From this package come the bundle's reading and loading, the building of the entries and the files they ship, and the page's entry itself. The reference host's own modules give the page's side, the machine's answers and what a machine writes to its editor, the commands that start a server on a machine, the workspaces and the questions.
 
 =>
 
@@ -2331,6 +2565,7 @@ import {
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
 import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
+import { MessageType } from 'vscode-languageserver/node'
 import { loadedInPage, reachedIn } from './browser/bundle'
 import {
   bundledForPage,
@@ -2348,7 +2583,14 @@ import {
   type WorkspaceData,
 } from '../src/HostPage'
 import { servedBy } from './page-host/HostedServers'
-import { answersFrom, machineAnswers } from './page-host/machine'
+import {
+  answersFrom,
+  heardFrom,
+  type LogLine,
+  lspCommand,
+  machineAnswers,
+  stdioHostCommand,
+} from './page-host/machine'
 import {
   address,
   book,
@@ -2384,6 +2626,8 @@ const root = resolve(import.meta.dir, '../../..')
 ::[What storage does behind a server]
 
 ::[The machine's entry as the package ships it]
+
+::[Standard output carries the protocol alone]
 
 ::[Two servers in one worker share nothing]
 

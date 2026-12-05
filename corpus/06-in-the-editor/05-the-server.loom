@@ -14,11 +14,11 @@ Any editor that speaks the Language Server Protocol can start the server. VS Cod
 
 ## Imports
 
-The server is built from Volar's language-server toolkit. From the toolkit it takes the environment a language service runs in, and the types of a connection, the options a connection is made with, a server, a project, a service plugin, the parameters of an `initialize` request, the answer to it, a file the editor reports changed, and the language whose scripts a project projects. From the protocol the toolkit speaks it takes `FileChangeType`, which says whether a reported file was created, changed, or deleted, and `ResponseError` and `LSPErrorCodes`, which carry the answer to a request that failed, with the types of a workspace edit, a document's edit, and a file to create, which the answer to an edit takes. From Volar's language service it takes what a project is built from: `createLanguage`, which registers a project's scripts, `createUriMap`, which keys them, and `createLanguageService`, which runs the service plugins over them, with the types of a language service and of the snapshot a script holds.
+The server is built from Volar's language-server toolkit. From the toolkit it takes the environment a language service runs in, and the types of a connection, the options a connection is made with, a server, a project, a service plugin, the parameters of an `initialize` request, the answer to it, a file the editor reports changed, and the language whose scripts a project projects. From the protocol the toolkit speaks it takes `FileChangeType`, which says whether a reported file was created, changed, or deleted, and `ResponseError` and `LSPErrorCodes`, which carry the answer to a request that failed, with the types of a workspace edit, a document's edit, and a file to create, which the answer to an edit takes. It also takes `LogMessageNotification` and `MessageType`, which carry a line to the editor's log. From Volar's language service it takes what a project is built from: `createLanguage`, which registers a project's scripts, `createUriMap`, which keys them, and `createLanguageService`, which runs the service plugins over them, with the types of a language service and of the snapshot a script holds.
 
 It imports `LoomCompiler`, the projector and cache each server builds, with the `SummaryEdit` that keeps a chapter box in step, and `LoomFormatter`, which formats a file, with the `DocumentSource` they read through, and the two halves this module registers, `loomLanguagePlugin` and `loomServicePlugins`, with the `ServerRun` both run their effects through. The `LanguagePackages` and `TropePackages` services join the compiler in each server. From the workspace source come the `WorkspaceSource` service, which fetches a workspace's looms, and the `Workspace` its `open` method hands over. The chapter "What a host provides" gives the other services a host lends: the `ServerFiles`, the `TypeScriptCompilers`, and the `LanguageServices`, with `Hosted`, the type that names all seven. The type `TableOfContents` is what the server answers a request for a workspace's books with. The outline gives the `Outline`, the `Concepts`, and the `Types` the server answers with, the core's types, `coreTypes`, for a workspace with no place, and the failure `NoSuchLoom`. The edits give `LoomIntentSchema`, which reads an intent, with the failures an edit may meet, and the compiler gives the `EditAnswer` its verb `edit` answers with. The failure catalog gives `inWords`, a failure as an `Error` carrying its line.
 
-Effect's `Schema` reads the parameters of a request, `Option` carries a workspace that may not be there, and `Data` types the failure of a request. A `Result` holds what asking for a request gave, or what the asking threw. A `Cache` holds what the server builds for each workspace, a `Duration` says how long it keeps an entry, an `Exit` tells an entry that failed, and the `Array` module gathers across them. A `Semaphore` holds back a request while the server reprojects the open looms, and a `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. The `Scheduler` module keeps a fiber that builds from yielding. A `Scope` is how long a server lives, and its state tells whether it has begun to close. A `FiberSet` holds every fiber the server forks into the scope. A `Source` is what the compiler reads a loom's text through. The function `stringSnapshot` turns a loom's text into the snapshot a script holds. A `URI` is the address Volar names a document by, and the class parses the addresses the editor reports.
+Effect's `Schema` reads the parameters of a request, `Option` carries a workspace that may not be there, and `Data` types the failure of a request. A `Result` holds what asking for a request gave, or what the asking threw. A `Cache` holds what the server builds for each workspace, a `Duration` says how long it keeps an entry, an `Exit` tells an entry that failed, and the `Array` module gathers across them. A `Semaphore` holds back a request while the server reprojects the open looms, and a `Ref` holds the looms the editor has changed since the last request, and the text the editor last held for each open loom. The `Scheduler` module keeps a fiber that builds from yielding. A `Logger` sends on what the server logs, a `LogLevel` says how serious a log is, and the `Formatter` writes out a value a log holds. A `Scope` is how long a server lives, and its state tells whether it has begun to close. A `FiberSet` holds every fiber the server forks into the scope. A `Source` is what the compiler reads a loom's text through. The function `stringSnapshot` turns a loom's text into the snapshot a script holds. A `URI` is the address Volar names a document by, and the class parses the addresses the editor reports.
 
 =>
 
@@ -31,8 +31,10 @@ import {
   Effect,
   Exit,
   FiberSet,
+  Formatter,
   Layer,
   Logger,
+  type LogLevel,
   Match,
   Option,
   Schema,
@@ -57,7 +59,13 @@ import type {
   TextDocumentEdit,
   WorkspaceEdit,
 } from '@volar/language-server'
-import { FileChangeType, LSPErrorCodes, ResponseError } from '@volar/language-server/protocol'
+import {
+  FileChangeType,
+  LogMessageNotification,
+  LSPErrorCodes,
+  MessageType,
+  ResponseError,
+} from '@volar/language-server/protocol'
 import { createLanguageServiceEnvironment } from '@volar/language-server/lib/project/simpleProject'
 import {
   createLanguage,
@@ -115,8 +123,6 @@ The first way is the log. A step of the server's work that breaks must not stop 
 
 The second way is the answer to a request, and the third is a language's package. Each takes the failure as words. The catalog's `inWords` gives an `Error` that carries the line, for a promise that must reject with one.
 
-A step that meets a failure the server goes on after logs the error itself as a warning, as the loader does for a language's package that does not load. The logger `serverLogger` words such a message. It finds the failure with the catalog's function `failureIn` and hands Effect's own logger the failure's line in its place. Every other message goes through unchanged.
-
 Some failures the server tells no one. It asks Volar and the editor for things it never waits on: a refresh of what the editor shows, a watch on files, and a clearing of the diagnostics on screen. Each request gives a promise, and the promise may fail. The editor may refuse the request, and a message may fail to reach the editor at all. A failure that nothing handles is not harmless. Bun ends a worker over one, and a browser logs it. A request may also fail before it gives any promise. A send over a connection the editor has already closed throws at once, and would end the step that sent it. So the server hands every such request to `failureIgnored` as a function that asks for it. The function drops whatever failure the asking ends in, whether it throws or gives a promise that fails. The asking may give anything, because the protocol library types some requests as giving nothing, though each gives a promise.
 
 =>
@@ -128,15 +134,6 @@ const failureIgnored = (asking: () => unknown): void =>
     onFailure: () => undefined,
     onSuccess: (asked) => void Promise.resolve(asked).catch(() => undefined),
   })
-
-const serverLogger = Logger.make((logged: Logger.Options<unknown>) =>
-  Logger.defaultLogger.log(
-    Option.match(failureIn(failureWording)(logged.message), {
-      onNone: () => logged,
-      onSome: (failure) => ({ ...logged, message: [lineFor(failure)] }),
-    }),
-  ),
-)
 
 const told =
   (work: Work, subject: string) =>
@@ -151,6 +148,53 @@ const told =
           ),
           cause,
         )
+
+~
+
+A step that meets a failure the server goes on after logs the error itself as a warning, as the loader does for a language's package that does not load. Whatever the server logs goes to the editor's log, the lines an editor keeps for each server it runs. Each line there has a type: an error, a warning, a piece of information, or a plain line of the log.
+
+The function `editorLog` sends a line of a given type to the editor's log over a connection, as the protocol's notification `window/logMessage`. It hands the sending to `failureIgnored`, so a line that fails to reach the editor is dropped. The connection's own console sends the same notification, but it reports a failed send on the program's console. On a machine, the program's console writes to the editor's log too, as the chapter "What a host provides" describes. Each report of a failed send would then be one more send, which could fail in turn.
+
+The logger `loggerOver` sends everything the server logs to the editor's log of one connection. The table `logTypes` gives the type of line for each level Effect logs at, and `lineOfLog` gives the line itself. The function `messageWords` gives the words of a log's message. A message that holds a failure the catalog names reads as the failure's line, and the catalog's function `failureIn` finds that failure. Any other message reads as its parts, each a string already or written out by Effect's `Formatter`. A log may also carry a cause, as `told` logs one, and `causeWords` writes the cause out in full at the end of the line.
+
+=>
+
+export const editorLog =
+  (connection: Connection) =>
+  (type: MessageType) =>
+  (line: string): void =>
+    failureIgnored(() =>
+      connection.sendNotification(LogMessageNotification.type, { type, message: line }),
+    )
+
+const logTypes: Readonly<Record<LogLevel.LogLevel, MessageType>> = {
+  All: MessageType.Log,
+  Fatal: MessageType.Error,
+  Error: MessageType.Error,
+  Warn: MessageType.Warning,
+  Info: MessageType.Info,
+  Debug: MessageType.Log,
+  Trace: MessageType.Log,
+  None: MessageType.Log,
+}
+
+const messageWords = (message: unknown): ReadonlyArray<string> =>
+  Option.match(failureIn(failureWording)(message), {
+    onNone: () =>
+      Array.ensure(message).map((part) => (typeof part === 'string' ? part : Formatter.format(part))),
+    onSome: (failure) => [lineFor(failure)],
+  })
+
+const causeWords = (cause: Cause.Cause<unknown>): ReadonlyArray<string> =>
+  cause.reasons.length > 0 ? [Cause.pretty(cause)] : []
+
+const lineOfLog = (logged: Logger.Options<unknown>): string =>
+  [...messageWords(logged.message), ...causeWords(logged.cause)].join(' ')
+
+const loggerOver = (connection: Connection): Logger.Logger<unknown, void> =>
+  Logger.make((logged: Logger.Options<unknown>) =>
+    editorLog(connection)(logTypes[logged.logLevel])(lineOfLog(logged)),
+  )
 
 ## The compilers a project may ask for
 
@@ -1584,7 +1628,7 @@ const refusalOf = (failure: LoomFailure): ResponseError<Record<string, unknown>>
 
 A server is one Effect, `serve`, over one connection. It needs the seven services a host provides, which the type `Hosted` names, as the chapter "What a host provides" describes. It also needs a scope, which decides how long the server lives.
 
-The server first builds its own services inside that scope: the compiler, the formatter, the texts the editor shows, the language packages, the trope packages, and the logger that words a failure. The layer `ServerServices` gathers them. Effect reuses a layer that an enclosing program has already built, so `serve` builds this one fresh, through `Layer.fresh`. Two servers in one process then share no compiler, no text and no cache, and closing one leaves the other whole.
+Once it has made its connection, the server builds its own services inside that scope: the compiler, the formatter, the texts the editor shows, the language packages and the trope packages. The layer `ServerServices` gathers them. Their logger is the one `loggerOver` gives for the connection, so whatever they log reaches the editor's log from the first line. Effect reuses a layer that an enclosing program has already built, so `serve` builds this one fresh, through `Layer.fresh`. Two servers in one process then share no compiler, no text and no cache, and closing one leaves the other whole.
 
 The editor projects a loom inside Volar's synchronous hook, where nothing can wait for a package to load, so the server builds the `LanguagePackages` service's own layer, which loads nothing. The function `loomServicePlugins` hands it each workspace's packages as it loads them, before any loom of that workspace is projected. The `TropePackages` service reads the kinds of the tropes a workspace installs from the host's `TropeShelf`, as the chapter "Tropes a workspace installs" describes.
 
@@ -1595,7 +1639,6 @@ The type `Served` names everything the server's work may read: the host's seven 
 const ServerServices = Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).pipe(
   Layer.provideMerge(DocumentSource.layer),
   Layer.provideMerge(Layer.mergeAll(LanguagePackages.layer, TropePackages.layer)),
-  Layer.provideMerge(Logger.layer([serverLogger])),
 )
 
 export type Served = Hosted | Layer.Success<typeof ServerServices> | Scope.Scope
@@ -1976,22 +2019,18 @@ const initialize = (
 
 ~
 
-The function `servedOver` is the server, once its own services are built. It registers the steps that close the scope, and makes `fibers`, the set every forked pass joins. It reads the scope it runs in through Effect's `scope`. It makes its connection with the options `optionsWithin` gives for that scope, through `connectionWith`, the function the host hands `serve`. It builds `run` over the services it reads and over `fibers`. It asks the host's `ServerFiles` service for Volar's server over the connection, and hands the `initialize` request to `initialize`. The `initialized` notification lets Volar set its project up, and a `shutdown` request lets Volar reload it. Then the server listens.
+The function `servedOver` is the server over one connection, once its own services are built. It registers the steps that close the scope, and makes `fibers`, the set every forked pass joins. It builds `run` over the services it reads and over `fibers`. It asks the host's `ServerFiles` service for Volar's server over the connection, and hands the `initialize` request to `initialize`. The `initialized` notification lets Volar set its project up, and a `shutdown` request lets Volar reload it. Then the server listens.
 
-The effect `serve` is the whole server. Only its host knows the channel its editor speaks over. So the host hands `serve` the function `connectionWith`, which makes a connection over that channel with the options it is given. The effect builds `ServerServices` fresh in the scope it is handed, and runs `servedOver` among them. It returns once the server listens, and the server goes on answering until its scope closes.
+The effect `serve` is the whole server. Only its host knows the channel its editor speaks over. So the host hands `serve` the function `connectionWith`, which makes a connection over that channel with the options it is given. The effect reads the scope it is handed through Effect's `scope`, and makes its connection first, with the options `optionsWithin` gives for that scope. It then builds `ServerServices` fresh in the scope, with the logger `loggerOver` gives for the connection, and runs `servedOver` among them. It returns once the server listens, and the server goes on answering until its scope closes.
 
 =>
 
-const servedOver = (
-  connectionWith: (options: ConnectionOptions) => Connection,
-): Effect.Effect<void, never, Served> =>
+const servedOver = (connection: Connection): Effect.Effect<void, never, Served> =>
   Effect.gen(function* () {
     const files = yield* ServerFiles
     const held: Held = yield* Ref.make(Option.none<Cache.Cache<string, LanguageServerProject>>())
     yield* Effect.addFinalizer(() => disposeProjects(held))
     const fibers = yield* FiberSet.make()
-    const scope = yield* Effect.scope
-    const connection = yield* Effect.sync(() => connectionWith(optionsWithin(scope)))
     const context = yield* Effect.context<Served>()
     const runFork = yield* FiberSet.runtime(fibers)<Served>()
     const run: ServerRun<Served> = {
@@ -2012,9 +2051,14 @@ const servedOver = (
 export const serve = (
   connectionWith: (options: ConnectionOptions) => Connection,
 ): Effect.Effect<void, never, Hosted | Scope.Scope> =>
-  Layer.build(Layer.fresh(ServerServices)).pipe(
-    Effect.flatMap((own) => servedOver(connectionWith).pipe(Effect.provide(own))),
-  )
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope
+    const connection = yield* Effect.sync(() => connectionWith(optionsWithin(scope)))
+    const own = yield* Layer.build(
+      Layer.fresh(ServerServices).pipe(Layer.provideMerge(Logger.layer([loggerOver(connection)]))),
+    )
+    yield* servedOver(connection).pipe(Effect.provide(own))
+  })
 
 ## What the compilers draw on
 

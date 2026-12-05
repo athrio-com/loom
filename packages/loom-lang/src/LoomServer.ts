@@ -7,8 +7,10 @@ import {
   Effect,
   Exit,
   FiberSet,
+  Formatter,
   Layer,
   Logger,
+  type LogLevel,
   Match,
   Option,
   Schema,
@@ -33,7 +35,13 @@ import type {
   TextDocumentEdit,
   WorkspaceEdit,
 } from '@volar/language-server'
-import { FileChangeType, LSPErrorCodes, ResponseError } from '@volar/language-server/protocol'
+import {
+  FileChangeType,
+  LogMessageNotification,
+  LSPErrorCodes,
+  MessageType,
+  ResponseError,
+} from '@volar/language-server/protocol'
 import { createLanguageServiceEnvironment } from '@volar/language-server/lib/project/simpleProject'
 import {
   createLanguage,
@@ -91,15 +99,6 @@ const failureIgnored = (asking: () => unknown): void =>
     onSuccess: (asked) => void Promise.resolve(asked).catch(() => undefined),
   })
 
-const serverLogger = Logger.make((logged: Logger.Options<unknown>) =>
-  Logger.defaultLogger.log(
-    Option.match(failureIn(failureWording)(logged.message), {
-      onNone: () => logged,
-      onSome: (failure) => ({ ...logged, message: [lineFor(failure)] }),
-    }),
-  ),
-)
-
 const told =
   (work: Work, subject: string) =>
   <E extends LoomFailure>(cause: Cause.Cause<E>): Effect.Effect<void> =>
@@ -113,6 +112,43 @@ const told =
           ),
           cause,
         )
+
+export const editorLog =
+  (connection: Connection) =>
+  (type: MessageType) =>
+  (line: string): void =>
+    failureIgnored(() =>
+      connection.sendNotification(LogMessageNotification.type, { type, message: line }),
+    )
+
+const logTypes: Readonly<Record<LogLevel.LogLevel, MessageType>> = {
+  All: MessageType.Log,
+  Fatal: MessageType.Error,
+  Error: MessageType.Error,
+  Warn: MessageType.Warning,
+  Info: MessageType.Info,
+  Debug: MessageType.Log,
+  Trace: MessageType.Log,
+  None: MessageType.Log,
+}
+
+const messageWords = (message: unknown): ReadonlyArray<string> =>
+  Option.match(failureIn(failureWording)(message), {
+    onNone: () =>
+      Array.ensure(message).map((part) => (typeof part === 'string' ? part : Formatter.format(part))),
+    onSome: (failure) => [lineFor(failure)],
+  })
+
+const causeWords = (cause: Cause.Cause<unknown>): ReadonlyArray<string> =>
+  cause.reasons.length > 0 ? [Cause.pretty(cause)] : []
+
+const lineOfLog = (logged: Logger.Options<unknown>): string =>
+  [...messageWords(logged.message), ...causeWords(logged.cause)].join(' ')
+
+const loggerOver = (connection: Connection): Logger.Logger<unknown, void> =>
+  Logger.make((logged: Logger.Options<unknown>) =>
+    editorLog(connection)(logTypes[logged.logLevel])(lineOfLog(logged)),
+  )
 
 const workspaceFor = (source: WorkspaceSource['Service'], home: string, uri: URI): string =>
   Option.getOrElse(source.workspaceOf(source.locationOf(uri)), () => home)
@@ -1188,7 +1224,6 @@ const refusalOf = (failure: LoomFailure): ResponseError<Record<string, unknown>>
 const ServerServices = Layer.mergeAll(LoomCompiler.layer, LoomFormatter.layer).pipe(
   Layer.provideMerge(DocumentSource.layer),
   Layer.provideMerge(Layer.mergeAll(LanguagePackages.layer, TropePackages.layer)),
-  Layer.provideMerge(Logger.layer([serverLogger])),
 )
 
 export type Served = Hosted | Layer.Success<typeof ServerServices> | Scope.Scope
@@ -1493,16 +1528,12 @@ const initialize = (
     )
   }).pipe(Effect.mapError(inWords))
 
-const servedOver = (
-  connectionWith: (options: ConnectionOptions) => Connection,
-): Effect.Effect<void, never, Served> =>
+const servedOver = (connection: Connection): Effect.Effect<void, never, Served> =>
   Effect.gen(function* () {
     const files = yield* ServerFiles
     const held: Held = yield* Ref.make(Option.none<Cache.Cache<string, LanguageServerProject>>())
     yield* Effect.addFinalizer(() => disposeProjects(held))
     const fibers = yield* FiberSet.make()
-    const scope = yield* Effect.scope
-    const connection = yield* Effect.sync(() => connectionWith(optionsWithin(scope)))
     const context = yield* Effect.context<Served>()
     const runFork = yield* FiberSet.runtime(fibers)<Served>()
     const run: ServerRun<Served> = {
@@ -1523,6 +1554,11 @@ const servedOver = (
 export const serve = (
   connectionWith: (options: ConnectionOptions) => Connection,
 ): Effect.Effect<void, never, Hosted | Scope.Scope> =>
-  Layer.build(Layer.fresh(ServerServices)).pipe(
-    Effect.flatMap((own) => servedOver(connectionWith).pipe(Effect.provide(own))),
-  )
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope
+    const connection = yield* Effect.sync(() => connectionWith(optionsWithin(scope)))
+    const own = yield* Layer.build(
+      Layer.fresh(ServerServices).pipe(Layer.provideMerge(Logger.layer([loggerOver(connection)]))),
+    )
+    yield* servedOver(connection).pipe(Effect.provide(own))
+  })

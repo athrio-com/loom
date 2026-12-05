@@ -34,6 +34,7 @@ import {
   type MessageConnection,
 } from 'vscode-jsonrpc/browser'
 import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
+import { MessageType } from 'vscode-languageserver/node'
 import { loadedInPage, reachedIn } from './browser/bundle'
 import {
   bundledForPage,
@@ -51,7 +52,14 @@ import {
   type WorkspaceData,
 } from '../src/HostPage'
 import { servedBy } from './page-host/HostedServers'
-import { answersFrom, machineAnswers } from './page-host/machine'
+import {
+  answersFrom,
+  heardFrom,
+  type LogLine,
+  lspCommand,
+  machineAnswers,
+  stdioHostCommand,
+} from './page-host/machine'
 import {
   address,
   book,
@@ -512,6 +520,43 @@ describe("the machine's entry as the package ships it", () => {
     () =>
       Effect.all([shippedAnswers, machine]).pipe(
         Effect.map(([shipped, fromSource]) => expect(shipped).toEqual(fromSource)),
+      ),
+    60_000,
+  )
+})
+
+const warned: LogLine = {
+  type: MessageType.Warning,
+  message:
+    'The language ruby is activated, and @athrio/loom-service-ruby is not installed. Run `loom update ruby` to install it.',
+}
+
+const hostSaid: LogLine = { type: MessageType.Log, message: 'The host has started its server' }
+
+describe('a server on a machine', () => {
+  it.effect(
+    'writes nothing but messages to a host that serves standard input and output',
+    () =>
+      heardFrom(stdioHostCommand, [warned, hostSaid]).pipe(
+        Effect.map(({ parsed, logs }) => {
+          expect(parsed).toBe(true)
+          expect(logs).toContainEqual(warned)
+          expect(logs).toContainEqual(hostSaid)
+        }),
+        Effect.scoped,
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'writes nothing but messages over the standard output its command line names',
+    () =>
+      heardFrom(lspCommand, [warned]).pipe(
+        Effect.map(({ parsed, logs }) => {
+          expect(parsed).toBe(true)
+          expect(logs).toContainEqual(warned)
+        }),
+        Effect.scoped,
       ),
     60_000,
   )
