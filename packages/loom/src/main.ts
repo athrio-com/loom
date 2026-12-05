@@ -599,7 +599,7 @@ const describedInstallation = Installation.$match({
 
 const quoted = (path: string): string => `"${path}"`
 
-const loomVersion = '0.0.21'
+const loomVersion = '0.0.22'
 
 type Channel = Data.TaggedEnum<{
   Public: {}
