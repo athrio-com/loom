@@ -1,6 +1,6 @@
 {
   "name": "@athrio/loom-lang",
-  "version": "0.0.21",
+  "version": "0.0.22",
   "license": "MIT",
   "main": "./dist/loom-server.js",
   "bin": {
@@ -23,7 +23,7 @@
     "./LanguagePackages": "./src/LanguagePackages.ts",
     "./LanguagePackagesFromStore": "./src/LanguagePackagesFromStore.ts",
     "./TropePackages": "./src/TropePackages.ts",
-    "./TropePackagesFromStore": "./src/TropePackagesFromStore.ts",
+    "./TropeShelfFromStore": "./src/TropeShelfFromStore.ts",
     "./WorkspaceSource": "./src/WorkspaceSource.ts",
     "./FileSystemSource": "./src/FileSystemSource.ts",
     "./FileSystemSettings": "./src/FileSystemSettings.ts",
@@ -36,8 +36,13 @@
     "./ast/Relations": "./src/ast/Relations.ts",
     "./browser": "./src/browser.ts",
     "./TropesInPage": "./src/TropesInPage.ts",
-    "./worker": "./src/worker.ts",
-    "./WorkerBuild": "./src/WorkerBuild.ts"
+    "./HostServices": "./src/HostServices.ts",
+    "./MachineKit": "./src/MachineKit.ts",
+    "./PageKit": "./src/PageKit.ts",
+    "./HostContract": "./src/HostContract.ts",
+    "./Host": "./src/Host.ts",
+    "./HostPage": "./src/HostPage.ts",
+    "./EntryBuild": "./src/EntryBuild.ts"
   },
   "files": [
     "bin",
@@ -64,11 +69,13 @@
     "volar-service-html": "^0.0.71",
     "volar-service-markdown": "^0.0.71",
     "vscode-html-languageservice": "^5.6.2",
+    "vscode-languageserver": "^9.0.1",
     "vscode-uri": "^3.1.0",
     "yaml": "^2.9.0"
   },
   "devDependencies": {
     "@athrio/loom-service-typescript": "workspace:*",
-    "@effect/platform-bun": "4.1.4"
+    "@effect/platform-bun": "4.1.4",
+    "typescript": "^6.0.3"
   }
 }

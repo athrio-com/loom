@@ -1,0 +1,2797 @@
+---
+Part VI, Chapter 11: What a host provides
+Package: packages/loom-lang/
+Language: TypeScript
+---
+
+# What a host provides
+
+Loom's language server never runs on its own. A host runs it. The `loom lsp` command is a host, and so is the VS Code extension, and so is an application that runs servers in a browser page. The host owns everything that lasts longer than one question: the text of every loom, the storage that keeps it, the editors that connect, and how long each server lives. Loom owns none of it. It answers questions about the looms its host shows it, and what it keeps between questions is a cache it may drop at any moment.
+
+The server is one Effect, `serve`, which the chapter "The language server" builds. The host makes the server's connection, the channel an editor speaks the Language Server Protocol over. It also gives the server a scope, which decides how long the server lives. Everything the server builds lives in that scope: the texts it holds, its compiler, and every cache. The host ends the server by closing the scope. Closing it ends the connection and interrupts every piece of work the server started. An ended server handles no message, and nothing it leaves behind fails in the host's thread.
+
+Beside the connection and the scope, the server needs seven services, and the host provides each of them. This chapter names the seven. It then gives the two kits Loom carries for the hosts it knows, a program on a machine and a browser page, and the two entries a host imports them through. Last, it proves the page's entry through a page host of its own.
+
+## The services a server needs
+
+A host provides these seven services, and the type `Hosted` names them together:
+
+- the `WorkspaceSource` service, which says where the looms are kept and fetches them, as the chapter "Where a workspace is kept" describes;
+- the `WorkspaceSettings` service, which reads how each workspace is configured, as the chapter "Build settings for a file" describes;
+- the `TropeShelf` service, which holds the looms of the tropes a workspace installs, as the chapter "Tropes a workspace installs" describes;
+- the `LoomDiskCache` service, which keeps a built module for the next server or keeps nothing, as the chapter "The build cache on disk" describes;
+- the `TypeScriptCompilers` service, which gives the compilers a project's TypeScript is checked against, or none;
+- the `LanguageServices` service, which gives the services that serve a workspace's languages, or only the two Loom carries in itself;
+- the `ServerFiles` service, which decides what the server reaches by itself, outside any source.
+
+A host that lacks a tool still runs a server. A feature that needs the tool works where the host provides it, and is off where the host does not. With no TypeScript, a project's TypeScript goes unchecked, while every feature Loom answers itself works as before. With no build cache, every server builds its corpus from the start.
+
+=>
+
+export type Hosted =
+  | WorkspaceSource
+  | WorkspaceSettings
+  | TropeShelf
+  | LoomDiskCache
+  | TypeScriptCompilers
+  | LanguageServices
+  | ServerFiles
+
+## TypeScript, or none
+
+The TypeScript service checks a project's code against a compiler, and asks the `TypescriptSdk` capability for that compiler, as the chapter "The TypeScript service" describes. The server builds the capability once, as an editor connects. Two things go into it: the options the editor sent with its `initialize` request, and a way to run an effect in the server's scope.
+
+A `RunPromise` is that way. It runs an effect in the server's scope and gives the outcome as a promise, which the TypeScript service can wait on.
+
+The `TypeScriptCompilers` service builds the capability. Its `sdkFor` method takes the editor's options and a `RunPromise`, and gives the capability. A program on a machine provides the compilers the chapter "The language server" finds: the TypeScript 6 a project installs, or else the TypeScript 7 Loom fetches into its store.
+
+The `none` layer provides no compiler. The capability it gives refuses both kinds with the failure `TypeScriptNotProvided`, which the chapter "The failure catalog" words. A host that provides no compiler usually loads no TypeScript service either, so nothing asks. A TypeScript service that asks anyway reports the refusal in the catalog's words, through `inWords`.
+
+The service declares its shape alone, as the `WorkspaceSource` service does, because only a host can say which compilers it has.
+
+=>
+
+export type RunPromise = (effect: Effect.Effect<void, Error>) => Promise<void>
+
+export interface TypeScriptCompilersApi {
+  readonly sdkFor: (options: unknown, run: RunPromise) => Effect.Effect<TypescriptSdkApi>
+}
+
+export class TypeScriptNotProvided extends Data.TaggedError('TypeScriptNotProvided')<{}> {}
+
+const noCompilers: TypescriptSdkApi = {
+  classic: () => Result.fail(inWords(new TypeScriptNotProvided())),
+  fetched: {
+    version: '',
+    executable: '',
+    fetch: () => Promise.reject(inWords(new TypeScriptNotProvided())),
+  },
+}
+
+export class TypeScriptCompilers extends Context.Service<
+  TypeScriptCompilers,
+  TypeScriptCompilersApi
+>()('TypeScriptCompilers') {
+  static readonly none = Layer.succeed(this, { sdkFor: () => Effect.succeed(noCompilers) })
+}
+
+## Language services, or the built-ins
+
+A workspace's manifest names the languages its looms use, and a language service serves each of them, as Part VII describes. The `LanguageServices` service gives those services. Its `servicesOf` method is a `ServicesOf` function, which the chapter "The language plugin" defines: handed a workspace's languages and the workspace, it gives the services that serve them. The answer always holds `LoomLanguage` and `ProseLanguage`, the two services Loom carries in itself.
+
+A program on a machine loads the rest from the workspace's store, through the `LanguageServicesFromStore` layer of that chapter. The `builtIn` layer gives the two built-in services alone, so it loads nothing and runs anywhere. A workspace that activates another language, such as TypeScript, then has its sections warned as unserved, as a workspace is when its store holds no service for a language it activates.
+
+The service declares its shape alone, since only a host knows where its services come from.
+
+=>
+
+export interface LanguageServicesApi {
+  readonly servicesOf: ServicesOf
+}
+
+export class LanguageServices extends Context.Service<LanguageServices, LanguageServicesApi>()(
+  'LanguageServices',
+) {
+  static readonly builtIn = Layer.succeed(this, {
+    servicesOf: () => Effect.succeed([LoomLanguage, ProseLanguage]),
+  })
+}
+
+## What the server reaches by itself
+
+The server reaches two things that no source gives it. The first is a file a language service asks for. Volar builds the server over the connection, and it reads some addresses by itself when a service asks for a document no editor shows. On a machine Volar reads a `file:` address from the disk and an `http:` address from the network. In a page it must read neither, since a page holds no disk, and a fetch could reach an address the host never meant to open.
+
+The second is the folder the server serves when an editor names no folder at all. A program on a machine serves the folder it runs in. A page runs in no folder, so a server in a page has nothing to fall back to.
+
+The `ServerFiles` service decides both. Its `serverOver` method builds Volar's server over a connection. Its `fallbackFolder` names the folder to serve when the editor names none, or nothing. The service declares its shape alone, as the `WorkspaceSource` service does, since only a host knows what its server may reach.
+
+The `none` layer gives neither. It builds Volar's server with no file system at all, through Volar's `createServerBase`, so the server never reads a file and never fetches an address. Volar's server then needs only a way to run a callback after the current one, and a timer gives that. The layer names no fallback folder, so an editor that names no folder is refused as it connects, with the failure `NoWorkspaceNamed` of the chapter "The language server".
+
+=>
+
+export interface ServerFilesApi {
+  readonly serverOver: (connection: Connection) => LanguageServer
+  readonly fallbackFolder: Option.Option<Location>
+}
+
+export class ServerFiles extends Context.Service<ServerFiles, ServerFilesApi>()('ServerFiles') {
+  static readonly none = Layer.succeed(this, {
+    serverOver: (connection) =>
+      createServerBase(connection, {
+        timer: { setImmediate: (callback, ...args) => void setTimeout(callback, 0, ...args) },
+      }),
+    fallbackFolder: Option.none(),
+  })
+}
+
+## What the services draw on
+
+Effect gives the service and layer machinery, the effect type, `Data` for the refusal, `Option` and `Result`. Volar gives the types of a connection and of its server, and `createServerBase`, the server with no file system. The service contract gives the `TypescriptSdkApi` the compilers build, and Loom's two built-in services come from `@athrio/loom-lang-services`. The failure catalog gives `inWords`. The corpus model gives `Location`, the type that names a loom or a folder, and the language plugin gives `ServicesOf`. The other four services come from the modules of their own chapters.
+
+=>
+
+import { Context, Data, Effect, Layer, Option, Result } from 'effect'
+import type { Connection, LanguageServer } from '@volar/language-server'
+import { createServerBase } from '@volar/language-server/lib/server'
+import type { TypescriptSdkApi } from '@athrio/loom-lang-services/LanguageService'
+import { LoomLanguage } from '@athrio/loom-lang-services/LoomLanguage'
+import { ProseLanguage } from '@athrio/loom-lang-services/ProseLanguage'
+import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
+import { inWords } from '#ast/LoomFailure'
+import type { ServicesOf } from './LoomLanguagePlugin'
+import type { LoomDiskCache } from './LoomDiskCache'
+import type { TropeShelf } from './TropePackages'
+import type { WorkspaceSettings } from './WorkspaceSettings'
+import type { WorkspaceSource } from './WorkspaceSource'
+
+## The services' module [src/HostServices.ts]
+
+=>
+
+::[What the services draw on]
+
+::[The services a server needs]
+
+::[TypeScript, or none]
+
+::[Language services, or the built-ins]
+
+::[What the server reaches by itself]
+
+## Nothing outlives a server
+
+Everything a server keeps, it builds inside `serve`, afresh for each call: its compiler, the texts it holds, the language packages it loads, and the kinds its tropes declare. Two servers in one thread therefore share none of them, and each ends with the scope of its own server.
+
+A host builds the source it lends a server the same way, one for each server. The host's source keeps a record of each workspace it opens, as the chapter "Where a workspace is kept" describes, and those records belong to the one server that reads them.
+
+Two kinds of value outlive a call to `serve`, and neither holds data a server owns. The first are the passes that keep what they computed from a state of the corpus, as the product pass's `usedSections` does. Each keeps its results through Effect's `memoize`, in a weak map keyed by the value it computed from. That value never changes once it is built, and only the server that built it holds it. So no other server ever meets the entry, and the entry goes when the value does.
+
+The second is the runtime a machine lends the language services it loads, as the chapter "The runtime the host lends" describes. It holds two modules, Effect and the service contract, and it is the same for every server.
+
+A program on a machine also changes its process, in two ways that outlive every server it runs. Neither holds data, and a page makes neither. The loader of a store's language packages gives the process a global `require`, which a package written for Node's own modules reaches for as it loads. The connection the machine kit makes hooks the process. It ends the process when the editor goes, and sends whatever the program writes to the console to the editor's log, as the section "The machine kit" describes. One process serves one editor, so neither change ever meets a second server.
+
+## The machine kit
+
+A program on a machine hosts one server for one editor. Its kit provides all seven services from the machine itself:
+
+- the `FileSystemEnvironment` layer of the chapter "Where a workspace is kept", which provides three of them: a source and settings that read a workspace's folder and its `.loom/config.yaml`, and the build cache that keeps built modules in the workspace's `.loom/cache` folder;
+- the `TropeShelfFromStore` layer, which reads the tropes a workspace's store installs;
+- the `MachineTypeScript` layer, the compilers the chapter "The language server" finds;
+- the `LanguageServicesFromStore` layer, which loads the services a workspace's store installs;
+- the `MachineFiles` layer, which builds Volar's server with Volar's own `createServer`, reading the disk and the network, and names the folder the program runs in as the fallback.
+
+The layer `MachineKit` gathers the five layers over the `LoomConfig` service, which the layers that read folders share.
+
+=>
+
+export const MachineFiles = Layer.effect(
+  ServerFiles,
+  Effect.sync(
+    (): ServerFilesApi => ({
+      serverOver: createServer,
+      fallbackFolder: Option.some(process.cwd()),
+    }),
+  ),
+)
+
+export const MachineKit = Layer.mergeAll(
+  FileSystemEnvironment,
+  TropeShelfFromStore,
+  MachineTypeScript,
+  LanguageServicesFromStore,
+  MachineFiles,
+).pipe(Layer.provide(LoomConfig.layer))
+
+~
+
+An editor on a machine speaks to the server over standard input and output, or over the channel Node opens to a parent process, and it names which on the server's command line, as `--stdio` or `--node-ipc`. The function `connectionFromCommandLine` makes the connection the command line names. It fails when the command line names none.
+
+A host that starts Loom in a process of its own speaks to it over standard input and output, and may keep the process's other channels for itself. The channel Node opens to a parent process, for one, may carry the host's own messages. So the function `connectionOverStdio` makes a connection over standard input and output whatever the command line says.
+
+Each function makes its connection with the options the server hands it. The options end the connection when the server ends, as the section "The program" of the chapter "The language server" describes. Volar's own `createConnection` takes neither options nor streams. So both connections come from the protocol's own library, with every feature the library proposes, as Volar's has.
+
+Either connection keeps the hooks the protocol's library gives a process. It ends the process when the editor exits, and when the editor's own process dies, if the editor names that process. A connection over standard input also ends the process when the editor closes that input. One process serves one editor, so these hooks never reach a second server.
+
+A program on a machine writes to its console over standard output and standard error. Standard output may carry the protocol, and a line written there breaks it. The protocol's library sends the console to the editor's log only when it reads `--stdio` from the command line itself. Even then it leaves some ways of writing, such as `console.info`, on standard output. So each function gives the process a console of its own, through `withConsoleSent`, whatever the channel.
+
+The function `consoleOver` builds that console with Node's `Console`, over two streams that end in the editor's log. The function `editorLog` of the chapter "The language server" writes to that log. Node's console writes each call as one piece of text, so `linesTo` sends each piece as one line, without its last line break. What the console would write to standard output arrives as plain lines of the log, and what it would write to standard error arrives as errors. Node writes a warning and a piece of information to those same two streams, so the console sends them straight to the log instead, each with its own type. Node's own `format` gives their words, as it does for Node's console. The function `withConsoleSent` copies the methods of that console onto the process's own, so code that already holds the process's console writes to the editor's log as well.
+
+=>
+
+const linesTo = (send: (line: string) => void): Writable =>
+  new Writable({
+    write: (text: Buffer, _encoding, written) => {
+      send(text.toString().replace(/\n$/, ''))
+      written()
+    },
+  })
+
+const consoleOver = (connection: Connection): Console => {
+  const log = editorLog(connection)
+  return {
+    ...new Console({ stdout: linesTo(log(MessageType.Log)), stderr: linesTo(log(MessageType.Error)) }),
+    info: (...said: ReadonlyArray<unknown>) => log(MessageType.Info)(format(...said)),
+    warn: (...said: ReadonlyArray<unknown>) => log(MessageType.Warning)(format(...said)),
+  }
+}
+
+const withConsoleSent = (connection: Connection): Connection => {
+  Object.assign(console, consoleOver(connection))
+  return connection
+}
+
+~
+
+The effect `serveOnMachine` is the whole program on a machine. It serves over the connection its command line names, with the machine kit, and keeps the server's scope open until the process ends. The `loom lsp` command runs it, and so does the entry the VS Code extension bundles, as the section "The run-on-import entry" of the chapter "The language server" describes.
+
+=>
+
+export const connectionFromCommandLine = (options: ConnectionOptions): Connection =>
+  withConsoleSent(connectionOver(ProposedFeatures.all, options))
+
+export const connectionOverStdio = (options: ConnectionOptions): Connection =>
+  withConsoleSent(connectionOver(ProposedFeatures.all, process.stdin, process.stdout, options))
+
+export const serveOnMachine: Effect.Effect<never> = serve(connectionFromCommandLine).pipe(
+  Effect.andThen(Effect.never),
+  Effect.scoped,
+  Effect.provide(MachineKit),
+)
+
+## What the machine kit draws on
+
+Effect gives the layers and the effect. Node gives the class of a console, a stream that hands on what it is written, and the `format` its console writes words with. Volar's toolkit for Node gives the server that reads the disk, and the types of a connection and of its options. The protocol's library for Node makes both connections, with the features it proposes, and names the types of a line of the editor's log. The `LoomConfig` service comes from `@athrio/loom-config`. The modules of this package give the server and the editor's log it writes to, the service of the files, and the machine's layers: the file system's environment, the store's tropes, the compilers and the store's services.
+
+=>
+
+import { Effect, Layer, Option } from 'effect'
+import { Console } from 'node:console'
+import { Writable } from 'node:stream'
+import { format } from 'node:util'
+import { type Connection, type ConnectionOptions, createServer } from '@volar/language-server/node'
+import {
+  createConnection as connectionOver,
+  MessageType,
+  ProposedFeatures,
+} from 'vscode-languageserver/node'
+import { LoomConfig } from '@athrio/loom-config/LoomConfig'
+import { ServerFiles, type ServerFilesApi } from './HostServices'
+import { editorLog, serve } from './LoomServer'
+import { FileSystemEnvironment } from './FileSystemSource'
+import { TropeShelfFromStore } from './TropeShelfFromStore'
+import { MachineTypeScript } from './MachineTypeScript'
+import { LanguageServicesFromStore } from './ServicesFromStore'
+
+## The machine kit's module [src/MachineKit.ts]
+
+=>
+
+::[What the machine kit draws on]
+
+::[The machine kit]
+
+## The page kit
+
+A browser page hosts its servers in a worker, a thread of the page's own, which shares no memory with the page and speaks to it only by messages. Building a corpus there never freezes the editor, however long the build takes. A worker may host several servers, one for each editor the page shows.
+
+A page has no machine behind it, so four of the seven services have nothing to read. The `PageKit` layer provides those four: the `builtIn` language services, no TypeScript compilers, no files, and the build cache that keeps nothing, `LoomDiskCache.none`. The page's host provides the other three itself. It provides a source and its settings over the workspaces it keeps, as the section "A source over a host's storage" of the chapter "Where a workspace is kept" describes. It provides the tropes it carries, through the `carried` layer of the `TropeShelf` service.
+
+An editor in a page speaks to its server over a `MessagePort`, one end of a channel between two threads of a page. The function `connectionOverPort` makes the connection over such a port, through the reader and the writer the protocol's library gives a browser, with the options the server hands it. It adds no hook of any kind. So a worker may host one server for each port, and close each server apart from the rest. The worker keeps its console, since that console belongs to none of the servers it hosts. Whatever a server logs still reaches its own editor's log, over its own connection.
+
+=>
+
+export const PageKit = Layer.mergeAll(
+  LanguageServices.builtIn,
+  TypeScriptCompilers.none,
+  ServerFiles.none,
+  LoomDiskCache.none,
+)
+
+export const connectionOverPort =
+  (port: MessagePort) =>
+  (options: ConnectionOptions): Connection =>
+    createConnection(new BrowserMessageReader(port), new BrowserMessageWriter(port), options)
+
+## What the page kit draws on
+
+Effect gives the layer. The protocol's library for a browser gives the connection over a port, with its reader and writer, and the type of the options a connection is made with. The services and the empty cache come from this package.
+
+=>
+
+import { Layer } from 'effect'
+import {
+  BrowserMessageReader,
+  BrowserMessageWriter,
+  type Connection,
+  type ConnectionOptions,
+  createConnection,
+} from 'vscode-languageserver/browser'
+import { LanguageServices, ServerFiles, TypeScriptCompilers } from './HostServices'
+import { LoomDiskCache } from './LoomDiskCache'
+
+## The page kit's module [src/PageKit.ts]
+
+=>
+
+::[What the page kit draws on]
+
+::[The page kit]
+
+## The two entries a host imports
+
+A host imports Loom from `@athrio/loom` through one of two entries, the modules that the package's `exports` field names. The `./host` entry serves a program on a machine, under Bun or Node. The `./host/page` entry serves a browser page. Each entry gives a host what it needs to run servers and nothing more of Loom's own modules: the effect that serves a connection, the layers a host chooses among, and the source over its storage.
+
+An entry also describes itself to the host's type checker, in a declaration file. Loom's own types reach the whole syntax tree of a loom, and the declarations of that tree alone run to about a megabyte, because the type of each schema spells out every node beneath it. A host never looks inside a compiler or a cache. So an entry names each service by its key alone, the string Effect finds the service by, and the declarations of both entries together stay a few kilobytes. The types a host fills in itself keep their whole shape: its storage, its rule for locations, and the tropes it carries.
+
+The two entries share one module, `HostContract`, which holds those names and shapes and everything else that runs on either platform. Each entry adds the kit of its platform, and the effect that serves the kind of connection a host there holds.
+
+## The names a host knows
+
+A host knows each of the seven services by its key. The interfaces `WorkspaceSource`, `WorkspaceSettings`, `TropeShelf`, `LoomDiskCache`, `TypeScriptCompilers`, `LanguageServices` and `ServerFiles` each hold their service's key and nothing else. The type `Hosted` names the seven together, as the type of the same name does inside Loom. A `Location` is the text that names a loom.
+
+=>
+
+export type Location = string
+
+export interface WorkspaceSource {
+  readonly key: 'WorkspaceSource'
+}
+
+export interface WorkspaceSettings {
+  readonly key: 'WorkspaceSettings'
+}
+
+export interface TropeShelf {
+  readonly key: 'TropeShelf'
+}
+
+export interface LoomDiskCache {
+  readonly key: 'LoomDiskCache'
+}
+
+export interface TypeScriptCompilers {
+  readonly key: 'TypeScriptCompilers'
+}
+
+export interface LanguageServices {
+  readonly key: 'LanguageServices'
+}
+
+export interface ServerFiles {
+  readonly key: 'ServerFiles'
+}
+
+export type Hosted =
+  | WorkspaceSource
+  | WorkspaceSettings
+  | TropeShelf
+  | LoomDiskCache
+  | TypeScriptCompilers
+  | LanguageServices
+  | ServerFiles
+
+## A layer under the contract's names
+
+Loom's own layers and effects speak of its services themselves, not of the contract's names for them. The function `presented` gives a layer the contract's names, and `presentedEffect` does the same for an effect. Effect finds a service by its key, so the service is the same while the program runs, whichever of the two types its layer wears.
+
+The type `NamedIn` turns each of Loom's services into the contract's name with the same key. A service the contract does not name stays as it is. So an entry that hands over a layer with a service the contract leaves out fails to compile. So does a layer that lacks a service its entry claims it gives, because the layer's type then promises less than the entry's type.
+
+=>
+
+export type NamedIn<R> = R extends { readonly key: infer K extends string }
+  ? [Extract<Hosted, { readonly key: K }>] extends [never]
+    ? R
+    : Extract<Hosted, { readonly key: K }>
+  : R
+
+export const presented = <ROut, E, RIn>(
+  layer: Layer.Layer<ROut, E, RIn>,
+): Layer.Layer<NamedIn<ROut>, E, NamedIn<RIn>> =>
+  layer as unknown as Layer.Layer<NamedIn<ROut>, E, NamedIn<RIn>>
+
+export const presentedEffect = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, NamedIn<R>> => effect as unknown as Effect.Effect<A, E, NamedIn<R>>
+
+## What the names draw on
+
+Effect gives the types of a layer and an effect, and the contract gives the seven names.
+
+=>
+
+import type { Effect, Layer } from 'effect'
+import type { Hosted } from './HostContract'
+
+## The names' module [src/ContractNames.ts]
+
+=>
+
+::[What the names draw on]
+
+::[A layer under the contract's names]
+
+## What a host fills in
+
+A host fills in the shapes of the chapter "Where a workspace is kept". Its storage is a `HostStorage`, two effects that give a workspace's data and a loom's text. Its rule is a `LocationRule`, which names a location's workspace and crosses between a loom's location and its address. The host keys each workspace and each loom by the location its rule gives for the workspace's or the loom's address. That is the location an editor's address comes back as, and the one the server asks storage for. The source refuses a workspace that keys a loom any other way. A workspace arrives as a `WorkspaceData` value: its configuration and its relations as plain data, and the text of every loom.
+
+An effect of the storage fails with a `ReadError`, the failure Loom gives a read that could not finish. A host makes one from the path it could not read and the cause. The interface `ReadError` is the failure's shape, and the constructor of the same name is Loom's own, so the failure a host makes is the one Loom expects.
+
+The tropes a host carries are a `CarriedTropes` value, the text of each trope's looms under the trope's name, as the chapter "Tropes a workspace installs" describes.
+
+=>
+
+export interface ReadError extends YieldableError {
+  readonly _tag: 'ReadError'
+  readonly path: Location
+  readonly cause: unknown
+}
+
+export const ReadError: new (args: {
+  readonly path: Location
+  readonly cause: unknown
+}) => ReadError = Reading.ReadError
+
+export interface WorkspaceData {
+  readonly manifest?: unknown
+  readonly looms: Readonly<Record<Location, string>>
+  readonly relations?: ReadonlyArray<unknown>
+}
+
+export interface HostStorage {
+  readonly open: (workspace: Location) => Effect.Effect<WorkspaceData, ReadError>
+  readonly read: (loom: Location) => Effect.Effect<string, ReadError>
+}
+
+export interface LocationRule {
+  readonly workspaceOf: (location: Location) => Option.Option<Location>
+  readonly locationOf: (address: string) => Location
+  readonly addressOf: (loom: Location) => string
+}
+
+export type CarriedTropes = Readonly<Record<string, Readonly<Record<string, string>>>>
+
+## What both entries give
+
+Both entries give a host the source over its storage, and the layers that need nothing of a machine.
+
+The layer `HostSource` reads the host's storage under its rule. The layer `InMemorySource` reads the workspaces a host holds in memory, through the storage `storageInMemory` under the rule `beneath`, and the entries give that storage and that rule as well. The value `TropeShelf` gives the shelf over the tropes a host carries, or the shelf that holds none. The values `LoomDiskCache`, `TypeScriptCompilers`, `LanguageServices` and `ServerFiles` each give the choice that needs nothing of a machine: no cache, no compiler, the built-in services, and no files. Each value wears the name of its service, so a host writes `TropeShelf.carried` as the chapter of the shelf does.
+
+=>
+
+export const HostSource = (
+  storage: HostStorage,
+  rule: LocationRule,
+): Layer.Layer<WorkspaceSource | WorkspaceSettings> => presented(Source.HostSource(storage, rule))
+
+export const beneath: (address: string) => LocationRule = Source.beneath
+
+export const storageInMemory: (
+  held: Ref.Ref<ReadonlyMap<Location, WorkspaceData>>,
+) => HostStorage = Source.storageInMemory
+
+export const InMemorySource = (
+  address: string,
+  held: Ref.Ref<ReadonlyMap<Location, WorkspaceData>>,
+): Layer.Layer<WorkspaceSource | WorkspaceSettings> =>
+  presented(Source.InMemorySource(address, held))
+
+export const TropeShelf: {
+  readonly carried: (tropes: CarriedTropes) => Layer.Layer<TropeShelf>
+  readonly none: Layer.Layer<TropeShelf>
+} = {
+  carried: (tropes) => presented(Tropes.TropeShelf.carried(tropes)),
+  none: presented(Tropes.TropeShelf.none),
+}
+
+export const LoomDiskCache: { readonly none: Layer.Layer<LoomDiskCache> } = {
+  none: presented(Cache.LoomDiskCache.none),
+}
+
+export const TypeScriptCompilers: { readonly none: Layer.Layer<TypeScriptCompilers> } = {
+  none: presented(Services.TypeScriptCompilers.none),
+}
+
+export const LanguageServices: { readonly builtIn: Layer.Layer<LanguageServices> } = {
+  builtIn: presented(Services.LanguageServices.builtIn),
+}
+
+export const ServerFiles: { readonly none: Layer.Layer<ServerFiles> } = {
+  none: presented(Services.ServerFiles.none),
+}
+
+## What the contract draws on
+
+Effect gives the types of an effect, a layer, an option and a reference, and the shape of a failure that an effect can yield. The modules of this package give the values the contract presents: the sources, the shelf, the empty cache and the services. The reading of a loom gives the failure `ReadError`, and the contract's names give `presented`.
+
+=>
+
+import type { Effect, Layer, Option, Ref } from 'effect'
+import type { YieldableError } from 'effect/Cause'
+import * as Reading from '#ast/LoomCorpusAstBuilder'
+import * as Source from './WorkspaceSource'
+import * as Tropes from './TropePackages'
+import * as Cache from './LoomDiskCache'
+import * as Services from './HostServices'
+import { presented } from './ContractNames'
+
+## The contract's module [src/HostContract.ts]
+
+=>
+
+::[What the contract draws on]
+
+::[The names a host knows]
+
+::[What a host fills in]
+
+::[What both entries give]
+
+## The page's entry
+
+The page's entry adds the page kit and the effect `serveOverPort`. The effect serves the editor at the other end of a `MessagePort`, through the connection `connectionOverPort` makes. It needs the seven services and a scope, as `serve` does. A host in a page provides `PageKit`, a source and a shelf, and closes the scope to end the server.
+
+=>
+
+export * from './HostContract'
+
+export const PageKit: Layer.Layer<
+  LanguageServices | TypeScriptCompilers | ServerFiles | LoomDiskCache
+> = presented(Kit.PageKit)
+
+export const serveOverPort = (port: MessagePort): Effect.Effect<void, never, Hosted | Scope.Scope> =>
+  presentedEffect(serve(Kit.connectionOverPort(port)))
+
+## What the page's entry draws on
+
+Effect gives the types of an effect, a layer and a scope. The contract gives the names, and its own module gives `presented` and `presentedEffect`. The page kit gives the layer and the connection, and the server gives `serve`.
+
+=>
+
+import type { Effect, Layer, Scope } from 'effect'
+import type {
+  Hosted,
+  LanguageServices,
+  LoomDiskCache,
+  ServerFiles,
+  TypeScriptCompilers,
+} from './HostContract'
+import { presented, presentedEffect } from './ContractNames'
+import * as Kit from './PageKit'
+import { serve } from './LoomServer'
+
+## The page's entry module [src/HostPage.ts]
+
+=>
+
+::[What the page's entry draws on]
+
+::[The page's entry]
+
+## The machine's entry
+
+The machine's entry adds the machine kit, each of its layers by name, and two effects. The effect `serveOverStdio` serves the editor at the other end of standard input and output, and needs the seven services and a scope. It reads nothing of the command line, so a host may start its process however it likes. The effect `serveOnMachine` is the whole program that `loom lsp` runs.
+
+A host on a machine that keeps its workspaces away from the disk takes a few of the machine's layers beside a source of its own. The layers are `MachineTypeScript` for the compilers, `LanguageServicesFromStore` for the services a store installs, `TropeShelfFromStore` for the tropes it installs, and `MachineFiles` for Volar's own access to files.
+
+=>
+
+export * from './HostContract'
+
+export const MachineKit: Layer.Layer<Hosted> = presented(Machine.MachineKit)
+
+export const MachineFiles: Layer.Layer<ServerFiles> = presented(Machine.MachineFiles)
+
+export const MachineTypeScript: Layer.Layer<TypeScriptCompilers> = presented(
+  Compilers.MachineTypeScript,
+)
+
+export const LanguageServicesFromStore: Layer.Layer<LanguageServices> = presented(
+  Store.LanguageServicesFromStore,
+)
+
+export const TropeShelfFromStore: Layer.Layer<TropeShelf> = presented(Shelf.TropeShelfFromStore)
+
+export const serveOverStdio: Effect.Effect<void, never, Hosted | Scope.Scope> = presentedEffect(
+  serve(Machine.connectionOverStdio),
+)
+
+export const serveOnMachine: Effect.Effect<never> = Machine.serveOnMachine
+
+## What the machine's entry draws on
+
+Effect gives the types of an effect, a layer and a scope. The contract gives the names, and its own module gives `presented` and `presentedEffect`. The machine kit gives its layers, its connection and its program, and the modules of the compilers, the store's services and the store's tropes give theirs. The server gives `serve`.
+
+=>
+
+import type { Effect, Layer, Scope } from 'effect'
+import type {
+  Hosted,
+  LanguageServices,
+  ServerFiles,
+  TropeShelf,
+  TypeScriptCompilers,
+} from './HostContract'
+import { presented, presentedEffect } from './ContractNames'
+import * as Machine from './MachineKit'
+import * as Compilers from './MachineTypeScript'
+import * as Store from './ServicesFromStore'
+import * as Shelf from './TropeShelfFromStore'
+import { serve } from './LoomServer'
+
+## The machine's entry module [src/Host.ts]
+
+=>
+
+::[What the machine's entry draws on]
+
+::[The machine's entry]
+
+## Building the entries
+
+A host bundles an entry into a program of its own, so `@athrio/loom` ships each entry built, as one file of JavaScript with Volar and the protocol's library inside it. Effect stays outside, because a host runs Effect too and both must share one copy of it. Effect finds a service by its key, but a layer and an effect are values of Effect's own classes, which one copy of Effect cannot read from another. So the package names Effect as a peer, a package the host installs beside it.
+
+Bun's bundler builds the page's entry for a browser, as ES modules. The bundler then takes the page's copy of each module written for both platforms, as the section "One module for each platform" describes.
+
+Two packages the server runs ask for Node's `path` module by name: the Markdown service that the prose language runs, and a matcher of file patterns that service uses. Loom's own compiler names it too, to join and trim the paths of a workspace on a disk. A browser has no such module, but the module is only arithmetic on strings. So the plugin `posixPath` hands every request for `path`, or `node:path`, the package `pathe`, a copy of Node's functions for paths written for any platform. The bundle then holds no module of Node at all, which the tests of this chapter check.
+
+The matcher of file patterns the Markdown service carries, picomatch, also reads two facts from Node's `process` as it loads, with no check that `process` exists. It reads `process.platform`, to learn whether paths use backslashes, and `process.version`, to learn whether regular expressions can look behind. A browser has no `process`, so the bundle writes both facts in as plain values, through `pageFacts`. The platform is `browser`, which uses forward slashes. The version is a Node release whose expressions look behind, as the expressions of every browser Loom runs in do. No other module of the bundle reads `process` without first checking that it exists.
+
+The Markdown service also reads the default export of `vscode-uri`, the package that parses a document's address. Only that package's CommonJS build has a default export, and a bundle for a browser takes its ES build. So the plugin `oneUri` hands every request for `vscode-uri` the CommonJS build, which `require` finds. Every module of the bundle then shares one copy of the class `URI`.
+
+The function `bundledForPage` bundles a list of entries for a page with both plugins, minified or not, and leaves outside the packages it is handed. It gives the bundler's output with its account of every file that went in. A bundle that fails gives what the bundler said as the failure `EntryNotBuilt`, which the chapter "The failure catalog" words. The function `pageEntryBuilt` bundles the page's entry through it, with Effect left outside. The tests of this chapter bundle their page host through it too, Effect and all, as a host would.
+
+The machine's entry needs neither `pathe` nor the facts of a page, since Node has both. The function `machineEntryBuilt` bundles it for Node, with Effect left outside, through the plugin `oneUri`, so it shares one class `URI` as the page's bundle does.
+
+=>
+
+const moduleOf = (name: string): string =>
+  Bun.fileURLToPath(new URL(`./${name}.ts`, import.meta.url))
+
+export const pageEntry = moduleOf('HostPage')
+
+export const machineEntry = moduleOf('Host')
+
+export const posixPath: Bun.BunPlugin = {
+  name: 'posix-path',
+  setup: (build) => {
+    build.onResolve({ filter: /^(node:)?path$/ }, () => ({
+      path: Bun.resolveSync('pathe', import.meta.dir),
+    }))
+  },
+}
+
+export const oneUri: Bun.BunPlugin = {
+  name: 'one-uri',
+  setup: (build) => {
+    build.onResolve({ filter: /^vscode-uri$/ }, () => ({
+      path: createRequire(import.meta.url).resolve('vscode-uri'),
+    }))
+  },
+}
+
+export const pageFacts: Readonly<Record<string, string>> = {
+  'process.platform': JSON.stringify('browser'),
+  'process.version': JSON.stringify('v22.0.0'),
+}
+
+export const peers: ReadonlyArray<string> = ['effect', 'effect/*']
+
+export class EntryNotBuilt extends Data.TaggedError('EntryNotBuilt')<{
+  readonly entry: string
+  readonly said: ReadonlyArray<string>
+}> {}
+
+const saidBy = (cause: unknown): ReadonlyArray<string> =>
+  cause instanceof AggregateError ? cause.errors.map(String) : [String(cause)]
+
+const built = (entry: string, config: Bun.BuildConfig): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  Effect.tryPromise({
+    try: () => Bun.build(config),
+    catch: (cause) => new EntryNotBuilt({ entry, said: saidBy(cause) }),
+  })
+
+export const bundledForPage = (
+  entries: ReadonlyArray<string>,
+  minify: boolean,
+  outside: ReadonlyArray<string>,
+): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  built(entries.join(' '), {
+    entrypoints: [...entries],
+    target: 'browser',
+    format: 'esm',
+    minify,
+    metafile: true,
+    external: [...outside],
+    plugins: [posixPath, oneUri],
+    define: { ...pageFacts },
+  })
+
+export const pageEntryBuilt = (minify: boolean): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  bundledForPage([pageEntry], minify, peers)
+
+export const machineEntryBuilt = (minify: boolean): Effect.Effect<Bun.BuildOutput, EntryNotBuilt> =>
+  built(machineEntry, {
+    entrypoints: [machineEntry],
+    target: 'node',
+    format: 'esm',
+    minify,
+    metafile: true,
+    external: [...peers],
+    plugins: [oneUri],
+  })
+
+~
+
+Each entry ships its declarations too. The function `declarationsOf` reads a module of the entries and writes its declarations through TypeScript's `transpileDeclaration`, which builds no program and checks no types. It can work that way because every export of an entry states its type, as the section "The two entries a host imports" requires. The repository's type checker checks those stated types against Loom's own whenever it checks this package. A transpiler that finds an export with no stated type gives a fault, and the function gives the faults as the failure `EntryNotBuilt`.
+
+A declaration names a module of the entries by its file in the package, as `shippedName` gives it, so `HostContract` becomes `host-contract`. The function `entriesShipped` gives every file the package ships for its hosts, each under its name: the bundle of each entry, any file the bundler gives beside it, and the declarations of the three modules.
+
+=>
+
+export interface ShippedFile {
+  readonly name: string
+  readonly contents: Blob | string
+}
+
+const shippedNames: ReadonlyArray<readonly [module: string, file: string]> = [
+  ['HostContract', 'host-contract'],
+  ['Host', 'host'],
+  ['HostPage', 'host-page'],
+]
+
+export const shippedName = (module: string): string =>
+  Option.getOrElse(
+    Option.map(
+      Array.findFirst(shippedNames, ([named]) => named === module),
+      ([, file]) => file,
+    ),
+    () => module,
+  )
+
+const shippedSpecifiers = (text: string): string =>
+  shippedNames.reduce(
+    (written, [module, file]) =>
+      written.replaceAll(`'./${module}'`, `'./${file}'`).replaceAll(`"./${module}"`, `"./${file}"`),
+    text,
+  )
+
+export const declarationsOf = (module: string): Effect.Effect<string, EntryNotBuilt> =>
+  Effect.tryPromise({
+    try: () => Bun.file(moduleOf(module)).text(),
+    catch: (cause) => new EntryNotBuilt({ entry: module, said: saidBy(cause) }),
+  }).pipe(
+    Effect.map((text) =>
+      ts.transpileDeclaration(text, {
+        fileName: `${module}.ts`,
+        reportDiagnostics: true,
+        compilerOptions: {
+          module: ts.ModuleKind.Preserve,
+          target: ts.ScriptTarget.ES2021,
+          strict: true,
+        },
+      }),
+    ),
+    Effect.flatMap((output) =>
+      Array.match(output.diagnostics ?? [], {
+        onEmpty: () => Effect.succeed(shippedSpecifiers(output.outputText)),
+        onNonEmpty: (faults) =>
+          Effect.fail(
+            new EntryNotBuilt({
+              entry: module,
+              said: faults.map((fault) => ts.flattenDiagnosticMessageText(fault.messageText, ' ')),
+            }),
+          ),
+      }),
+    ),
+  )
+
+const bundleShipped = (output: Bun.BuildOutput, file: string): ReadonlyArray<ShippedFile> =>
+  output.outputs.map(
+    (artifact): ShippedFile => ({
+      name: artifact.kind === 'entry-point' ? `${file}.js` : basename(artifact.path),
+      contents: artifact,
+    }),
+  )
+
+export const entriesShipped: Effect.Effect<ReadonlyArray<ShippedFile>, EntryNotBuilt> = Effect.all([
+  machineEntryBuilt(false).pipe(Effect.map((output) => bundleShipped(output, shippedName('Host')))),
+  pageEntryBuilt(false).pipe(Effect.map((output) => bundleShipped(output, shippedName('HostPage')))),
+  Effect.forEach(shippedNames, ([module, file]) =>
+    declarationsOf(module).pipe(Effect.map((text): ShippedFile => ({ name: `${file}.d.ts`, contents: text }))),
+  ),
+]).pipe(Effect.map((groups) => groups.flat()))
+
+## What the building draws on
+
+Effect gives the effect, `Array` and `Option` for the names, and `Data` for the failure. Bun gives the bundler, its plugin, and the resolution of a package. Node's `createRequire` resolves a package as `require` does, and its `basename` names a file the bundler gives. TypeScript writes the declarations.
+
+=>
+
+import { Array, Data, Effect, Option } from 'effect'
+import { createRequire } from 'node:module'
+import { basename } from 'node:path'
+import ts from 'typescript'
+
+## The building's module [src/EntryBuild.ts]
+
+=>
+
+::[What the building draws on]
+
+::[Building the entries]
+
+## One module for each platform
+
+A few of the things Loom does differ between a program on a machine and a page. A program on a machine hashes text with Node's own functions, and a browser has none of them.
+
+Loom writes the code for each such thing as a module twice, with the same exports: once under `src/platform/node`, and once under `src/platform/browser`. The code that uses the module imports it by one name, such as `#platform/digest`. The package's manifest maps the name, as the chapter "Packaging the Loom language" describes. A bundle for a browser takes the browser's copy. Bun, Node, Vite and the editor's type checks take the machine's copy. So the code that imports the module stays the same on both platforms, and neither copy carries the other's code.
+
+## A hash on either platform
+
+The fingerprint of a relation hashes what a section says with SHA-256, as the chapter "Fingerprints on relations" describes. The function `sha256Hex` gives that hash for a text, written as hexadecimal digits.
+
+A machine hashes with Node's `crypto`, which runs in native code. A browser lacks that module. Its own Web Crypto hashes only asynchronously, and the compiler takes a fingerprint inside a synchronous call. So the browser's copy hashes with `@noble/hashes`, a SHA-256 written in plain JavaScript. It first turns the text into the bytes of its UTF-8 encoding, as Node's function does. Both copies give the same digits for the same text, so a relation an author approved on a machine stays approved in a page.
+
+## The machine's hash [src/platform/node/digest.ts]
+
+=>
+
+import { createHash } from 'node:crypto'
+
+export const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex')
+
+## The page's hash [src/platform/browser/digest.ts]
+
+=>
+
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
+
+export const sha256Hex = (text: string): string => bytesToHex(sha256(utf8ToBytes(text)))
+
+## Two hashes that agree
+
+The case hashes a few texts with both copies and expects the same digits from each. The texts hold an empty string, plain ASCII, a long dash, a letter outside the basic plane, and a text long enough to fill more than one block of the hash.
+
+=>
+
+import { describe, expect, it } from 'bun:test'
+import { sha256Hex as onMachine } from '../src/platform/node/digest'
+import { sha256Hex as inPage } from '../src/platform/browser/digest'
+
+describe('the hash on either platform', () => {
+  it('gives the same digits for the same text', () => {
+    const texts = [
+      '',
+      'An overdraft is a balance below zero.',
+      'a long dash — here',
+      'a letter 𝔏 beyond the plane',
+      'x'.repeat(1000),
+    ]
+    expect(texts.map(inPage)).toEqual(texts.map(onMachine))
+  })
+})
+
+## The test file [test/PlatformDigest.test.ts]
+
+=>
+
+::[Two hashes that agree]
+
+## A page host that proves the entries
+
+Loom ships no worker of its own. A worker would have to decide how the texts of looms and the sessions of editors reach it, and that is the host's business. So Loom's tests carry a page host of their own, the reference page host, and prove the page's entry through it.
+
+The reference page host is a worker that keeps its workspaces in memory and serves one server for each port a page hands it. The tests run it in a Bun Worker, beside the server a machine runs over standard input and output, and the two servers must answer alike. They run it again where only the globals of a browser exist. The same host runs in real browsers too, as the section "The browsers' check" describes.
+
+## What a page says to its host [test/page-host/HostMessage.ts]
+
+A page speaks to the reference host in three messages, the cases of `HostMessage`. The message `Serve` hands the host a port and asks it to serve an editor over that port. It carries the name the page gives the server, the address the workspaces sit beneath, the data of each workspace, and the tropes the page carries. The message `Keep` changes the data the host keeps of one workspace for a server, as a save by another author would. The message `Close` names a server to end.
+
+A `Keep` and a `Close` each carry a port of their own, `reply`, and the host posts on it once it has done what the message asks. The page waits for that answer before it goes on. After a `Keep`, the page then tells the server that a file changed, and the server reads the data the host now keeps. After a `Close`, the page knows that nothing of the server runs on.
+
+A message crosses from one thread to another as a copy, which keeps every field of the case, and the ports it carries cross with it. The host tells the cases apart by their `_tag` field alone, so the copy serves as well as the original.
+
+=>
+
+import { Data } from 'effect'
+import type { CarriedTropes, Location, WorkspaceData } from '../../src/HostPage'
+
+export type HostMessage = Data.TaggedEnum<{
+  Serve: {
+    readonly id: string
+    readonly port: MessagePort
+    readonly address: string
+    readonly workspaces: Readonly<Record<Location, WorkspaceData>>
+    readonly tropes: CarriedTropes
+  }
+  Keep: {
+    readonly id: string
+    readonly workspace: Location
+    readonly data: WorkspaceData
+    readonly reply: MessagePort
+  }
+  Close: { readonly id: string; readonly reply: MessagePort }
+}>
+
+export const HostMessage = Data.taggedEnum<HostMessage>()
+
+## The reference page host
+
+The effect `served` is one server. It reads the workspaces of its `Serve` through the in-memory source, as the section "A source held in memory" of the chapter "Where a workspace is kept" describes, from `held`, a reference of the server's own. Beside that source it provides the page kit and the tropes the page carries. It serves the editor at the other end of the port, then waits for ever, so the server's scope stays open until something interrupts the server's fiber. Every server builds a source of its own, as the section "Nothing outlives a server" asks.
+
+The host keeps two maps of its servers, the `Servers`, each under the name the page gives a server. The map `running` is Effect's map of running fibers, a `FiberMap`. The map `kept` holds the reference each server's source reads. The effect `handled` answers one message. A `Serve` makes the server's reference, keeps it, and starts the server under its name. A `Keep` sets the data of one workspace in that reference, and the server's source reads it as it stands. A `Close` removes the server's fiber from its map, which interrupts the fiber and waits for it to end, and drops the server's reference. Interrupting the fiber closes the server's scope, which ends the server's connection and disposes its language services. A `Keep` and a `Close` each answer on their own port through `answered`, once they are done.
+
+The effect `hosting` hears the messages the page posts, one at a time and in order, through the `message` events of the worker's global scope. A worker has no process for a runtime to keep alive, so the host starts the effect with `Effect.runFork`, its runtime edge.
+
+=>
+
+type Serve = Extract<HostMessage, { readonly _tag: 'Serve' }>
+
+type Held = Ref.Ref<ReadonlyMap<Location, WorkspaceData>>
+
+interface Servers {
+  readonly running: FiberMap.FiberMap<string>
+  readonly kept: Ref.Ref<ReadonlyMap<string, Held>>
+}
+
+const served = (serve: Serve, held: Held): Effect.Effect<never> =>
+  serveOverPort(serve.port).pipe(
+    Effect.andThen(Effect.never),
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(PageKit, InMemorySource(serve.address, held), TropeShelf.carried(serve.tropes)),
+    ),
+  )
+
+const answered = (reply: MessagePort, id: string): Effect.Effect<void> =>
+  Effect.sync(() => reply.postMessage(id))
+
+const handled = (servers: Servers, message: HostMessage): Effect.Effect<void> =>
+  HostMessage.$match(message, {
+    Serve: (serve) =>
+      Ref.make<ReadonlyMap<Location, WorkspaceData>>(new Map(Object.entries(serve.workspaces))).pipe(
+        Effect.tap((held) => Ref.update(servers.kept, (all) => new Map(all).set(serve.id, held))),
+        Effect.flatMap((held) => FiberMap.run(servers.running, serve.id, served(serve, held))),
+        Effect.asVoid,
+      ),
+    Keep: ({ id, workspace, data, reply }) =>
+      Ref.get(servers.kept).pipe(
+        Effect.flatMap((all) =>
+          Option.match(Option.fromNullishOr(all.get(id)), {
+            onNone: () => Effect.void,
+            onSome: (held) =>
+              Ref.update(held, (workspaces) => new Map(workspaces).set(workspace, data)),
+          }),
+        ),
+        Effect.andThen(answered(reply, id)),
+      ),
+    Close: ({ id, reply }) =>
+      FiberMap.remove(servers.running, id).pipe(
+        Effect.andThen(
+          Ref.update(servers.kept, (all) => new Map([...all].filter(([server]) => server !== id))),
+        ),
+        Effect.andThen(answered(reply, id)),
+      ),
+  })
+
+const hosting: Effect.Effect<void> = Effect.all([
+  FiberMap.make<string>(),
+  Ref.make<ReadonlyMap<string, Held>>(new Map()),
+]).pipe(
+  Effect.flatMap(([running, kept]) =>
+    Stream.fromEventListener<MessageEvent<HostMessage>>(globalThis, 'message').pipe(
+      Stream.runForEach((event) => handled({ running, kept }, event.data)),
+    ),
+  ),
+  Effect.scoped,
+)
+
+Effect.runFork(hosting)
+
+## What the host draws on
+
+Effect gives the effects, the layer, the references, the map of fibers, `Option` and the stream of events. The page's entry gives what Loom provides a page: the in-memory source, the page kit, the shelf of tropes and the effect `serveOverPort`. The host's messages come from their own module.
+
+=>
+
+import { Effect, FiberMap, Layer, Option, Ref, Stream } from 'effect'
+import {
+  InMemorySource,
+  type Location,
+  PageKit,
+  serveOverPort,
+  TropeShelf,
+  type WorkspaceData,
+} from '../../src/HostPage'
+import { HostMessage } from './HostMessage'
+
+## The host's module [test/page-host/host.ts]
+
+=>
+
+::[What the host draws on]
+
+::[The reference page host]
+
+## The page's side of the host
+
+A page asks the host for its servers through the function `servedBy`, which takes the thread the host runs in and the address the workspaces sit beneath. A `HostThread` is whatever a page posts the host's messages to, with the ports they carry: a worker, or one end of a `MessageChannel` whose other end the host hears. The function gives a function of the type `Served`, which asks the host for one server. That function opens a `MessageChannel`, two ports joined to each other. It hands one port to the host in a `Serve`, and makes the other the editor's end: a connection over which the editor speaks the protocol.
+
+A `HostedServer` holds that connection and two functions. The function `keep` changes the data the host keeps of one workspace for the server. The function `close` ends the server, then disposes the editor's connection and closes its port. Each asks the host through `answered`, which hands the host a port of its own to answer on, and waits for the answer.
+
+Bun's workers and a browser's give the same `Worker`, `MessageChannel` and message events, so the page's side runs unchanged in both.
+
+=>
+
+export interface HostThread {
+  readonly postMessage: (message: HostMessage, transfer: Array<MessagePort>) => void
+}
+
+export interface HostedServer {
+  readonly connection: MessageConnection
+  readonly keep: (workspace: Location, data: WorkspaceData) => Promise<void>
+  readonly close: () => Promise<void>
+}
+
+export type Served = (
+  id: string,
+  workspaces: Readonly<Record<Location, WorkspaceData>>,
+  tropes: CarriedTropes,
+) => HostedServer
+
+const answered = (
+  thread: HostThread,
+  asked: (reply: MessagePort) => HostMessage,
+): Promise<void> =>
+  new Promise((resolve) => {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
+      resolve()
+    }
+    thread.postMessage(asked(channel.port2), [channel.port2])
+  })
+
+export const servedBy =
+  (thread: HostThread, address: string): Served =>
+  (id, workspaces, tropes) => {
+    const channel = new MessageChannel()
+    thread.postMessage(
+      HostMessage.Serve({ id, port: channel.port2, address, workspaces, tropes }),
+      [channel.port2],
+    )
+    const connection = createMessageConnection(
+      new BrowserMessageReader(channel.port1),
+      new BrowserMessageWriter(channel.port1),
+    )
+    return {
+      connection,
+      keep: (workspace, data) =>
+        answered(thread, (reply) => HostMessage.Keep({ id, workspace, data, reply })),
+      close: () =>
+        answered(thread, (reply) => HostMessage.Close({ id, reply })).then(() => {
+          connection.dispose()
+          channel.port1.close()
+        }),
+    }
+  }
+
+## What the page's side draws on
+
+The protocol's library for a browser gives the connection over a port, with its reader and its writer. The page's entry gives the shapes of a location, a workspace's data and the carried tropes. The host's messages come from their module.
+
+=>
+
+import {
+  BrowserMessageReader,
+  BrowserMessageWriter,
+  createMessageConnection,
+  type MessageConnection,
+} from 'vscode-jsonrpc/browser'
+import type { CarriedTropes, Location, WorkspaceData } from '../../src/HostPage'
+import { HostMessage } from './HostMessage'
+
+## The page's side module [test/page-host/HostedServers.ts]
+
+=>
+
+::[What the page's side draws on]
+
+::[The page's side of the host]
+
+## Two workspaces to ask about
+
+The workspace `book` holds two chapters. The first, `greeting`, composes a section the second writes, and links to that section from its prose, naming it through the chapter that holds it, as `Names, The name`. Its prose also links to a page on the web, as Markdown writes a link. The workspace `diagrams` installs the Mermaid trope, and its one chapter holds a box of the trope's `Mermaid` kind.
+
+A workspace is a `Kept` value: its configuration, the text of each of its looms under the loom's path within the workspace, and the relations it keeps, if it keeps any. Every workspace a page keeps sits beneath one `address`, under its own name, as `workspaceIn` gives it. The function `locationIn` gives the location of one loom of a workspace. The function `dataOf` turns one kept workspace into the data the reference host keeps for it, and `heldIn` turns several into the data of each beneath `address`.
+
+=>
+
+export const lines = (...rows: ReadonlyArray<string>): string => `${rows.join('\n')}\n`
+
+const anchor = (name: string): string => `::${'['}${name}]`
+
+const greeting = lines(
+  '---',
+  'Chapter 1: Greeting',
+  'Package: greeting.ts',
+  'Language: TypeScript',
+  '---',
+  '',
+  '# Greeting',
+  '',
+  `The greeting says hello to ${anchor('Names, The name')}.`,
+  '',
+  'Read more at [the Loom site](https://loomframework.com).',
+  '',
+  '## The greeting {Tangle}',
+  '',
+  '=>',
+  '',
+  anchor('Names, The name'),
+  '',
+  'console.log(`hello ${name}`)',
+  '',
+  '## A farewell {lang=TypeScript}',
+  '',
+  '=>',
+  '',
+  "console.log('bye')",
+)
+
+const names = lines(
+  '---',
+  'Chapter 2: Names',
+  'Language: TypeScript',
+  '---',
+  '',
+  '# Names',
+  '',
+  '## The name',
+  '',
+  '=>',
+  '',
+  "const name = 'world'",
+)
+
+const cells = lines(
+  '---',
+  'Part I, Chapter 1: Cells',
+  '---',
+  '',
+  '# Cells',
+  '',
+  '::: The passes {Mermaid}',
+  'flowchart LR',
+  ':::',
+)
+
+export interface Kept {
+  readonly manifest: unknown
+  readonly looms: Readonly<Record<string, string>>
+  readonly relations?: ReadonlyArray<unknown>
+}
+
+export const book: Kept = {
+  manifest: { corpus: 'corpus' },
+  looms: { 'corpus/greeting.loom': greeting, 'corpus/names.loom': names },
+}
+
+const diagrams: Kept = {
+  manifest: { corpus: 'corpus', tropes: { mermaid: {} } },
+  looms: { 'corpus/cells.loom': cells },
+}
+
+export const address = 'memory:/workspaces'
+
+export const workspaceIn = (workspace: string): Location => `${address}/${workspace}`
+
+export const locationIn = (workspace: string, path: string): Location =>
+  `${workspaceIn(workspace)}/${path}`
+
+const dataOf = (workspace: string, { manifest, looms, relations }: Kept): WorkspaceData => ({
+  manifest,
+  looms: Object.fromEntries(
+    Object.entries(looms).map(([path, text]) => [locationIn(workspace, path), text]),
+  ),
+  relations: relations ?? [],
+})
+
+export const heldIn = (
+  kept: Readonly<Record<string, Kept>>,
+): Readonly<Record<Location, WorkspaceData>> =>
+  Object.fromEntries(
+    Object.entries(kept).map(([workspace, each]) => [workspaceIn(workspace), dataOf(workspace, each)]),
+  )
+
+## The questions an editor asks
+
+The function `greeted` greets a server with the workspaces it is handed, each a `Folder` with its address and its name, the way an editor does. It declares what an editor declares: that it keeps workspace folders, and that it watches the files a server asks it to. Volar listens for changed files only from an editor that watches them. A caller may have it declare more about the workspace, in `declared`. The function answers every request the server sends back with nothing. The function `folderOf` gives the folder of a workspace beneath `address`, and the function `opened` tells a server that the editor opened a loom.
+
+The function `answersOf` opens the first chapter and asks the questions an editor asks about it: its problems, the place where a name in its code is defined, the explanation of the key a heading carries in braces, what those braces may hold, its outline, the books of the workspace, and the edit that retitles it. Its answers are an `Answers` value.
+
+The function `problemsIn` asks for the problems of a loom, and `errorsIn` keeps the errors among them. The function `boxFaultsOf` keeps the faults of a box, and `driftIn` keeps the warnings that a reference drifted from what an author approved. The function `linksIn` gives the targets of the links a loom holds.
+
+=>
+
+export interface Folder {
+  readonly uri: string
+  readonly name: string
+}
+
+export const folderOf = (workspace: string): Folder => ({
+  uri: workspaceIn(workspace),
+  name: workspace,
+})
+
+export const greeted = async (
+  connection: MessageConnection,
+  folders: ReadonlyArray<Folder>,
+  declared: WorkspaceClientCapabilities = {},
+): Promise<void> => {
+  connection.onRequest(() => null)
+  connection.listen()
+  await connection.sendRequest('initialize', {
+    processId: null,
+    rootUri: null,
+    workspaceFolders: folders,
+    capabilities: {
+      workspace: {
+        workspaceFolders: true,
+        didChangeWatchedFiles: { dynamicRegistration: true },
+        ...declared,
+      },
+    },
+  })
+  await connection.sendNotification('initialized', {})
+}
+
+export const opened = (connection: MessageConnection, uri: string, text: string): Promise<void> =>
+  connection.sendNotification('textDocument/didOpen', {
+    textDocument: { uri, languageId: 'loom', version: 1, text },
+  })
+
+export const answersOf = async (connection: MessageConnection, uri: string) => {
+  const at = { textDocument: { uri }, position: { line: 16, character: 5 } }
+  await opened(connection, uri, greeting)
+  return {
+    problems: await connection.sendRequest('textDocument/diagnostic', { textDocument: { uri } }),
+    definition: await connection.sendRequest('textDocument/definition', at),
+    hover: await connection.sendRequest('textDocument/hover', {
+      textDocument: { uri },
+      position: { line: 20, character: 16 },
+    }),
+    completion: await connection.sendRequest('textDocument/completion', {
+      textDocument: { uri },
+      position: { line: 20, character: 15 },
+    }),
+    outline: await connection.sendRequest('loom/outline', { uri }),
+    books: await connection.sendRequest('loom/contents'),
+    retitled: await connection.sendRequest('loom/edit', {
+      edit: { _tag: 'RetitleLoom', uri, title: 'Hello' },
+    }),
+  }
+}
+
+export type Answers = Awaited<ReturnType<typeof answersOf>>
+
+interface Problem {
+  readonly message: string
+  readonly severity?: number
+}
+
+const problemsIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<Problem>> =>
+  connection
+    .sendRequest<{ readonly items: ReadonlyArray<Problem> }>('textDocument/diagnostic', {
+      textDocument: { uri },
+    })
+    .then(({ items }) => items)
+
+const errorsIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  problemsIn(connection, uri).then((problems) =>
+    problems.filter(({ severity }) => severity === 1).map(({ message }) => message),
+  )
+
+const messagesIn = (
+  connection: MessageConnection,
+  uri: string,
+  kept: (message: string) => boolean,
+): Promise<ReadonlyArray<string>> =>
+  problemsIn(connection, uri).then((problems) => problems.map(({ message }) => message).filter(kept))
+
+const boxFaultsOf = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  messagesIn(connection, uri, (message) => message.startsWith('A box takes no'))
+
+const driftIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  messagesIn(connection, uri, (message) => message.includes('has changed since'))
+
+const linksIn = (connection: MessageConnection, uri: string): Promise<ReadonlyArray<string>> =>
+  connection
+    .sendRequest<ReadonlyArray<{ readonly target?: string }>>('textDocument/documentLink', {
+      textDocument: { uri },
+    })
+    .then((links) => Array.getSomes(links.map(({ target }) => Option.fromNullishOr(target))))
+
+## Everything a page host must do
+
+The function `scenario` puts every question a page host must answer to the servers it is handed, and gives a `Report` of what they answered.
+
+- One server, `asked`, gives its `Answers`, then the targets of the first chapter's links.
+- Two servers judge the box of the `diagrams` workspace, one carrying the looms of the Mermaid trope and one carrying none. The function `boxFaultsIn` gives the faults a server finds in the box.
+- Two servers serve the `book` workspace side by side. The `edited` server holds an edit of the second chapter that was never saved, which renames the section the first chapter composes. It gives the errors it then finds in the first chapter. The `unedited` server gives where it stands, its books and the errors of the first chapter, as `standingOf` reads them. It gives them once while the edited server holds its edit, and once after the edited server has closed.
+- One server, `stored`, follows what storage does behind its back, as `storedBy` reads it. The host keeps each change through the server's `keep`. The page then tells the server of it as an editor would, through `fileChanged`, with the number the protocol gives a file created, changed or deleted, as `fileChange` names them. The `book` workspace opens with an approval of the first chapter's link whose fingerprint no longer matches, `staleApproval`, so the link has drifted. Storage then drops the approval and reports its relations changed. Next it deletes the second chapter, creates it again, and changes it, renaming the section the first chapter composes, and the server gives the errors of the first chapter after each. Last, the editor adds the `diagrams` workspace as a folder, which opens with no trope installed, and storage then installs the Mermaid trope in its configuration. The server gives the faults of the box before the trope is installed and after.
+
+The scenario takes the text of the Mermaid trope's loom from its caller, since a page reads no file except through the server that sent the page.
+
+=>
+
+interface Standing {
+  readonly books: unknown
+  readonly errors: ReadonlyArray<string>
+}
+
+export interface Report {
+  readonly answers: Answers
+  readonly links: ReadonlyArray<string>
+  readonly boxFaults: {
+    readonly carried: ReadonlyArray<string>
+    readonly bare: ReadonlyArray<string>
+  }
+  readonly apart: {
+    readonly edited: ReadonlyArray<string>
+    readonly before: Standing
+    readonly after: Standing
+  }
+  readonly stored: Stored
+}
+
+interface Stored {
+  readonly drift: { readonly before: ReadonlyArray<string>; readonly after: ReadonlyArray<string> }
+  readonly deleted: ReadonlyArray<string>
+  readonly created: ReadonlyArray<string>
+  readonly changed: ReadonlyArray<string>
+  readonly installed: {
+    readonly before: ReadonlyArray<string>
+    readonly after: ReadonlyArray<string>
+  }
+}
+
+export const reportParts: ReadonlyArray<keyof Report> = [
+  'answers',
+  'links',
+  'boxFaults',
+  'apart',
+  'stored',
+]
+
+const greetingIn = locationIn('book', 'corpus/greeting.loom')
+
+const namesIn = locationIn('book', 'corpus/names.loom')
+
+const cellsIn = locationIn('diagrams', 'corpus/cells.loom')
+
+const renamed = names.replace('## The name', '## Another name')
+
+const standingOf = async (connection: MessageConnection): Promise<Standing> => ({
+  books: await connection.sendRequest('loom/contents'),
+  errors: await errorsIn(connection, greetingIn),
+})
+
+const boxFaultsIn = async (
+  serve: Served,
+  id: string,
+  tropes: CarriedTropes,
+): Promise<ReadonlyArray<string>> => {
+  const server = serve(id, heldIn({ diagrams }), tropes)
+  await greeted(server.connection, [folderOf('diagrams')])
+  await opened(server.connection, cellsIn, cells)
+  const faults = await boxFaultsOf(server.connection, cellsIn)
+  await server.close()
+  return faults
+}
+
+const fileChange = { created: 1, changed: 2, deleted: 3 } as const
+
+const fileChanged = (connection: MessageConnection, uri: string, type: number): Promise<void> =>
+  connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri, type }] })
+
+const staleApproval = {
+  loom: greetingIn,
+  section: 'Greeting',
+  kind: 'link',
+  to: 'Names, The name',
+  fingerprint: 'stale',
+}
+
+const storedBy = async (serve: Served, mermaid: string): Promise<Stored> => {
+  const server = serve(
+    'stored',
+    heldIn({
+      book: { ...book, relations: [staleApproval] },
+      diagrams: { ...diagrams, manifest: { corpus: 'corpus' } },
+    }),
+    { mermaid: { '01-mermaid.loom': mermaid } },
+  )
+  const { connection } = server
+  const keptAndTold = async (workspace: string, kept: Kept, file: string, type: number) => {
+    await server.keep(workspaceIn(workspace), dataOf(workspace, kept))
+    await fileChanged(connection, file, type)
+  }
+  await greeted(connection, [folderOf('book')])
+  await opened(connection, greetingIn, greeting)
+  const driftBefore = await driftIn(connection, greetingIn)
+  await keptAndTold('book', book, `${workspaceIn('book')}/.loom/relations.lock`, fileChange.changed)
+  const driftAfter = await driftIn(connection, greetingIn)
+  const greetingAlone = { ...book, looms: { 'corpus/greeting.loom': greeting } }
+  await keptAndTold('book', greetingAlone, namesIn, fileChange.deleted)
+  const deleted = await errorsIn(connection, greetingIn)
+  await keptAndTold('book', book, namesIn, fileChange.created)
+  const created = await errorsIn(connection, greetingIn)
+  const namesRenamed = { ...book, looms: { ...book.looms, 'corpus/names.loom': renamed } }
+  await keptAndTold('book', namesRenamed, namesIn, fileChange.changed)
+  const changed = await errorsIn(connection, greetingIn)
+  await connection.sendNotification('workspace/didChangeWorkspaceFolders', {
+    event: { added: [folderOf('diagrams')], removed: [] },
+  })
+  await opened(connection, cellsIn, cells)
+  const installedBefore = await boxFaultsOf(connection, cellsIn)
+  const configuration = `${workspaceIn('diagrams')}/.loom/config.yaml`
+  await keptAndTold('diagrams', diagrams, configuration, fileChange.changed)
+  const installedAfter = await boxFaultsOf(connection, cellsIn)
+  await server.close()
+  return {
+    drift: { before: driftBefore, after: driftAfter },
+    deleted,
+    created,
+    changed,
+    installed: { before: installedBefore, after: installedAfter },
+  }
+}
+
+export const scenario = async (serve: Served, mermaid: string): Promise<Report> => {
+  const asked = serve('asked', heldIn({ book }), {})
+  await greeted(asked.connection, [folderOf('book')])
+  const answers = await answersOf(asked.connection, greetingIn)
+  const links = await linksIn(asked.connection, greetingIn)
+  await asked.close()
+  const carried = await boxFaultsIn(serve, 'carried', { mermaid: { '01-mermaid.loom': mermaid } })
+  const bare = await boxFaultsIn(serve, 'bare', {})
+  const edited = serve('edited', heldIn({ book }), {})
+  const unedited = serve('unedited', heldIn({ book }), {})
+  await greeted(edited.connection, [folderOf('book')])
+  await greeted(unedited.connection, [folderOf('book')])
+  await opened(edited.connection, greetingIn, greeting)
+  await opened(unedited.connection, greetingIn, greeting)
+  await opened(edited.connection, namesIn, names)
+  await edited.connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: namesIn, version: 2 },
+    contentChanges: [{ text: renamed }],
+  })
+  const editedErrors = await errorsIn(edited.connection, greetingIn)
+  const before = await standingOf(unedited.connection)
+  await edited.close()
+  const after = await standingOf(unedited.connection)
+  await unedited.close()
+  const stored = await storedBy(serve, mermaid)
+  return {
+    answers,
+    links,
+    boxFaults: { carried, bare },
+    apart: { edited: editedErrors, before, after },
+    stored,
+  }
+}
+
+## What the questions draw on
+
+Effect gives `Array` and `Option`, to keep the links that name a target. The page's entry gives the shapes of a location, a workspace's data and the carried tropes, and the page's side gives the function that asks for a server. The protocol's library gives the type of a connection, and the server's library gives the shape of what an editor declares about its workspace.
+
+=>
+
+import { Array, Option } from 'effect'
+import type { MessageConnection } from 'vscode-jsonrpc/browser'
+import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
+import type { CarriedTropes, Location, WorkspaceData } from '../../src/HostPage'
+import type { Served } from './HostedServers'
+
+## The questions' module [test/page-host/scenario.ts]
+
+=>
+
+::[What the questions draw on]
+
+::[Two workspaces to ask about]
+
+::[The questions an editor asks]
+
+::[Everything a page host must do]
+
+## What the machine answers
+
+The function `answersFrom` puts the questions of `answersOf` to a server on a machine, which a command starts. It writes the `book` workspace into a fresh folder through `keptOnDisk`, starts the server in that folder, greets it with the workspace's folder, and asks. Whatever the server writes to its error stream reaches the test's own. The command `lspCommand` starts the server from Loom's source over standard input and output, as `loom lsp` starts it, and the function `machineAnswers` asks that server.
+
+The server on a machine names each loom by the address of its file, and the reference host names it by its location in memory. So `keptInMemory` writes each answer as the reference host would name the same loom: wherever the folder appears, by its address or by its path, `address` takes its place. The address of a piece of embedded code carries the loom's address encoded twice, through `twiceEncoded`, and there `address` takes the folder's place encoded the same way. Every other part of an answer must match as it stands.
+
+=>
+
+const serverEntry = fileURLToPath(new URL('../../src/index.ts', import.meta.url))
+
+const keptOnDisk = (folder: string, workspace: string, kept: Kept): void => {
+  const root = join(folder, workspace)
+  mkdirSync(join(root, '.loom'), { recursive: true })
+  writeFileSync(join(root, '.loom', 'config.yaml'), stringify(kept.manifest))
+  Object.entries(kept.looms).forEach(([path, text]) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  })
+}
+
+const twiceEncoded = (text: string): string => encodeURIComponent(encodeURIComponent(text))
+
+const keptInMemory = (answers: Answers, folder: string): Answers =>
+  JSON.parse(
+    JSON.stringify(answers)
+      .replaceAll(twiceEncoded(pathToFileURL(folder).href), twiceEncoded(address))
+      .replaceAll(pathToFileURL(folder).href, address)
+      .replaceAll(folder, address),
+  )
+
+export const answersFrom = async (
+  command: readonly [string, ...ReadonlyArray<string>],
+): Promise<Answers> => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'loom-machine-')))
+  keptOnDisk(folder, 'book', book)
+  const [program, ...args] = command
+  const child = spawn(program, args, { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] })
+  const connection = createMessageConnection(
+    new StreamMessageReader(child.stdout),
+    new StreamMessageWriter(child.stdin),
+  )
+  try {
+    await greeted(connection, [{ uri: pathToFileURL(join(folder, 'book')).href, name: 'book' }])
+    const greetingFile = pathToFileURL(join(folder, 'book', 'corpus', 'greeting.loom')).href
+    return keptInMemory(await answersOf(connection, greetingFile), folder)
+  } finally {
+    connection.dispose()
+    child.kill()
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+export const lspCommand: readonly [string, ...ReadonlyArray<string>] = [
+  process.execPath,
+  serverEntry,
+  '--stdio',
+]
+
+export const machineAnswers = (): Promise<Answers> => answersFrom(lspCommand)
+
+## What a machine writes to its editor
+
+A server on a machine speaks to its editor over standard output. The editor reads every byte there as part of a message, so a line that anything else writes there breaks the stream. The editor then loses the messages after that line. The function `heardFrom` starts a server the way `answersFrom` does, and records what the server writes, so a case can tell whether the stream holds messages alone.
+
+The function writes `rubyBook` into a fresh folder through `keptOnDisk`. That workspace is the `book` workspace with Ruby activated and its package never installed, so the server warns as it loads the workspace's languages. The function starts the server with the command it is handed, and greets it through `greeted`. It then waits, through `logsHeard`, until the editor's log holds every line in `wanted`, as `heardAll` tells, or until fifteen seconds pass. The function gives what it heard as a `Heard` value.
+
+The editor's end of the connection reads the server's output through `recordedInto`, which keeps a copy of every byte in `stream`. The protocol frames each message with a header that gives the message's length in bytes. The function `framesIn` reads the copy as such frames. It gives the messages when every byte belongs to one, and nothing when a byte belongs to none. It finds each header itself, and `framedFrom` reads the message after it, through `messageIn`, then the frames that follow. The copy may end partway through a message that is still arriving. The function `arriving` tells the start of such a frame from a stray line, so `framesIn` leaves that message out and does not fail.
+
+The function `logsIn` keeps the messages that carry a line for the editor's log, each a `LogLine` with its type and its words. The function `logsSoFar` reads those lines from the copy as it stands. The command `stdioHostCommand` starts the host that the section "A host that writes to its console" gives.
+
+=>
+
+const machineHost = fileURLToPath(new URL('./machine-host.ts', import.meta.url))
+
+export const stdioHostCommand: readonly [string, ...ReadonlyArray<string>] = [
+  process.execPath,
+  machineHost,
+]
+
+const rubyBook: Kept = { ...book, manifest: { corpus: 'corpus', languages: { ruby: {} } } }
+
+const recordedInto = (stream: Ref.Ref<Buffer>): Transform =>
+  new Transform({
+    transform: (chunk: Buffer, _encoding, passed) => {
+      Effect.runSync(Ref.update(stream, (bytes) => Buffer.concat([bytes, chunk])))
+      passed(null, chunk)
+    },
+  })
+
+const header = /^Content-Length: (\d+)\r\n\r\n/
+
+const arriving = (text: string): boolean =>
+  'Content-Length: '.startsWith(text) || /^Content-Length: \d+(\r(\n\r?)?)?$/.test(text)
+
+const messageIn = Option.liftThrowable((body: string): unknown => JSON.parse(body))
+
+export const framesIn = (stream: Buffer): Option.Option<ReadonlyArray<unknown>> =>
+  Option.match(Option.fromNullishOr(header.exec(stream.toString('latin1'))), {
+    onNone: () => (arriving(stream.toString('latin1')) ? Option.some([]) : Option.none()),
+    onSome: ([head, length]) => framedFrom(stream, head.length, head.length + Number(length)),
+  })
+
+const framedFrom = (
+  stream: Buffer,
+  start: number,
+  end: number,
+): Option.Option<ReadonlyArray<unknown>> =>
+  stream.length < end
+    ? Option.some([])
+    : Option.flatMap(messageIn(stream.subarray(start, end).toString()), (message) =>
+        Option.map(framesIn(stream.subarray(end)), (rest) => [message, ...rest]),
+      )
+
+const LogLineSchema = Schema.Struct({ type: Schema.Number, message: Schema.String })
+
+export type LogLine = typeof LogLineSchema.Type
+
+const logMessageOf = Schema.decodeUnknownOption(
+  Schema.Struct({ method: Schema.Literal('window/logMessage'), params: LogLineSchema }),
+)
+
+const logsIn = (messages: ReadonlyArray<unknown>): ReadonlyArray<LogLine> =>
+  Array.getSomes(messages.map((message) => logMessageOf(message))).map(({ params }) => params)
+
+const heardAll =
+  (wanted: ReadonlyArray<LogLine>) =>
+  (logs: ReadonlyArray<LogLine>): boolean =>
+    wanted.every((line) =>
+      logs.some((log) => log.type === line.type && log.message === line.message),
+    )
+
+const logsSoFar = (stream: Ref.Ref<Buffer>): Effect.Effect<ReadonlyArray<LogLine>> =>
+  Ref.get(stream).pipe(
+    Effect.map((bytes) => Option.match(framesIn(bytes), { onNone: () => [], onSome: logsIn })),
+  )
+
+const logsHeard = (
+  stream: Ref.Ref<Buffer>,
+  wanted: ReadonlyArray<LogLine>,
+): Effect.Effect<ReadonlyArray<LogLine>> =>
+  logsSoFar(stream).pipe(
+    Effect.repeat({ until: heardAll(wanted), schedule: Schedule.spaced('50 millis') }),
+    Effect.timeoutOption('15 seconds'),
+    Effect.andThen(logsSoFar(stream)),
+  )
+
+export interface Heard {
+  readonly parsed: boolean
+  readonly logs: ReadonlyArray<LogLine>
+}
+
+export const heardFrom = (
+  command: readonly [string, ...ReadonlyArray<string>],
+  wanted: ReadonlyArray<LogLine>,
+): Effect.Effect<Heard, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const folder = yield* Effect.acquireRelease(
+      Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), 'loom-machine-')))),
+      (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true })),
+    )
+    yield* Effect.sync(() => keptOnDisk(folder, 'book', rubyBook))
+    const [program, ...args] = command
+    const child = yield* Effect.acquireRelease(
+      Effect.sync(() => spawn(program, args, { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] })),
+      (child) => Effect.sync(() => child.kill()),
+    )
+    const stream = yield* Ref.make<Buffer>(Buffer.alloc(0))
+    const connection = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        createMessageConnection(
+          new StreamMessageReader(child.stdout.pipe(recordedInto(stream))),
+          new StreamMessageWriter(child.stdin),
+        ),
+      ),
+      (connection) => Effect.sync(() => connection.dispose()),
+    )
+    yield* Effect.promise(() =>
+      greeted(connection, [{ uri: pathToFileURL(join(folder, 'book')).href, name: 'book' }]),
+    ).pipe(Effect.timeoutOption('15 seconds'))
+    const logs = yield* logsHeard(stream, wanted)
+    return { parsed: Option.isSome(framesIn(yield* Ref.get(stream))), logs }
+  })
+
+## What the machine's module draws on
+
+Node gives the child process, the files, the folder for temporary files, the conversion between a path and its address, and a stream that passes bytes on as it reads them. Effect gives the effects, the references, the scopes, the schedule a wait repeats on, `Option` and `Array`, and the schema that reads a line of the editor's log. The protocol's library for Node gives the connection over a process's input and output, and the `yaml` package writes the configuration. The questions and the workspace come from their module.
+
+=>
+
+import { Array, Effect, Option, Ref, Schedule, Schema, type Scope } from 'effect'
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { Transform } from 'node:stream'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import {
+  createMessageConnection,
+  StreamMessageReader,
+  StreamMessageWriter,
+} from 'vscode-jsonrpc/node'
+import { stringify } from 'yaml'
+import { address, type Answers, answersOf, book, greeted, type Kept } from './scenario'
+
+## The machine's module [test/page-host/machine.ts]
+
+=>
+
+::[What the machine's module draws on]
+
+::[What the machine answers]
+
+::[What a machine writes to its editor]
+
+## A host that writes to its console
+
+A host that starts Loom in a process of its own runs a program of its own there. The module `machine-host.ts` is such a program, run from Loom's source. It serves standard input and output through `serveOverStdio`, with the machine kit. Once the server listens, the program writes a line to its console, as any program a host runs may.
+
+## The machine host's module [test/page-host/machine-host.ts]
+
+=>
+
+import { Console, Effect } from 'effect'
+import { MachineKit, serveOverStdio } from '../../src/Host'
+
+Effect.runFork(
+  serveOverStdio.pipe(
+    Effect.andThen(Console.log('The host has started its server')),
+    Effect.andThen(Effect.never),
+    Effect.scoped,
+    Effect.provide(MachineKit),
+  ),
+)
+
+## The page's entry leans on nothing of Node
+
+The first cases read the bundler's account of the page's entry, through the same `reachedIn` the tests of the chapter "Reading a loom in a page" use. The entry names no module built into Node or into Bun.
+
+The entry leaves Effect to the host. No file of Effect goes into the bundle, and the bundle imports Effect and nothing else, as Bun's own scanner of imports reads the bundle's text. The scanner reads the text rather than the account, because the account also lists a module that a file imports for its types alone, which the bundle never loads.
+
+The page that leans on Node, bundled with the entry's plugins, still names Node's file system, so the plugins hand over Node's paths and nothing else. Without that case, the first would go on passing on the day the bundler stopped giving an account.
+
+The cases build the page's entry once, unminified, as `pageBuilt`. The function `codeOf` gives the text of a bundle, and `accountOf` gives the bundler's account of it.
+
+=>
+
+const pageBuilt = await Effect.runPromise(pageEntryBuilt(false))
+
+const codeOf = (built: Bun.BuildOutput): Promise<string> =>
+  Promise.all(built.outputs.map((output) => output.text())).then((texts) => texts.join('\n'))
+
+const accountOf = (built: Bun.BuildOutput): Option.Option<Bun.BuildMetafile> =>
+  Option.fromNullishOr(built.metafile)
+
+describe("the page's entry", () => {
+  it('imports no module built into Node or into Bun', () => {
+    const reached = Option.match(accountOf(pageBuilt), {
+      onNone: () => [{ module: 'no account', from: '' }],
+      onSome: (account) => reachedIn(account, root),
+    })
+    expect(reached).toEqual([])
+  })
+
+  it('leaves Effect to the host', async () => {
+    const inputs = Option.match(accountOf(pageBuilt), {
+      onNone: () => [],
+      onSome: (account) => Object.keys(account.inputs),
+    })
+    const imported = new Bun.Transpiler({ loader: 'js' })
+      .scanImports(await codeOf(pageBuilt))
+      .map(({ path }) => path)
+    expect(inputs.filter((file) => file.includes('node_modules/effect/'))).toEqual([])
+    expect(imported.filter((path) => path !== 'effect' && !path.startsWith('effect/'))).toEqual([])
+    expect(imported).toContain('effect')
+  })
+
+  it.effect('still names a module of Node that a page imports', () =>
+    bundledForPage([join(import.meta.dir, 'browser', 'leans-on-node.ts')], false, []).pipe(
+      Effect.map((leaning) => {
+        const reached = Option.match(accountOf(leaning), {
+          onNone: () => [],
+          onSome: (account) => reachedIn(account, root),
+        })
+        expect(reached).toEqual([
+          { module: 'fs', from: 'packages/loom-lang/test/browser/leans-on-node.ts' },
+        ])
+      }),
+    ),
+  )
+})
+
+## What a page loads
+
+A page loads its host before Loom answers anything, so the next case weighs the reference page host: its bundle with Effect inside, minified and compressed, as a server sends it. A host that shares its Effect with Loom loads Effect once, so this is all a page loads to serve looms. It weighs about 440 kilobytes. The budget is 500, so the case fails when the bundle grows by about an eighth, and it prints the weight on every run.
+
+=>
+
+describe('the page a host serves', () => {
+  it.effect(
+    'weighs what a page can wait for',
+    () =>
+      bundledForPage([join(import.meta.dir, 'page-host', 'host.ts')], true, []).pipe(
+        Effect.flatMap((built) => Effect.promise(() => codeOf(built))),
+        Effect.map((code) => {
+          const weight = Bun.gzipSync(Buffer.from(code)).length
+          console.log(
+            `size: the reference page host, Effect and all, loads ${(weight / 1000).toFixed(1)} kB, compressed`,
+          )
+          expect(weight).toBeLessThan(500_000)
+        }),
+      ),
+    30_000,
+  )
+})
+
+## A host checks its code against the declarations alone
+
+A host's type checker knows Loom only through the declarations the package ships, so the next cases check those declarations as a host would. They import nothing but Effect and one another.
+
+The function `hostProject` builds a folder laid out as a host's project. It installs the package as `@athrio/loom`, with its manifest and the files of its `dist` folder it is handed, puts Effect beside it, and writes the host's own files. These cases hand it the three declarations. The function `faultsIn` gives the faults TypeScript finds in one file of a program. The effect `hostFaults` checks every host's file once, the first time a case asks, and gives the faults of each file under its name.
+
+Three files stand for hosts. The host in a page serves a port over a storage of its own, and the host on a machine serves standard input and output with the machine kit. Both check clean. The third host forgets its source, and its checker refuses it, naming the services it lacks. Without the third, the first two would go on passing on the day the checker stopped finding Effect, since a checker reads every type it cannot find as one that fits anything.
+
+=>
+
+const declared = await Effect.runPromise(
+  Effect.forEach(['HostContract', 'Host', 'HostPage'], (module) =>
+    declarationsOf(module).pipe(
+      Effect.map((text) => [`${shippedName(module)}.d.ts`, text] as const),
+    ),
+  ),
+)
+
+const effectPackage = dirname(createRequire(import.meta.url).resolve('effect/package.json'))
+
+const hostProject = (
+  files: Readonly<Record<string, string>>,
+  dist: ReadonlyArray<readonly [string, string]>,
+): string => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'loom-host-types-')))
+  const shipped = join(folder, 'node_modules', '@athrio', 'loom')
+  mkdirSync(join(shipped, 'dist'), { recursive: true })
+  writeFileSync(
+    join(shipped, 'package.json'),
+    readFileSync(join(root, 'packages', 'loom', 'package.json'), 'utf8'),
+  )
+  dist.forEach(([name, text]) => writeFileSync(join(shipped, 'dist', name), text))
+  symlinkSync(effectPackage, join(folder, 'node_modules', 'effect'), 'dir')
+  Object.entries(files).forEach(([name, text]) => writeFileSync(join(folder, name), text))
+  return folder
+}
+
+const faultsIn = (program: ts.Program, file: string): ReadonlyArray<string> =>
+  ts
+    .getPreEmitDiagnostics(program, program.getSourceFile(file))
+    .map((fault) => ts.flattenDiagnosticMessageText(fault.messageText, ' '))
+
+const inPage = lines(
+  "import { Effect, Layer, Option } from 'effect'",
+  'import {',
+  '  HostSource,',
+  '  type HostStorage,',
+  '  type LocationRule,',
+  '  PageKit,',
+  '  ReadError,',
+  '  serveOverPort,',
+  '  TropeShelf,',
+  "} from '@athrio/loom/host/page'",
+  '',
+  'const storage: HostStorage = {',
+  '  open: (workspace) =>',
+  "    Effect.succeed({ manifest: { corpus: 'corpus' }, looms: { [`${workspace}/a.loom`]: '# A' } }),",
+  "  read: (loom) => Effect.fail(new ReadError({ path: loom, cause: 'kept nowhere' })),",
+  '}',
+  '',
+  'const rule: LocationRule = {',
+  "  workspaceOf: (location) => Option.some(location.split('/').slice(0, 2).join('/')),",
+  '  locationOf: (address) => address,',
+  '  addressOf: (loom) => loom,',
+  '}',
+  '',
+  'export const served = (port: MessagePort): Effect.Effect<never> =>',
+  '  serveOverPort(port).pipe(',
+  '    Effect.andThen(Effect.never),',
+  '    Effect.scoped,',
+  '    Effect.provide(Layer.mergeAll(PageKit, HostSource(storage, rule), TropeShelf.none)),',
+  '  )',
+)
+
+const onMachine = lines(
+  "import { Effect } from 'effect'",
+  "import { MachineKit, serveOverStdio } from '@athrio/loom/host'",
+  '',
+  'export const served: Effect.Effect<never> = serveOverStdio.pipe(',
+  '  Effect.andThen(Effect.never),',
+  '  Effect.scoped,',
+  '  Effect.provide(MachineKit),',
+  ')',
+)
+
+const forgetful = lines(
+  "import { Effect, Layer } from 'effect'",
+  "import { PageKit, serveOverPort, TropeShelf } from '@athrio/loom/host/page'",
+  '',
+  'export const served = (port: MessagePort): Effect.Effect<never> =>',
+  '  serveOverPort(port).pipe(',
+  '    Effect.andThen(Effect.never),',
+  '    Effect.scoped,',
+  '    Effect.provide(Layer.mergeAll(PageKit, TropeShelf.none)),',
+  '  )',
+)
+
+const hosts: Readonly<Record<string, string>> = {
+  'in-page.ts': inPage,
+  'on-machine.ts': onMachine,
+  'forgetful.ts': forgetful,
+}
+
+const hostFaults = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      Effect.sync(() => hostProject(hosts, declared)),
+      (folder) =>
+        Effect.sync(() => {
+          const program = ts.createProgram(
+            Object.keys(hosts).map((file) => join(folder, file)),
+            {
+              strict: true,
+              noEmit: true,
+              skipLibCheck: true,
+              target: ts.ScriptTarget.ES2022,
+              module: ts.ModuleKind.Preserve,
+              moduleResolution: ts.ModuleResolutionKind.Bundler,
+              lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
+              types: [],
+            },
+          )
+          return Object.fromEntries(
+            Object.keys(hosts).map((file) => [file, faultsIn(program, join(folder, file))]),
+          )
+        }),
+      (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true })),
+    ),
+  ),
+)
+
+describe("the entries' declarations", () => {
+  it('import nothing but Effect and one another', () => {
+    const specifiers = declared.flatMap(([, text]) =>
+      [...text.matchAll(/from '([^']+)'/g)].map(([, specifier]) => specifier),
+    )
+    expect(Array.sort(Array.dedupe(specifiers), Order.String)).toEqual([
+      './host-contract',
+      'effect',
+      'effect/Cause',
+    ])
+  })
+
+  it.effect(
+    "check a host's code in a page and on a machine",
+    () =>
+      hostFaults.pipe(
+        Effect.map((faults) => {
+          expect(faults['in-page.ts']).toEqual([])
+          expect(faults['on-machine.ts']).toEqual([])
+        }),
+      ),
+    30_000,
+  )
+
+  it.effect(
+    'refuse a host that forgets a service',
+    () =>
+      hostFaults.pipe(
+        Effect.map((faults) => {
+          expect(faults['forgetful.ts']).toHaveLength(1)
+          expect(faults['forgetful.ts']?.join(' ')).toContain('WorkspaceSource')
+        }),
+      ),
+    30_000,
+  )
+})
+
+## The reference host answers what the machine answers
+
+The next cases run the scenario once, in a Bun Worker, over the bundle of the reference host built for a browser with Effect inside. The effect `hostCode` builds that bundle once, and `hostWritten` writes it to a file of a fresh folder. The effect `reported` runs the scenario the first time a case asks for its report, keeps the report for every case after, and removes the folder. The effect `machine` does the same for the machine's answers.
+
+The reference host answers what the server on a machine answers. Every answer holds something, since two servers that both answer nothing agree as well as two that answer rightly. An answer that holds nothing is no answer at all, an empty list, or a record whose list of items is empty, as an empty list of problems or of completions is. The function `holdsNothing` tells such an answer. Neither workspace activates a language, so the reference host warns that nothing checks the chapter's TypeScript, as the machine does.
+
+The prose language runs a Markdown service. A page whose Markdown service failed to load would find no link, and say nothing of it, so a case expects the page on the web among the first chapter's links. The server on a machine runs here from Loom's source under Bun, which cannot hand the Markdown service the module it asks for, so the case asks only the reference host.
+
+A box of a kind the host carries is no fault. A box of a trope the host does not carry is judged as a box of an unknown kind.
+
+=>
+
+const mermaid = readFileSync(join(root, 'corpus', '14-mermaid-diagrams', '01-mermaid.loom'), 'utf8')
+
+const hostCode = Effect.runSync(
+  Effect.cached(
+    bundledForPage([join(import.meta.dir, 'page-host', 'host.ts')], false, []).pipe(
+      Effect.flatMap((built) => Effect.promise(() => codeOf(built))),
+    ),
+  ),
+)
+
+const hostWritten = hostCode.pipe(
+  Effect.map((code) => {
+    const file = join(mkdtempSync(join(tmpdir(), 'loom-page-host-')), 'host.js')
+    writeFileSync(file, code)
+    return file
+  }),
+)
+
+const reported = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      hostWritten,
+      (file) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => new Worker(file)),
+          (worker) => Effect.promise(() => scenario(servedBy(worker, address), mermaid)),
+          (worker) => Effect.sync(() => worker.terminate()),
+        ),
+      (file) => Effect.sync(() => rmSync(dirname(file), { recursive: true, force: true })),
+    ),
+  ),
+)
+
+const machine = Effect.runSync(Effect.cached(Effect.promise(machineAnswers)))
+
+const holdsNothing = (answer: unknown): boolean =>
+  answer === null ||
+  (Array.isArray(answer) && answer.length === 0) ||
+  (typeof answer === 'object' && 'items' in answer && holdsNothing(answer.items))
+
+describe('the reference page host', () => {
+  it.effect(
+    'answers what the server on a machine answers',
+    () =>
+      Effect.all([reported, machine]).pipe(
+        Effect.map(([report, onTheMachine]) => expect(report.answers).toEqual(onTheMachine)),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'answers every question with something',
+    () =>
+      reported.pipe(
+        Effect.map(({ answers }) =>
+          expect(
+            Object.entries(answers)
+              .filter(([, answer]) => holdsNothing(answer))
+              .map(([question]) => question),
+          ).toEqual([]),
+        ),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'warns that nothing checks the TypeScript',
+    () =>
+      reported.pipe(
+        Effect.map(({ answers }) =>
+          expect(JSON.stringify(answers.problems)).toContain('serves `typescript`'),
+        ),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    "runs the prose language's Markdown service",
+    () => reported.pipe(Effect.map(({ links }) => expect(links).toContain('https://loomframework.com/'))),
+    60_000,
+  )
+
+  it.effect(
+    'lets a box of a carried kind stand',
+    () => reported.pipe(Effect.map(({ boxFaults }) => expect(boxFaults.carried).toEqual([]))),
+    60_000,
+  )
+
+  it.effect(
+    'judges a box of a trope the host does not carry',
+    () => reported.pipe(Effect.map(({ boxFaults }) => expect(boxFaults.bare).toHaveLength(1))),
+    60_000,
+  )
+})
+
+## Where only a browser's globals exist
+
+A Bun Worker holds every global of Node. A host that read `process` or `Buffer` as it served would pass every case above, and fail in a browser. So the next case loads the same bundle of the reference host where only the globals of a browser exist, through the function `loadedInPage` of the chapter "Reading a loom in a page". The function `browserGlobals` lists the globals a browser's worker gives. The worker's own scope is one end of a `MessageChannel`, whose `message` events the host hears, and the page's side posts to the other end. The effect `inBrowserGlobals` runs the scenario there, and its report must be the one the Bun Worker gives.
+
+=>
+
+const browserGlobals = (scope: MessagePort): Readonly<Record<string, unknown>> => ({
+  addEventListener: scope.addEventListener.bind(scope),
+  removeEventListener: scope.removeEventListener.bind(scope),
+  console,
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  queueMicrotask,
+  structuredClone,
+  performance,
+  crypto,
+  URL,
+  URLSearchParams,
+  Event,
+  EventTarget,
+  MessageChannel,
+  MessageEvent,
+  MessagePort,
+  AbortController,
+  AbortSignal,
+  atob,
+  btoa,
+})
+
+const inBrowserGlobals = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      Effect.sync(() => new MessageChannel()),
+      (channel) =>
+        hostCode.pipe(
+          Effect.tap(() => Effect.sync(() => channel.port2.start())),
+          Effect.flatMap((code) => loadedInPage(code, browserGlobals(channel.port2))),
+          Effect.andThen(Effect.promise(() => scenario(servedBy(channel.port1, address), mermaid))),
+        ),
+      (channel) =>
+        Effect.sync(() => {
+          channel.port1.close()
+          channel.port2.close()
+        }),
+    ),
+  ),
+)
+
+describe('the reference page host where only the globals of a browser exist', () => {
+  it.effect(
+    'gives the report the Bun Worker gives',
+    () =>
+      Effect.all([inBrowserGlobals, reported]).pipe(
+        Effect.map(([there, inTheWorker]) => expect(there).toEqual(inTheWorker)),
+      ),
+    60_000,
+  )
+})
+
+## What storage does behind a server
+
+The scenario's server `stored` proves that a change the host keeps reaches a server once the editor reports it. The first chapter's link opens drifted, and once storage drops the approval and reports the relations changed, the link drifts no more. The second chapter deleted leaves the first chapter with an error, the chapter created again clears it, and the chapter changed brings an error back. The workspace the editor adds opens with no trope installed, so its box is a fault, and once storage installs the trope in the workspace's configuration, the box stands.
+
+=>
+
+describe('storage behind a server', () => {
+  it.effect(
+    'reaches it as relations read again',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.drift.before).toHaveLength(1)
+          expect(stored.drift.after).toEqual([])
+        }),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'reaches it as a chapter deleted, created and changed',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.deleted).not.toEqual([])
+          expect(stored.created).toEqual([])
+          expect(stored.changed).not.toEqual([])
+        }),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'reaches it as a configuration a workspace the editor added opens with',
+    () =>
+      reported.pipe(
+        Effect.map(({ stored }) => {
+          expect(stored.installed.before).toHaveLength(1)
+          expect(stored.installed.after).toEqual([])
+        }),
+      ),
+    60_000,
+  )
+})
+
+## The machine's entry as the package ships it
+
+The cases above build the page's entry, and check the declarations of both entries. A host on a machine loads the machine's entry, `host.js`, which none of them loads. A bundle can fail where its sources run. A module written for CommonJS may `require` what an ES module cannot reach, and a module that finds its files through its own address, `import.meta.url`, finds them somewhere else once it is bundled. So the next case installs every file the package ships for its hosts in a host's project, as `entriesShipped` gives them, through `hostProject`. The host's one file of its own, `serve.mjs`, holds `machineRunner`, which serves standard input and output with the machine kit. The case starts it under Node through `answersFrom`, with nothing on its command line, and expects the answers the server from Loom's source gives. The effect `shippedAnswers` runs it the first time the case asks.
+
+=>
+
+const machineRunner = lines(
+  "import { Effect } from 'effect'",
+  "import { MachineKit, serveOverStdio } from '@athrio/loom/host'",
+  '',
+  'Effect.runFork(',
+  '  serveOverStdio.pipe(Effect.andThen(Effect.never), Effect.scoped, Effect.provide(MachineKit)),',
+  ')',
+)
+
+const shippedAnswers = Effect.runSync(
+  Effect.cached(
+    Effect.acquireUseRelease(
+      entriesShipped.pipe(
+        Effect.flatMap((files) =>
+          Effect.forEach(files, (file) =>
+            Effect.promise(() => new Response(file.contents).text()).pipe(
+              Effect.map((text) => [file.name, text] as const),
+            ),
+          ),
+        ),
+        Effect.map((dist) => hostProject({ 'serve.mjs': machineRunner }, dist)),
+      ),
+      (folder) => Effect.promise(() => answersFrom(['node', join(folder, 'serve.mjs')])),
+      (folder) => Effect.sync(() => rmSync(folder, { recursive: true, force: true })),
+    ),
+  ),
+)
+
+describe("the machine's entry as the package ships it", () => {
+  it.effect(
+    'answers under Node what the server from source answers',
+    () =>
+      Effect.all([shippedAnswers, machine]).pipe(
+        Effect.map(([shipped, fromSource]) => expect(shipped).toEqual(fromSource)),
+      ),
+    60_000,
+  )
+})
+
+## Standard output carries the protocol alone
+
+A server on a machine keeps standard output for the protocol. Whatever the server logs goes to the editor's log, as the section "Telling a failure" of the chapter "The language server" describes. Whatever the program writes to its console goes there too, as the section "The machine kit" describes. The cases start a server through `heardFrom`, in a workspace the server warns about.
+
+The first case starts the host that writes to its console, through `stdioHostCommand`. The second starts the server over its command line's `--stdio`, through `lspCommand`. Each expects a stream that parses as messages alone. Each expects the server's warning, `warned`, in the editor's log as a warning. The first also expects the host's own line, `hostSaid`, there as a plain line of the log.
+
+=>
+
+const warned: LogLine = {
+  type: MessageType.Warning,
+  message:
+    'The language ruby is activated, and @athrio/loom-service-ruby is not installed. Run `loom update ruby` to install it.',
+}
+
+const hostSaid: LogLine = { type: MessageType.Log, message: 'The host has started its server' }
+
+describe('a server on a machine', () => {
+  it.effect(
+    'writes nothing but messages to a host that serves standard input and output',
+    () =>
+      heardFrom(stdioHostCommand, [warned, hostSaid]).pipe(
+        Effect.map(({ parsed, logs }) => {
+          expect(parsed).toBe(true)
+          expect(logs).toContainEqual(warned)
+          expect(logs).toContainEqual(hostSaid)
+        }),
+        Effect.scoped,
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'writes nothing but messages over the standard output its command line names',
+    () =>
+      heardFrom(lspCommand, [warned]).pipe(
+        Effect.map(({ parsed, logs }) => {
+          expect(parsed).toBe(true)
+          expect(logs).toContainEqual(warned)
+        }),
+        Effect.scoped,
+      ),
+    60_000,
+  )
+})
+
+## Two servers in one worker share nothing
+
+The scenario's last two servers share the worker and the workspace, and nothing else. The edited server finds an error in the first chapter, since its anchor names a section that the edited server's copy of the second chapter no longer holds. The unedited server finds none, since the edit never reached it. When the edited server closes, the unedited one stands as it stood: the same books, and the same errors.
+
+=>
+
+describe('two servers in one worker', () => {
+  it.effect(
+    "never show one server's unsaved edit to the other",
+    () =>
+      reported.pipe(
+        Effect.map(({ apart }) => {
+          expect(apart.edited).not.toEqual([])
+          expect(apart.before.errors).toEqual([])
+        }),
+      ),
+    60_000,
+  )
+
+  it.effect(
+    'leave one server whole when the other closes',
+    () =>
+      reported.pipe(
+        Effect.map(({ apart }) => {
+          expect(apart.before.books).not.toEqual([])
+          expect(apart.after).toEqual(apart.before)
+        }),
+      ),
+    60_000,
+  )
+})
+
+## A closed server handles nothing it had queued
+
+A server reads each message as it arrives and puts it in a queue, which it works through one message at a time. The host closes a server by closing its scope. From the moment the scope begins to close, the connection hands no message on, as the section "The program" of the chapter "The language server" describes. So a message the server had read but not yet handled when its scope closed goes unhandled.
+
+The cases that prove it run in the suite's own thread, which hosts servers as a worker would. Only there can a case hand a server its messages all in one turn, so they all sit in the queue when the scope closes.
+
+The function `servedHere` starts a server over a port of its own, inside a scope of the server's own, which the case closes. A layer that an effect is provided with lives only as long as the effect, and the effect `serveOverPort` ends as soon as the server listens. So the function builds the host's layers into the server's scope, where they live as long as the server does. It greets the server through `greeted`, which also declares whatever `declared` holds about the workspace. It notes the name of every answer that comes back in `answered`. The listener that notes them lasts as long as the case, not the server, so an answer a server gave after its scope closed would be noted too. A message dispatched to the server's port through `delivered` reaches the server at once. The effect `answeredAll` waits until a server has given a number of answers.
+
+The first case hands two servers the same twenty requests, and closes the first server's scope in the same turn. Effect's `PreventSchedulerYield` is set while it does, so its fiber cannot pause between the two. The second server answers all twenty, so the requests are ones a server answers. The first answers none.
+
+A closed server leaves nothing behind to fail, either. Volar pushes a loom's problems to an editor a quarter of a second after the loom opens, and waits on the server for the loom's language service to do it. The second case opens a loom, waits for the answer to a request sent after it, so the server has handled the opening, and closes the server inside that quarter of a second. It notes every rejection that nothing handles through `rejectionsHeard`, and expects none half a second later, when Volar's push has come and gone.
+
+Volar also sends requests of its own, which it never waits on. When the editor's settings change, Volar waits a quarter of a second, then asks the editor to refresh the colours and the hints it shows, if the editor declares that it refreshes them on request. The constant `refreshing` declares both. The third case greets a server as such an editor, and tells the server that the editor's settings changed. It waits for the answer to a request sent after that, so the server has handled the change, and closes the server inside the quarter of a second. Volar's requests then come after the end, and the case expects no rejection half a second later.
+
+A request may also still wait for the editor's answer when the server closes. In the fourth case the editor never answers the request to refresh the colours. The deferred value `asked` tells the case when that request arrives, and the case closes the server then. Half a second later, the case expects no rejection.
+
+=>
+
+interface HeldHere {
+  readonly port: MessagePort
+  readonly scope: Scope.Closeable
+  readonly connection: MessageConnection
+  readonly answered: Ref.Ref<ReadonlyArray<string>>
+}
+
+const servedHere = (
+  declared: WorkspaceClientCapabilities = {},
+): Effect.Effect<HeldHere, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const channel = yield* Effect.sync(() => new MessageChannel())
+    const scope = yield* Scope.make()
+    const held = yield* Ref.make<ReadonlyMap<Location, WorkspaceData>>(
+      new Map(Object.entries(heldIn({ book }))),
+    )
+    yield* Layer.build(
+      Layer.mergeAll(PageKit, InMemorySource(address, held), TropeShelf.none),
+    ).pipe(
+      Effect.flatMap((hosted) => serveOverPort(channel.port2).pipe(Effect.provideContext(hosted))),
+      Scope.provide(scope),
+    )
+    const answered = yield* Ref.make<ReadonlyArray<string>>([])
+    yield* Stream.fromEventListener<MessageEvent<{ readonly id?: unknown }>>(
+      channel.port1,
+      'message',
+    ).pipe(
+      Stream.map((event) => event.data.id),
+      Stream.filter((id): id is string => typeof id === 'string'),
+      Stream.runForEach((id) => Ref.update(answered, (ids) => [...ids, id])),
+      Effect.forkScoped,
+    )
+    const connection = yield* Effect.sync(() =>
+      createMessageConnection(
+        new BrowserMessageReader(channel.port1),
+        new BrowserMessageWriter(channel.port1),
+      ),
+    )
+    yield* Effect.promise(() => greeted(connection, [folderOf('book')], declared))
+    return { port: channel.port2, scope, connection, answered }
+  })
+
+const delivered = (port: MessagePort, message: unknown): boolean =>
+  port.dispatchEvent(new MessageEvent('message', { data: message }))
+
+const answeredAll = (answered: Ref.Ref<ReadonlyArray<string>>, count: number): Effect.Effect<void> =>
+  Ref.get(answered).pipe(
+    Effect.repeat({ until: (ids) => ids.length >= count, schedule: Schedule.spaced('50 millis') }),
+    Effect.timeoutOption('20 seconds'),
+    Effect.asVoid,
+  )
+
+const rejectionsHeard: Effect.Effect<Ref.Ref<ReadonlyArray<unknown>>, never, Scope.Scope> =
+  Ref.make<ReadonlyArray<unknown>>([]).pipe(
+    Effect.tap((rejected) => {
+      const heard = (reason: unknown): void =>
+        Effect.runSync(Ref.update(rejected, (all) => [...all, reason]))
+      return Effect.acquireRelease(
+        Effect.sync(() => process.on('unhandledRejection', heard)),
+        () => Effect.sync(() => process.off('unhandledRejection', heard)),
+      )
+    }),
+  )
+
+const refreshing: WorkspaceClientCapabilities = {
+  semanticTokens: { refreshSupport: true },
+  inlayHint: { refreshSupport: true },
+}
+
+describe('a closed server', () => {
+  it.effect(
+    'handles no message it had read but not yet handled',
+    () =>
+      Effect.gen(function* () {
+        const closing = yield* servedHere()
+        const staying = yield* servedHere()
+        const queued = Array.range(1, 20).map((n) => ({
+          jsonrpc: '2.0',
+          id: `queued-${n}`,
+          method: 'loom/contents',
+        }))
+        yield* Effect.sync(() =>
+          queued.forEach((message) => {
+            delivered(closing.port, message)
+            delivered(staying.port, message)
+          }),
+        ).pipe(
+          Effect.andThen(Scope.close(closing.scope, Exit.void)),
+          Effect.provideService(Scheduler.PreventSchedulerYield, true),
+        )
+        yield* answeredAll(staying.answered, queued.length)
+        yield* Scope.close(staying.scope, Exit.void)
+        expect(yield* Ref.get(staying.answered)).toHaveLength(queued.length)
+        expect(yield* Ref.get(closing.answered)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
+
+  it.effect(
+    'leaves nothing to reject once it has closed',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere()
+        const greeting = locationIn('book', 'corpus/greeting.loom')
+        yield* Effect.promise(() =>
+          opened(closing.connection, greeting, book.looms['corpus/greeting.loom']),
+        )
+        yield* Effect.promise(() => closing.connection.sendRequest('loom/contents'))
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
+
+  it.effect(
+    'leaves nothing to reject when Volar asks for a refresh after it has closed',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere(refreshing)
+        yield* Effect.promise(() =>
+          closing.connection.sendNotification('workspace/didChangeConfiguration', { settings: {} }),
+        )
+        yield* Effect.promise(() => closing.connection.sendRequest('loom/contents'))
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
+
+  it.effect(
+    'leaves nothing to reject when a refresh still waits for its answer',
+    () =>
+      Effect.gen(function* () {
+        const rejected = yield* rejectionsHeard
+        const closing = yield* servedHere(refreshing)
+        const asked = yield* Deferred.make<void>()
+        yield* Effect.sync(() =>
+          closing.connection.onRequest('workspace/semanticTokens/refresh', () => {
+            Deferred.doneUnsafe(asked, Exit.void)
+            return new Promise<null>(() => undefined)
+          }),
+        )
+        yield* Effect.promise(() =>
+          closing.connection.sendNotification('workspace/didChangeConfiguration', { settings: {} }),
+        )
+        yield* Deferred.await(asked)
+        yield* Scope.close(closing.scope, Exit.void)
+        yield* Effect.sleep('500 millis')
+        expect(yield* Ref.get(rejected)).toEqual([])
+      }).pipe(Effect.scoped),
+    30_000,
+  )
+})
+
+## What the suite draws on
+
+Bun gives the cases, and `effectify` gives a case whose body is an effect. Effect gives the effects, the layers, the scopes, the references, the deferred value a case waits on, the streams, the schedule an effect repeats on and the scheduler's switch against pausing, with `Array`, `Option` and `Order` to read the answers. Node gives the files, the folder for temporary files, its paths and the resolution of a package, and TypeScript checks a host's code. The protocol's library for a browser gives the editor's end of a port. The server's library gives the shape of what an editor declares about its workspace, and its build for Node names the types a line of the editor's log may have.
+
+From this package come the bundle's reading and loading, the building of the entries and the files they ship, and the page's entry itself. The reference host's own modules give the page's side, the machine's answers and what a machine writes to its editor, the commands that start a server on a machine, the workspaces and the questions.
+
+=>
+
+import { describe, expect, it as it_ } from 'bun:test'
+import { effectify } from '@athrio/effect-test'
+import {
+  Array,
+  Deferred,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Order,
+  Ref,
+  Schedule,
+  Scheduler,
+  Scope,
+  Stream,
+} from 'effect'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import ts from 'typescript'
+import {
+  BrowserMessageReader,
+  BrowserMessageWriter,
+  createMessageConnection,
+  type MessageConnection,
+} from 'vscode-jsonrpc/browser'
+import type { WorkspaceClientCapabilities } from 'vscode-languageserver/browser'
+import { MessageType } from 'vscode-languageserver/node'
+import { loadedInPage, reachedIn } from './browser/bundle'
+import {
+  bundledForPage,
+  declarationsOf,
+  entriesShipped,
+  pageEntryBuilt,
+  shippedName,
+} from '../src/EntryBuild'
+import {
+  InMemorySource,
+  type Location,
+  PageKit,
+  serveOverPort,
+  TropeShelf,
+  type WorkspaceData,
+} from '../src/HostPage'
+import { servedBy } from './page-host/HostedServers'
+import {
+  answersFrom,
+  heardFrom,
+  type LogLine,
+  lspCommand,
+  machineAnswers,
+  stdioHostCommand,
+} from './page-host/machine'
+import {
+  address,
+  book,
+  folderOf,
+  greeted,
+  heldIn,
+  lines,
+  locationIn,
+  opened,
+  scenario,
+} from './page-host/scenario'
+
+const it = effectify(it_)
+
+const root = resolve(import.meta.dir, '../../..')
+
+## The suite's file [test/HostEntries.test.ts]
+
+=>
+
+::[What the suite draws on]
+
+::[The page's entry leans on nothing of Node]
+
+::[What a page loads]
+
+::[A host checks its code against the declarations alone]
+
+::[The reference host answers what the machine answers]
+
+::[Where only a browser's globals exist]
+
+::[What storage does behind a server]
+
+::[The machine's entry as the package ships it]
+
+::[Standard output carries the protocol alone]
+
+::[Two servers in one worker share nothing]
+
+::[A closed server handles nothing it had queued]
+
+## The browsers' check
+
+The suite runs the reference host in Bun, where the globals of Node still exist. The browsers' check runs the host where they do not, in a real browser. The program `check.ts` serves a page that runs the scenario in a worker of the browser's own, over the same bundle of the reference host, and posts its report back. The browser must give the report the Bun Worker gives.
+
+The program builds two bundles for a browser, with Effect inside: the host's and the page's, which the next section writes. It runs the scenario in a Bun Worker over the host's bundle, for its own report. Then it serves the page, the two bundles and the Mermaid trope's loom, prints the page's address, and waits for a report.
+
+Any browser that opens the address runs the check, such as Chromium, or Firefox started headless with a profile of its own. When the page posts its report, the program decodes it as a record. It names the parts that differ from its own report through `differing`, which reads every part the scenario's `reportParts` lists, and answers the page with the verdict. A page whose scenario failed posts the failure instead. The program then stops its server, letting the answer to the page finish first, and ends. It fails with `ReportsDiffer` unless the two reports are the same. It fails with a timeout when no browser reports within two minutes.
+
+=>
+
+const here = import.meta.dir
+
+const mermaid = readFileSync(
+  join(here, '..', '..', '..', '..', 'corpus', '14-mermaid-diagrams', '01-mermaid.loom'),
+  'utf8',
+)
+
+class ReportsDiffer extends Data.TaggedError('ReportsDiffer')<{
+  readonly agent: string
+  readonly parts: ReadonlyArray<string>
+}> {}
+
+interface Posted {
+  readonly agent: string
+  readonly parts: ReadonlyArray<string>
+}
+
+const bundleOf = (module: string): Effect.Effect<string, EntryNotBuilt> =>
+  bundledForPage([join(here, module)], false, []).pipe(
+    Effect.flatMap((built) =>
+      Effect.promise(() => Promise.all(built.outputs.map((output) => output.text()))),
+    ),
+    Effect.map((texts) => texts.join('\n')),
+  )
+
+const PostedReport = Schema.Record(Schema.String, Schema.Unknown)
+
+const differing = (theirs: Readonly<Record<string, unknown>>, ours: Report): ReadonlyArray<string> =>
+  reportParts.filter((part) => !Bun.deepEquals(theirs[part], ours[part]))
+
+const verdictOf = ({ agent, parts }: Posted): string =>
+  Array.match(parts, {
+    onEmpty: () => `${agent} gives the report the Bun Worker gives.`,
+    onNonEmpty: (differ) => `${agent} differs in: ${differ.join(', ')}.`,
+  })
+
+const page = lines(
+  '<!doctype html>',
+  '<meta charset="utf-8">',
+  '<title>The reference page host</title>',
+  '<body>The scenario is running.</body>',
+  '<script type="module" src="/page.js"></script>',
+)
+
+const javaScript = { headers: { 'content-type': 'text/javascript' } }
+
+const checking = Effect.gen(function* () {
+  const host = yield* bundleOf('host.ts')
+  const script = yield* bundleOf('page.ts')
+  const ours = yield* Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const file = join(mkdtempSync(join(tmpdir(), 'loom-page-host-')), 'host.js')
+      writeFileSync(file, host)
+      return new Worker(file)
+    }),
+    (worker) => Effect.promise(() => scenario(servedBy(worker, address), mermaid)),
+    (worker) => Effect.sync(() => worker.terminate()),
+  )
+  const posted = yield* Deferred.make<Posted>()
+  const answered = (posting: Posted): Response => {
+    Deferred.doneUnsafe(posted, Effect.succeed(posting))
+    return new Response(verdictOf(posting))
+  }
+  const agentOf = (request: Request): string =>
+    Option.getOrElse(Option.fromNullishOr(request.headers.get('user-agent')), () => 'A browser')
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        port: 0,
+        routes: {
+          '/': new Response(page, { headers: { 'content-type': 'text/html' } }),
+          '/host.js': new Response(host, javaScript),
+          '/page.js': new Response(script, javaScript),
+          '/mermaid.loom': new Response(mermaid),
+          '/report': {
+            POST: (request) =>
+              request.json().then((report) =>
+                answered({
+                  agent: agentOf(request),
+                  parts: differing(Schema.decodeUnknownSync(PostedReport)(report), ours),
+                }),
+              ),
+          },
+          '/failure': {
+            POST: (request) =>
+              request
+                .text()
+                .then((failure) => answered({ agent: agentOf(request), parts: [failure] })),
+          },
+        },
+      }),
+    ),
+    (server) => Effect.promise(() => server.stop()),
+  )
+  yield* Console.log(`browsers' check: open ${server.url} in a browser`)
+  const posting = yield* Deferred.await(posted).pipe(Effect.timeout('2 minutes'))
+  yield* Console.log(verdictOf(posting))
+  yield* Array.match(posting.parts, {
+    onEmpty: () => Effect.void,
+    onNonEmpty: (parts) => Effect.fail(new ReportsDiffer({ agent: posting.agent, parts })),
+  })
+}).pipe(Effect.scoped)
+
+BunRuntime.runMain(checking)
+
+## What the check draws on
+
+Bun's platform for Effect gives the runtime edge. Effect gives the effects, the deferred answer, the console, `Data` for the failure, `Schema` to decode the report, and `Array` and `Option`. Node gives the files, the folder for temporary files and its paths. The building of the entries gives the bundler and its failure, and the reference host's own modules give the page's side, the scenario and its report.
+
+=>
+
+import { BunRuntime } from '@effect/platform-bun'
+import { Array, Console, Data, Deferred, Effect, Option, Schema } from 'effect'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { bundledForPage, type EntryNotBuilt } from '../../src/EntryBuild'
+import { servedBy } from './HostedServers'
+import { address, lines, type Report, reportParts, scenario } from './scenario'
+
+## The check's module [test/page-host/check.ts]
+
+=>
+
+::[What the check draws on]
+
+::[The browsers' check]
+
+## The page the check serves [test/page-host/page.ts]
+
+The page reads the Mermaid trope's loom from the program, starts a worker over the host's bundle, and runs the scenario against it. It posts the report, or the failure if the scenario failed, and writes the program's verdict into its body for a person watching. The package's type checker knows no browser's document, so the page declares the one part of the document it writes.
+
+=>
+
+import { servedBy } from './HostedServers'
+import { address, scenario } from './scenario'
+
+declare const document: { readonly body: { textContent: string } }
+
+const posted = (path: string, body: string): Promise<string> =>
+  fetch(path, { method: 'POST', body }).then((answer) => answer.text())
+
+const mermaid = await fetch('/mermaid.loom').then((answer) => answer.text())
+
+const worker = new Worker('/host.js', { type: 'module' })
+
+document.body.textContent = await scenario(servedBy(worker, address), mermaid)
+  .then(
+    (report) => posted('/report', JSON.stringify(report)),
+    (failure: unknown) => posted('/failure', `The scenario failed: ${String(failure)}`),
+  )
+  .finally(() => worker.terminate())

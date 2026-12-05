@@ -60,7 +60,7 @@ export const packagesWith = (
           Option.match(Option.fromNullishOr(languages), {
             onNone: () => Effect.succeed(Option.none<ReadonlyArray<LanguageService>>()),
             onSome: (activated) => {
-              const workspace = source.workspaceOf(loom)
+              const workspace = Option.getOrElse(source.workspaceOf(loom), () => loom)
               return Ref.get(held).pipe(
                 Effect.flatMap((kept) =>
                   Option.match(Option.fromNullishOr(kept.get(workspace)), {

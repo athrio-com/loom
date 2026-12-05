@@ -100,6 +100,11 @@ concern as a idiomatic Effect program aspect with Services and Layers when neede
   plain object, a bare class, or a `Context.Tag` because it seems simpler. "This
   is too complex, let me use something simpler" is the signal to study
   `Context.Service`, not to abandon it.
+- A service that only a host can build, such as `WorkspaceSource` or
+  `TypescriptSdk`, declares its shape alone:
+  `class X extends Context.Service<X, XApi>()("X") {}`, with no `make` and no
+  `layer`. Each implementation carries its own layer. A host that forgets to
+  provide one then fails to compile, instead of crashing when it starts.
 - No ad-hoc string pipelines pretending to be composition, and no imperative
   orchestration running alongside Effect. Learn style from exisiting code base.
 

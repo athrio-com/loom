@@ -6,7 +6,7 @@ Language: JSON
 
 # Packaging the Loom CLI
 
-The `@athrio/loom` package ships to npm as a single self-contained file. Vite bundles the CLI program, the language server, and Effect into `dist/main.js` and adds a Node shebang, so the file runs directly under Node and, since Bun is Node-compatible, under Bun as well. The published package is therefore pure JavaScript with no runtime dependencies — every library it needs is already inside the bundle. Any Node package manager installs it — npm, pnpm, yarn, or Bun.
+The `@athrio/loom` package ships to npm as the `loom` command and the two entries a host imports. Vite bundles the CLI program, the language server, and Effect into `dist/main.js` and adds a Node shebang, so the file runs directly under Node and, since Bun is Node-compatible, under Bun as well. The command is therefore pure JavaScript with no runtime dependencies — every library it needs is already inside the bundle. Any Node package manager installs it — npm, pnpm, yarn, or Bun.
 
 ## The manifest [package.json]
 
@@ -16,9 +16,11 @@ The `typecheck` script reads the source without writing anything — `--noEmit`,
 
 The `compile` script runs `compile.ts`, which turns the bundle into the standalone executable, `build/loom`, for the machine it runs on, with the grammar library inside it. It writes outside `dist`, so the executable never lands in the npm package. The release compiles one executable on each platform from the same bundle. TypeScript is a development dependency only for the `typecheck` script, and neither the bundle nor the executable carries it.
 
-The package ships one file more: `dist/worker.js`, the language server a browser page runs in a Web Worker, as the chapter "Loom's language server in a page" describes. A page imports it by the address the `exports` field names, `@athrio/loom/worker`, and that field names `package.json` as well, so a tool that reads the package's version still finds it. Nothing else of the package is a module, so nothing else is exported.
+The package also ships the two entries a host imports, as the chapter "What a host provides" describes. The `exports` field names them: `./host`, for a program on a machine, and `./host/page`, for a browser page. Each names its bundle and the declarations a type checker reads, `dist/host.js` with `dist/host.d.ts`, and `dist/host-page.js` with `dist/host-page.d.ts`. The field names `package.json` as well, so a tool that reads the package's version still finds it. Nothing else of the package is a module, so nothing else is exported.
 
-The `build` script bundles the tangled source files committed to the repository, then bundles the worker through `build-worker.ts`, as the next section describes. Tangling the corpus is a separate step, performed with the published `loom` CLI rather than the in-progress source — using an unverified tangler to tangle the corpus that produces it would be circular. The `prepack` script re-bundles automatically before each publish. The `bun publish` command rewrites the `workspace:*` specifier for `@athrio/loom-lang` — Bun's protocol for local package references — into the real published version number.
+The two entries leave Effect outside their bundles, because a host runs Effect too and both must share one copy of it. So the package names Effect in its `peerDependencies`, at the version Loom builds with. The command carries Effect inside its own bundle and needs none from outside, so `peerDependenciesMeta` marks the peer optional, and a person who installs the package only for the `loom` command installs no Effect.
+
+The `build` script bundles the tangled source files committed to the repository, then builds the entries through `build-entries.ts`, as the next section describes. Tangling the corpus is a separate step, performed with the published `loom` CLI rather than the in-progress source — using an unverified tangler to tangle the corpus that produces it would be circular. The `prepack` script re-bundles automatically before each publish. The `bun publish` command rewrites the `workspace:*` specifier for `@athrio/loom-lang` — Bun's protocol for local package references — into the real published version number.
 
 {{ version = ${version} }}
 {{ effect = ${effect} }}
@@ -35,7 +37,14 @@ The `build` script bundles the tangled source files committed to the repository,
     "loom": "dist/main.js"
   },
   "exports": {
-    "./worker": "./dist/worker.js",
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "default": "./dist/host.js"
+    },
+    "./host/page": {
+      "types": "./dist/host-page.d.ts",
+      "default": "./dist/host-page.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -53,8 +62,16 @@ The `build` script bundles the tangled source files committed to the repository,
   "publishConfig": {
     "access": "public"
   },
+  "peerDependencies": {
+    "effect": "::[effect]"
+  },
+  "peerDependenciesMeta": {
+    "effect": {
+      "optional": true
+    }
+  },
   "scripts": {
-    "build": "vite build && bun build-worker.ts",
+    "build": "vite build && bun build-entries.ts",
     "compile": "bun compile.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",
@@ -72,11 +89,11 @@ The `build` script bundles the tangled source files committed to the repository,
   }
 }
 
-## Bundling the worker [build-worker.ts]
+## Building the entries [build-entries.ts]
 
-Vite bundles the CLI for Node, and the worker needs a bundle for a browser, which the function `workerBuilt` of the chapter "Loom's language server in a page" makes. This script writes that bundle, minified, into `dist`, beside the CLI's bundle, so a packed package carries both. The bundle holds `worker.js`. The function `written` writes it, and any other file the bundler gives beside it, each under its own name.
+Vite bundles the CLI for Node, and the entries need bundles of their own, with their declarations, which the function `entriesShipped` of the chapter "What a host provides" makes. This script writes every file that function gives into `dist`, beside the CLI's bundle, so a packed package carries them all. The function `written` writes one file under its name.
 
-A bundle that fails stops the build, and so does a file the disk refuses, as the tangler's failure `NotWritten`. Either failure reaches the build in the words of the chapter "The failure catalog", through `inWords`.
+A bundle that fails stops the build, and so do declarations that cannot be written, and a file the disk refuses, as the tangler's failure `NotWritten`. Each failure reaches the build in the words of the chapter "The failure catalog", through `inWords`.
 
 =>
 
@@ -86,22 +103,22 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inWords } from '@athrio/loom-lang/ast/LoomFailure'
 import { NotWritten } from '@athrio/loom-lang/LoomTangler'
-import { workerBuilt } from '@athrio/loom-lang/WorkerBuild'
+import { entriesShipped, type ShippedFile } from '@athrio/loom-lang/EntryBuild'
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), 'dist')
 
-const written = (output: Bun.BuildArtifact): Effect.Effect<string, NotWritten> => {
-  const path = join(dist, output.path)
+const written = (file: ShippedFile): Effect.Effect<string, NotWritten> => {
+  const path = join(dist, file.name)
   return Effect.tryPromise({
-    try: () => Bun.write(path, output),
+    try: () => Bun.write(path, file.contents),
     catch: (cause) => new NotWritten({ path, cause }),
   }).pipe(Effect.as(path))
 }
 
 NodeRuntime.runMain(
-  workerBuilt(true).pipe(
-    Effect.flatMap((built) => Effect.forEach(built.outputs, written)),
-    Effect.flatMap((paths) => Console.log(`build-worker: wrote ${paths.join(', ')}`)),
+  entriesShipped.pipe(
+    Effect.flatMap((files) => Effect.forEach(files, written)),
+    Effect.flatMap((paths) => Console.log(`build-entries: wrote ${paths.join(', ')}`)),
     Effect.mapError(inWords),
   ),
 )

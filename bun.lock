@@ -32,7 +32,7 @@
     },
     "packages/loom": {
       "name": "@athrio/loom",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "bin": {
         "loom": "dist/main.js",
       },
@@ -46,10 +46,16 @@
         "typescript": "^6.0.3",
         "vite": "^8.0.12",
       },
+      "peerDependencies": {
+        "effect": "4.1.4",
+      },
+      "optionalPeers": [
+        "effect",
+      ],
     },
     "packages/loom-ast": {
       "name": "@athrio/loom-ast",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "devDependencies": {
         "effect": "4.1.4",
       },
@@ -59,7 +65,7 @@
     },
     "packages/loom-config": {
       "name": "@athrio/loom-config",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "dependencies": {
         "yaml": "^2.9.0",
       },
@@ -72,7 +78,7 @@
     },
     "packages/loom-lang": {
       "name": "@athrio/loom-lang",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "bin": {
         "loom-language-server": "./bin/loom-language-server.js",
       },
@@ -91,17 +97,19 @@
         "volar-service-html": "^0.0.71",
         "volar-service-markdown": "^0.0.71",
         "vscode-html-languageservice": "^5.6.2",
+        "vscode-languageserver": "^9.0.1",
         "vscode-uri": "^3.1.0",
         "yaml": "^2.9.0",
       },
       "devDependencies": {
         "@athrio/loom-service-typescript": "workspace:*",
         "@effect/platform-bun": "4.1.4",
+        "typescript": "^6.0.3",
       },
     },
     "packages/loom-lang-services": {
       "name": "@athrio/loom-lang-services",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "dependencies": {
         "volar-service-markdown": "^0.0.71",
       },
@@ -121,7 +129,7 @@
     },
     "packages/loom-service-typescript": {
       "name": "@athrio/loom-service-typescript",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "dependencies": {
         "prettier": "^3.8.4",
         "vscode-jsonrpc": "^8.2.1",
@@ -139,11 +147,11 @@
     },
     "packages/loom-tropes": {
       "name": "@athrio/loom-tropes",
-      "version": "0.0.20",
+      "version": "0.0.21",
     },
     "packages/loom-vscode": {
       "name": "loom-vscode",
-      "version": "0.0.20",
+      "version": "0.0.21",
       "devDependencies": {
         "@types/vscode": "^1.120.0",
         "@volar/language-server": "^2.4.28",

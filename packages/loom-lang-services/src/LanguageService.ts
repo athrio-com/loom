@@ -1,5 +1,5 @@
 import type { LanguageServicePlugin } from '@volar/language-service'
-import { Context, Data, Effect, Layer, Option, type Result } from 'effect'
+import { Context, Data, Effect, Option, type Result } from 'effect'
 import { type Diagnostic } from '@athrio/loom-ast/LoomNode'
 import type { SemanticToken } from '@athrio/loom-ast/LoomSymbol'
 import type { URI } from 'vscode-uri'
@@ -46,11 +46,9 @@ export interface TypescriptSdkApi {
   readonly fetched: FetchedTypeScript
 }
 
-export class TypescriptSdk extends Context.Service<TypescriptSdk>()('TypescriptSdk', {
-  make: Effect.die('TypescriptSdk must be provided by the host') as Effect.Effect<TypescriptSdkApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-}
+export class TypescriptSdk extends Context.Service<TypescriptSdk, TypescriptSdkApi>()(
+  'TypescriptSdk',
+) {}
 
 export interface FrameLocation {
   readonly path: string
@@ -141,11 +139,7 @@ export interface FrameQueryApi {
   readonly uriOf: (location: string) => URI
 }
 
-export class FrameQuery extends Context.Service<FrameQuery>()('FrameQuery', {
-  make: Effect.die('FrameQuery must be provided by the host') as Effect.Effect<FrameQueryApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-}
+export class FrameQuery extends Context.Service<FrameQuery, FrameQueryApi>()('FrameQuery') {}
 
 export interface ComposedFile {
   readonly path: string
@@ -165,11 +159,7 @@ export interface CompositionApi {
   readonly promisedIn: (path: string, rootId: string) => ReadonlyArray<PromisedName>
 }
 
-export class Composition extends Context.Service<Composition>()('Composition', {
-  make: Effect.die('Composition must be provided by the host') as Effect.Effect<CompositionApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-}
+export class Composition extends Context.Service<Composition, CompositionApi>()('Composition') {}
 
 export type HostCapabilities = TypescriptSdk | FrameQuery | Composition
 

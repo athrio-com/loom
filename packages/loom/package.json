@@ -1,6 +1,6 @@
 {
   "name": "@athrio/loom",
-  "version": "0.0.21",
+  "version": "0.0.22",
   "description": "Tangle Loom literate sources into real source files.",
   "license": "MIT",
   "type": "module",
@@ -8,7 +8,14 @@
     "loom": "dist/main.js"
   },
   "exports": {
-    "./worker": "./dist/worker.js",
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "default": "./dist/host.js"
+    },
+    "./host/page": {
+      "types": "./dist/host-page.d.ts",
+      "default": "./dist/host-page.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -26,8 +33,16 @@
   "publishConfig": {
     "access": "public"
   },
+  "peerDependencies": {
+    "effect": "4.1.4"
+  },
+  "peerDependenciesMeta": {
+    "effect": {
+      "optional": true
+    }
+  },
   "scripts": {
-    "build": "vite build && bun build-worker.ts",
+    "build": "vite build && bun build-entries.ts",
     "compile": "bun compile.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",

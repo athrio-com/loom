@@ -4,22 +4,22 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inWords } from '@athrio/loom-lang/ast/LoomFailure'
 import { NotWritten } from '@athrio/loom-lang/LoomTangler'
-import { workerBuilt } from '@athrio/loom-lang/WorkerBuild'
+import { entriesShipped, type ShippedFile } from '@athrio/loom-lang/EntryBuild'
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), 'dist')
 
-const written = (output: Bun.BuildArtifact): Effect.Effect<string, NotWritten> => {
-  const path = join(dist, output.path)
+const written = (file: ShippedFile): Effect.Effect<string, NotWritten> => {
+  const path = join(dist, file.name)
   return Effect.tryPromise({
-    try: () => Bun.write(path, output),
+    try: () => Bun.write(path, file.contents),
     catch: (cause) => new NotWritten({ path, cause }),
   }).pipe(Effect.as(path))
 }
 
 NodeRuntime.runMain(
-  workerBuilt(true).pipe(
-    Effect.flatMap((built) => Effect.forEach(built.outputs, written)),
-    Effect.flatMap((paths) => Console.log(`build-worker: wrote ${paths.join(', ')}`)),
+  entriesShipped.pipe(
+    Effect.flatMap((files) => Effect.forEach(files, written)),
+    Effect.flatMap((paths) => Console.log(`build-entries: wrote ${paths.join(', ')}`)),
     Effect.mapError(inWords),
   ),
 )

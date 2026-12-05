@@ -64,7 +64,7 @@ describe('LoomCompiler — what an edit evicts', () => {
     expect(await run((compiler) => compiler.invalidate(sibling))).toEqual([sibling])
   })
 
-  it('tells the looms within a remote workspace', () => {
+  it('tells the looms within a workspace named by a URL', () => {
     const loom = 'https://storage.example/books/42/corpus/book.loom'
     expect(within('https://storage.example/books/42', loom)).toBe(true)
     expect(within('https://storage.example/books/42/', loom)).toBe(true)

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Record } from 'effect'
+import { Context, Effect, Option, Record } from 'effect'
 import { defaultWidth, type WorkspaceManifest } from '@athrio/loom-config/WorkspaceManifest'
 import { type AnchorDelims, defaultAnchorDelims } from '@athrio/loom-ast/LoomTokens'
 import { type Location } from '@athrio/loom-ast/LoomCorpusAst'
@@ -27,11 +27,9 @@ export interface WorkspaceSettingsApi {
   ) => Effect.Effect<Option.Option<WorkspaceManifest>, ReadError>
 }
 
-export class WorkspaceSettings extends Context.Service<WorkspaceSettings>()('WorkspaceSettings', {
-  make: Effect.die('WorkspaceSettings must be provided by an environment') as Effect.Effect<WorkspaceSettingsApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-}
+export class WorkspaceSettings extends Context.Service<WorkspaceSettings, WorkspaceSettingsApi>()(
+  'WorkspaceSettings',
+) {}
 
 export const settingsOfManifest = (manifest: Option.Option<WorkspaceManifest>): BuildSettings =>
   Option.match(manifest, {

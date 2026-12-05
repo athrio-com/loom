@@ -12,7 +12,7 @@ The package reads a plain YAML file, never a `.loom` source. Reading a `.loom` f
 
 The read is synchronous. The editor resolves a file's configuration inside Volar's synchronous projection hook, which cannot wait for a promise, so the resolver reads through Bun's synchronous filesystem. A missing or malformed file resolves to the empty configuration rather than failing, so a project still opens when its configuration is absent or broken.
 
-The package holds two modules. The `WorkspaceManifest` module holds what a configuration is: its shape, where its file sits, how a failure to read or write it is named, and how one value in its text changes. It touches no disk, so a language server that runs in a browser page uses it too, as the chapter "Loom's language server in a page" describes. The `LoomConfig` module reads the file from a disk and resolves it for one file.
+The package holds two modules. The `WorkspaceManifest` module holds what a configuration is: its shape, where its file sits, how a failure to read or write it is named, and how one value in its text changes. It touches no disk, so a language server that runs in a browser page uses it too, as the chapter "What a host provides" describes. The `LoomConfig` module reads the file from a disk and resolves it for one file.
 
 ## The pieces a configuration is built from
 
@@ -68,7 +68,7 @@ export const defaultWidth = 100
 
 ## Where the configuration is kept
 
-A workspace keeps its configuration in the file `config.yaml`, inside the folder `.loom` at the workspace's root. The function `manifestFileOf` names that file for a workspace. A workspace on a disk is named by its absolute path, and the file's path joins it through the path module. A workspace that remote storage keeps is named by a URL instead, and the file's path follows it after a slash, since the path module would fold the URL's two slashes into one. So the compiler can name the configuration of any workspace it reads.
+A workspace keeps its configuration in the file `config.yaml`, inside the folder `.loom` at the workspace's root. The function `manifestFileOf` names that file for a workspace. A workspace on a disk is named by its absolute path, and the file's path joins it through the path module. A workspace a host keeps away from a disk may be named by a URL instead, and the file's path follows it after a slash, since the path module would fold the URL's two slashes into one. So the compiler can name the configuration of any workspace it reads.
 
 =>
 
@@ -402,7 +402,7 @@ export class LoomConfig extends Context.Service<LoomConfig>()('LoomConfig', {
 
 ## What the manifest's module draws on
 
-Effect supplies `Schema` for every shape, and `Data` for the errors. The `yaml` package writes a manifest as text, and parses a file as a document that `editedSettings` changes in place. The path module tells an absolute path from a URL and joins a folder's path. A bundle for a page hands it a copy of that module written for any platform, as the chapter "Loom's language server in a page" describes.
+Effect supplies `Schema` for every shape, and `Data` for the errors. The `yaml` package writes a manifest as text, and parses a file as a document that `editedSettings` changes in place. The path module tells an absolute path from a URL and joins a folder's path. A bundle for a page hands it a copy of that module written for any platform, as the chapter "What a host provides" describes.
 
 =>
 

@@ -42,7 +42,7 @@ A game of rooms that wake one at a time.
 
 The corpus loom opens the corpus and its default book. It has no frontmatter at all, as `corpus/book.loom` has none, and `loom weave` starts from it.
 
-The `Book` field places a loom in its book, and the loom's folder does not. On a disk, an author keeps each book in a folder of its own, such as `corpus/the-game/`. In remote storage, though, a loom's location is a name and not a path, as the chapter "Where a workspace is kept" describes. A folder therefore can never be what places a loom.
+The `Book` field places a loom in its book, and the loom's folder does not. On a disk, an author keeps each book in a folder of its own, such as `corpus/the-game/`. A host that keeps its looms away from a disk, though, may name a loom by an address and not by a path, as the chapter "Where a workspace is kept" describes. A folder therefore can never be what places a loom.
 
 Books take names and never numbers. The books of a corpus are separate projects with no reading order between them, so a number would rank what nothing ranks.
 

@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -59,12 +60,12 @@ describe('FileSystemSource — a workspace kept in a folder', () => {
     expect(opened.looms.size).toBe(0)
   })
 
-  it("names a loom's workspace, or its own folder when it has none", async () => {
+  it("names a loom's workspace, or none when it has none", async () => {
     const { root, chapter } = workspace()
     const loose = looseLoom()
     const s = await source()
-    expect(s.workspaceOf(chapter)).toBe(root)
-    expect(s.workspaceOf(loose.loom)).toBe(loose.root)
+    expect(s.workspaceOf(chapter)).toEqual(Option.some(root))
+    expect(s.workspaceOf(loose.loom)).toEqual(Option.none())
   })
 
   it("lists a loom's corpus, or a loose loom's folder", async () => {
@@ -93,8 +94,11 @@ describe('FileSystemSource — a workspace kept in a folder', () => {
     expect(s.uriOf(book).toString()).toBe(URI.file(book).toString())
     expect(s.locationOf(URI.parse('memory:/a.loom'))).toBe('memory:/a.loom')
     expect(s.uriOf('memory:/a.loom').scheme).toBe('memory')
-    expect(s.workspaceOf('memory:/a.loom')).toBe('memory:/a.loom')
-    expect(s.workspaceOf('untitled:Untitled-1')).toBe('untitled:Untitled-1')
+    expect(s.workspaceOf('memory:/a.loom')).toEqual(Option.none())
+    expect(s.workspaceOf('untitled:Untitled-1')).toEqual(Option.none())
+    const savedAt = (loom: string) => Option.flatMap(s.savedAt, (read) => read(loom))
+    expect(savedAt('memory:/a.loom')).toEqual(Option.none())
+    expect(savedAt(book)).toEqual(Option.some(statSync(book).mtimeMs))
   })
 
   it('lets DocumentSource answer a held loom from memory and any other from disk', async () => {

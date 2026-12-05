@@ -1,4 +1,4 @@
-import { Data, Effect, Option, pipe, Result, Schema } from 'effect'
+import { Data, Effect, Layer, Option, pipe, Result, Schema } from 'effect'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -14,7 +14,7 @@ import {
   type TypescriptSdkApi,
 } from '@athrio/loom-lang-services/LanguageService'
 import { inWords } from '#ast/LoomFailure'
-import { type RunPromise } from './ServerEdge'
+import { type RunPromise, TypeScriptCompilers } from './HostServices'
 
 const EditorTsdkSchema = Schema.Struct({
   typescript: Schema.Struct({ tsdk: Schema.String }),
@@ -112,3 +112,5 @@ export const typescriptSdkFor = (
     const classic = classicTypeScript(options)
     return { classic: (folder) => Result.mapError(classic(folder), inWords), fetched }
   })
+
+export const MachineTypeScript = Layer.succeed(TypeScriptCompilers, { sdkFor: typescriptSdkFor })

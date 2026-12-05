@@ -43,11 +43,13 @@ A Loom component is a `Context.Service`: `class LoomMemo extends Context.Service
 
 `Context.Service` is v4's successor to v3's `Effect.Service` — same intent, changed shape. The `.Default` layer and the `dependencies:` field that `Effect.Service` generated are gone: you write `static readonly layer` yourself and wire dependencies into it with `Layer.provide`. What it still gives is a named tag and typed injection through `yield*`. No `Context.Tag`, plain object, or bare class gives that with a Layer, and the codebase holds zero `Context.Tag`. When a service feels too heavy and a plain object feels simpler, that is the signal to learn `Context.Service`, not to leave it — the simpler object loses the Layer, the injection, and the dependency wiring you will rebuild worse by hand.
 
+A service that only a host can build, such as `WorkspaceSource` or `TypescriptSdk`, declares its shape alone: `class X extends Context.Service<X, XApi>()("X") {}`, with no `make` and no `layer`. Each implementation carries its own layer. A host that forgets to provide one then fails to compile, instead of crashing when it starts.
+
 *The fault and its fix.*
 - ✗ `const PackageConfig = Context.GenericTag<PackageConfig>("PackageConfig")`, then a hand-written layer, or a lingering v3 `Effect.Service<…>()(…, { effect, dependencies })`
 - ✓ `class PackageConfig extends Context.Service<PackageConfig>()("PackageConfig", { make: Effect.gen(function* () { const config = yield* LoomConfig; return { … } }) }) { static readonly layer = Layer.effect(this, this.make).pipe(Layer.provide(LoomConfig.layer)) }`
 
-> Is every component a `Context.Service` with an explicit `static readonly layer`? Did you reach for a `Context.Tag`, a plain object, or a stale `Effect.Service`/`.Default` because the service felt hard?
+> Is every component a `Context.Service` with an explicit `static readonly layer`, and every service only a host can build a shape alone? Did you reach for a `Context.Tag`, a plain object, or a stale `Effect.Service`/`.Default` because the service felt hard?
 
 ## Layers wire the graph; you only yield
 
@@ -263,7 +265,7 @@ When existing code and the target shape disagree, revise the whole thing toward 
 Run every question over your diff, sentence by sentence and branch by branch, before you present. Then run `bunx tsc` and `bun test`. Each question's rule is its section above; when a check is unclear, read that section again.
 
 - Does the program start from a runtime edge and stay one Effect until it? Is every `runSync`/`runPromise` at a true boundary, never mid-flow?
-- Is every component a `Context.Service` with an explicit `static readonly layer`? Did you reach for a `Context.Tag`, a plain object, or a stale `Effect.Service`/`.Default` because the service felt hard?
+- Is every component a `Context.Service` with an explicit `static readonly layer`, and every service only a host can build a shape alone? Did you reach for a `Context.Tag`, a plain object, or a stale `Effect.Service`/`.Default` because the service felt hard?
 - Is each dependency reached with `yield*` and wired through `Layer.provide` in the service's `.layer`? Is the graph assembled once at the entry point?
 - Is each structure a Schema model paired with an `XxxBuilder` service? Is the pass named for its model, not an agent verb?
 - Is every node constructed with `nodeOf`, not through `.make` and not as a bare literal? Is a structure with no tag a literal in a typed position? Is a value decoded only at the edge, or where its fit is the question?

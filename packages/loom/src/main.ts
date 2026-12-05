@@ -51,7 +51,8 @@ import {
 import { FileSystemEnvironment } from '@athrio/loom-lang/FileSystemSource'
 import { type Drift, driftsIn } from '@athrio/loom-lang/ast/Relations'
 import { LanguagePackagesFromStore } from '@athrio/loom-lang/LanguagePackagesFromStore'
-import { TropePackagesFromStore } from '@athrio/loom-lang/TropePackagesFromStore'
+import { TropePackages } from '@athrio/loom-lang/TropePackages'
+import { TropeShelfFromStore } from '@athrio/loom-lang/TropeShelfFromStore'
 import { LoomTangler, NotWritten, readText } from '@athrio/loom-lang/LoomTangler'
 import { LoomWeaver } from '@athrio/loom-lang/weave/LoomWeaver'
 import { LoomSummaries } from '@athrio/loom-lang/LoomSummaries'
@@ -598,7 +599,7 @@ const describedInstallation = Installation.$match({
 
 const quoted = (path: string): string => `"${path}"`
 
-const loomVersion = '0.0.21'
+const loomVersion = '0.0.22'
 
 type Channel = Data.TaggedEnum<{
   Public: {}
@@ -1691,7 +1692,8 @@ const program: Effect.Effect<void, CliError.CliError> = Effect.zip(
   Effect.provide(LoomFormatter.layer),
   Effect.provide(DocumentSource.layer),
   Effect.provide(LanguagePackagesFromStore),
-  Effect.provide(TropePackagesFromStore),
+  Effect.provide(TropePackages.layer),
+  Effect.provide(TropeShelfFromStore),
   Effect.provide(FileSystemEnvironment),
   Effect.provide(LoomConfig.layer),
   Effect.provide(NodeServices.layer),
@@ -1701,8 +1703,8 @@ const program: Effect.Effect<void, CliError.CliError> = Effect.zip(
 
 if (process.argv[2] === 'lsp') {
   ;(globalThis as { require?: unknown }).require = createRequire(import.meta.url)
-  const { startLanguageServer } = await import('@athrio/loom-lang/LoomServer')
-  startLanguageServer()
+  const { serveOnMachine } = await import('@athrio/loom-lang/MachineKit')
+  NodeRuntime.runMain(serveOnMachine)
 } else {
   NodeRuntime.runMain(program)
 }

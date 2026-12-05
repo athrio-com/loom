@@ -225,7 +225,7 @@ export interface Built {
 
 The `LoomDiskCache` service is the cache, with a method for each direction. Its `recalled` method gives the module an earlier process kept for a loom, when that module is still valid. It takes the loom's source, its path and its settings. Its `keep` method keeps a module the compiler has just built. It takes the `saved` source the kept text is checked against, the settings the module was built with, and the module with its `builtAs`.
 
-The compiler does not build this cache itself. The environment provides it, so the service's own layer dies, as the `WorkspaceSource` service's does, and two layers provide it. The `none` layer recalls nothing and keeps nothing. Remote storage's environment provides it, and so does a language server that runs in a browser page, because a workspace kept away from a disk has no folder to keep modules in. Such a server builds the corpus again each time it starts. The `DiskCache` layer keeps modules on the disk, as the rest of this chapter describes, and the file system's environment provides it. It lives in a module of its own, so the shape of the cache needs no disk.
+The compiler does not build this cache itself. The host provides it, so the service declares its shape alone, as the `WorkspaceSource` service does, and two layers provide it. The `none` layer recalls nothing and keeps nothing. A host that keeps its workspaces away from a disk provides it, as a language server in a browser page does, because such a workspace has no folder to keep modules in. Such a server builds the corpus again each time it starts. The `DiskCache` layer keeps modules on the disk, as the rest of this chapter describes, and the file system's environment provides it. It lives in a module of its own, so the shape of the cache needs no disk.
 
 =>
 
@@ -238,11 +238,9 @@ export interface LoomDiskCacheApi {
   readonly keep: (saved: Source, settings: BuildSettings, built: Built) => Effect.Effect<void>
 }
 
-export class LoomDiskCache extends Context.Service<LoomDiskCache>()('LoomDiskCache', {
-  make: Effect.die('LoomDiskCache must be provided by an environment') as Effect.Effect<LoomDiskCacheApi>,
-}) {
-  static readonly layer = Layer.effect(this, this.make)
-
+export class LoomDiskCache extends Context.Service<LoomDiskCache, LoomDiskCacheApi>()(
+  'LoomDiskCache',
+) {
   static readonly none = Layer.succeed(this, {
     recalled: () => Effect.succeed(Option.none<Built>()),
     keep: () => Effect.void,
